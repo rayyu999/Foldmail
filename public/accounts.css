@@ -1,0 +1,91 @@
+dialog.fm-dialog {
+  width: min(426px, calc(100vw - 32px));
+  max-width: none; max-height: calc(100dvh - 44px); padding: 0; margin: auto;
+  border: 1px solid #172d4a12; border-radius: 18px; color: #182337; background: white;
+  font: 14px/1.55 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  box-shadow: 0 24px 85px #132f542b, 0 6px 20px #172c4820; overscroll-behavior: contain;
+}
+dialog.fm-dialog:not([open]) { display: none; }
+dialog.fm-dialog::backdrop { background: #182d4a52; backdrop-filter: blur(3px); }
+.fm-dialog * { box-sizing: border-box; letter-spacing: normal; }
+.fm-dialog button, .fm-dialog input { font: inherit; }
+.fm-dialog button { appearance: none; border: 0; background: transparent; padding: 0; cursor: pointer; color: inherit; }
+.fm-dialog button:disabled { cursor: wait; opacity: .62; }
+.fm-dialog :is(button, input, a, summary):focus-visible { outline: 3px solid #3481ec55; outline-offset: 2px; }
+.fm-dialog .fm-head { display: flex; align-items: center; gap: 8px; padding: 21px 22px 14px; }
+.fm-head .fm-title { font-size: 19px; line-height: 1.35; font-weight: 650; flex: 1; margin: 0; outline: none; }
+.fm-head .fm-round { background: #f1f4f8; border-radius: 50%; height: 29px; width: 29px; font-size: 22px; font-weight: 400; color: #687589; display: grid; place-content: center; line-height: 1; }
+.fm-head .fm-round:hover { background: #e4eaf1; }
+.fm-dialog .fm-panel, .fm-dialog .fm-form { display: flex; flex-direction: column; align-items: stretch; gap: 16px; }
+.fm-dialog .fm-panel { padding: 0 24px 24px; }
+.fm-dialog .fm-note, .fm-dialog .fm-steps, .fm-dialog .fm-error { margin: 0; color: #5d6b80; font-size: 13px; line-height: 1.75; }
+.fm-dialog .fm-choices { display: grid; gap: 7px; }
+.fm-dialog .fm-choice, .fm-dialog .fm-entry, .fm-dialog .fm-identity { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.fm-dialog .fm-choice { text-align: left; padding: 12px 14px; border: 1px solid #e3e7ef; border-radius: 11px; }
+.fm-dialog .fm-choice:hover { border-color: #adc8f9; background: #f6f9ff; }
+.fm-dialog .fm-identity { flex: 1; }
+.fm-dialog .fm-icon { flex: none; width: 29px; height: 29px; object-fit: contain; }
+.fm-dialog .fm-labels { display: grid; gap: 2px; flex: 1; min-width: 0; }
+.fm-dialog .fm-name { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.fm-dialog .fm-caption { color: #6b778a; font-size: 12px; }
+.fm-dialog .fm-chevron { font-size: 24px; color: #8692a5; }
+.fm-dialog .fm-link, .fm-dialog .fm-guide summary { color: #225fcf; text-decoration: none; font-size: 13px; cursor: pointer; }
+.fm-dialog .fm-link:hover { text-decoration: underline; }
+.fm-dialog .fm-primary, .fm-dialog .fm-secondary, .fm-dialog .fm-danger {
+  display: flex; justify-content: center; align-items: center; width: 100%; border-radius: 9px; font-weight: 550; padding: 10px 14px;
+}
+.fm-dialog .fm-primary { color: white; background: #356ae6; }
+.fm-dialog .fm-primary:hover { background: #2557d0; }
+.fm-dialog .fm-secondary { background: #eff4fb; color: #285dc6; }
+.fm-dialog .fm-secondary:hover { background: #e5edfa; }
+.fm-dialog .fm-danger { color: white; background: #c03f39; }
+.fm-dialog .fm-dangerlink, .fm-dialog .fm-error { font-size: 13px; color: #b03d32; }
+.fm-dialog .fm-error:empty { display: none; }
+.fm-dialog .fm-code { display: block; border-radius: 8px; background: #f3f6fa; font: 12px/1.6 ui-monospace, monospace; color: #254670; padding: 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.fm-dialog .fm-steps { padding-left: 18px; }
+.fm-dialog .fm-steps > * + * { margin-top: 8px; }
+.fm-dialog .fm-field { display: grid; gap: 6px; font-size: 13px; font-weight: 550; }
+.fm-dialog .fm-input { width: 100%; font-size: 15px; font-weight: 400; background: #fff; border-radius: 8px; border: 1px solid #d5ddeb; color: #1f2a3b; padding: 10px 12px; }
+.fm-dialog .fm-guide p { margin: 8px 0; }
+.fm-dialog .fm-group { margin: 0; color: #748299; font-weight: 500; font-size: 12px; }
+#fm-notice {
+  position: fixed; z-index: 10000; bottom: max(32px, env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%);
+  background: #17263a; border-radius: 10px; color: white; width: max-content; max-width: calc(100vw - 40px);
+  padding: 11px 18px; line-height: 1.6; font-size: 14px; box-shadow: 0 4px 18px #14274626; pointer-events: none;
+}
+.fm-dialog .fm-auto { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
+.fm-dialog .fm-check { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+
+/* ───────── 账号管理补充 ───────── */
+.fm-dialog .fm-account { display: grid; gap: 6px; min-width: 0; }
+.fm-dialog .fm-remember { display: grid; gap: 6px; }
+.fm-dialog .fm-config-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.fm-dialog .fm-input[readonly] { background: #f3f6fa; color: #5d6b80; }
+.fm-dialog .fm-warn, .welcome-warn {
+  margin: 0; padding: 9px 12px; border-radius: 9px; background: #fff4dc; color: #7a5200; font-size: 13px; line-height: 1.6;
+}
+
+/* ───────── 欢迎页 ───────── */
+.welcome {
+  display: flex; justify-content: center; height: 100vh; height: 100dvh; padding: 48px 24px; overflow-y: auto;
+  background: linear-gradient(180deg, #f3f5f8 0%, #ffffff 64%); color: var(--text);
+}
+.welcome-card { width: min(420px, 100%); margin: auto 0; text-align: center; }
+.welcome-mark { width: 60px; height: 60px; margin-bottom: 16px; filter: drop-shadow(0 6px 14px rgba(20, 60, 130, 0.18)); }
+.welcome h1 { font-size: 26px; font-weight: 700; letter-spacing: 0.01em; outline: none; }
+.welcome-lead { margin-top: 10px; color: var(--text-2); font-size: 14px; line-height: 1.7; }
+.welcome-warn { margin-top: 14px; text-align: left; }
+.welcome-providers { display: grid; gap: 8px; margin-top: 26px; }
+.welcome .fm-provider {
+  display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px 14px; text-align: left; cursor: pointer;
+  border: 1px solid var(--line); border-radius: 12px; background: #fff; box-shadow: 0 1px 2px rgba(20, 40, 80, 0.05);
+}
+.welcome .fm-provider:hover { border-color: #a9c6f8; background: #f6f9ff; }
+.welcome .fm-provider:focus-visible { outline: 3px solid #3481ec55; outline-offset: 2px; }
+.welcome .fm-icon { flex: none; width: 30px; height: 30px; object-fit: contain; }
+.welcome .fm-labels { display: grid; gap: 2px; flex: 1; min-width: 0; }
+.welcome .fm-name { font-size: 14.5px; font-weight: 600; }
+.welcome .fm-caption { color: var(--text-3); font-size: 12px; }
+.welcome .fm-chevron { font-size: 24px; line-height: 1; color: #8692a5; }
+.welcome .btn { margin-top: 22px; height: 36px; padding: 0 18px; }
+.welcome-foot { margin-top: 10px; color: var(--text-3); font-size: 12px; line-height: 1.6; }

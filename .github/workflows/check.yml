@@ -1,0 +1,33 @@
+name: Foldmail checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: 'python3 -m pip install --only-binary=:all: cryptography==51.0.1'
+      - run: python3 -m unittest discover -s tests
+      - run: node --test tests/store.test.cjs
+      - run: for script in public/*.js; do node --check "$script"; done
+      - run: npm install --no-save --no-package-lock --ignore-scripts playwright@1.56.1
+      - run: npx playwright install --with-deps chromium
+      - run: node tests/browser.cjs
+  desktop:
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python3 desktop/package_macos.py
+      - run: codesign --verify --deep --strict dist/Foldmail.app
+      - run: python3 tests/macos_smoke.py

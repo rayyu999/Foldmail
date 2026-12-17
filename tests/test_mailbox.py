@@ -1,0 +1,201 @@
+"""All identities, responses, keys, and encrypted records are test fixtures."""
+from copy import deepcopy
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import app
+import providers
+from desktop.service import DesktopService
+from desktop.vault import Vault
+
+
+class MemoryVault:
+    def __init__(self):
+        self.files = {}
+        self.deny = False
+
+    def load_all(self):
+        return deepcopy(list(self.files.values())), 0
+
+    def save(self, record):
+        if self.deny:
+            raise OSError("test disk full")
+        self.files[record["id"]] = deepcopy(record)
+
+    def remove(self, key):
+        if self.deny:
+            raise OSError("test disk full")
+        self.files.pop(key, None)
+
+
+class MailboxTest(unittest.TestCase):
+    def setUp(self):
+        self.vault = MemoryVault()
+        self.start()
+        self.addCleanup(lambda: self.service.close())
+
+    def start(self):
+        if hasattr(self, "service"):
+            self.service.close()
+        self.service = DesktopService(self.fail, vault=self.vault)
+        self.request = self.service.request
+        return self.request("session", {})
+
+    def connect(self, email="a@qq.com", remember=True, **options):
+        profile = {"provider": "qq", "email": email, "password": "test-authorisation-code"}
+        with patch.object(providers, "connect_password", return_value=profile.copy()):
+            result = self.request("connect", dict(profile, remember=remember, **options))
+        self.assertNotIn("test-authorisation-code", json.dumps(result))
+        return result["account"]["id"]
+
+    def refresh(self, key, ids=("one",)):
+        messages = [{"id": mid, "subject": "private letter", "body": mid, "unread": True,
+                     "date": "2026-12-01T10:00:00Z", "password": "private token"} for mid in ids]
+        with patch.object(providers, "fetch_inbox", return_value=messages):
+            box = self.request("inbox", {"accountId": key})
+        self.assertNotIn("private token", json.dumps(box))
+        return box
+
+    def test_offline_restore_and_sign_out(self):
+        key = self.connect()
+        temporary = self.connect("b@qq.com", remember=False)
+        self.refresh(temporary)
+        self.refresh(key)
+        req = {"accountId": key}
+        self.request("patch", dict(req, id="one", fields={"unread": False, "starred": True, "folder": "archive"}))
+        self.refresh(key)
+        self.refresh(key, ("two",))
+        session = self.start()
+        self.assertEqual([a["id"] for a in session["accounts"]], [key])
+        self.assertTrue(session["accounts"][0]["lastSync"])
+        self.assertNotIn("test-authorisation-code", json.dumps(session))
+        with patch.object(providers, "fetch_inbox", side_effect=providers.ProviderError("offline")):
+            with self.assertRaises(providers.ProviderError):
+                self.request("inbox", req)
+        by_id = {m["id"]: m for m in self.request("cached", req)["messages"]}
+        self.assertTrue(by_id["one"]["starred"])
+        self.assertFalse(by_id["one"]["unread"])
+        self.assertEqual(by_id["one"]["folder"], "archive")
+        self.assertEqual(by_id["two"]["folder"], "inbox")
+        self.request("disconnect", req)
+        self.assertEqual(self.start()["accounts"], [])
+
+    def test_end_to_end_encrypted_storage_and_corrupt_account_isolation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp) / "Mailboxes"
+
+            def reopen():
+                self.vault = Vault(directory, key_source=lambda create: b"Q" * 32)
+                return self.start()
+
+            self.assertEqual(reopen()["accounts"], [])
+            self.assertFalse(directory.exists())
+            key, other = self.connect(), self.connect("b@qq.com")
+            self.refresh(key)
+            self.refresh(other)
+            path = directory / (key + ".vault")
+            raw = path.read_bytes()
+            for private in (b"private letter", b"test-authorisation-code", b"a@qq.com"):
+                self.assertNotIn(private, raw)
+            self.assertEqual(len(reopen()["accounts"]), 2)
+            self.assertEqual(self.request("cached", {"accountId": key})["messages"][0]["body"], "one")
+            path.write_bytes(raw[:-3])
+            session = reopen()
+            self.assertTrue(session["storageWarning"])
+            self.assertEqual([a["id"] for a in session["accounts"]], [other])
+            self.assertEqual(self.connect("b@qq.com", reconnectId=other), other)
+            self.assertEqual(path.read_bytes(), raw[:-3])
+
+    def test_cannot_silently_save_without_long_term_oauth_grant(self):
+        profile = {"provider": "gmail", "email": "demo@example.org", "access_token": "temporary"}
+        with patch.object(providers, "configured", return_value=True), patch.object(
+                self.service, "login", return_value=profile):
+            with self.assertRaises(app.RequestError):
+                self.request("oauth", {"provider": "gmail", "remember": True})
+            result = self.request("oauth", {"provider": "gmail", "remember": False})
+        self.assertFalse(result["account"]["remembered"])
+        self.assertEqual(self.vault.files, {})
+
+    def test_no_stale_sync_after_removal(self):
+        key = self.connect()
+        req = {"accountId": key}
+
+        def during(*args, **kwargs):
+            self.request("disconnect", req)
+            return [{"id": "late", "body": "private"}]
+
+        with patch.object(providers, "fetch_inbox", side_effect=during):
+            with self.assertRaises(app.RequestError):
+                self.request("inbox", req)
+        self.assertEqual(self.vault.files, {})
+
+    def test_reconnect_only_same_account_and_keep_cache(self):
+        key = self.connect()
+        self.refresh(key)
+        with self.assertRaises(app.RequestError):
+            self.connect("wrong@qq.com", reconnectId=key)
+        self.assertEqual(self.connect(reconnectId=key), key)
+        self.start()
+        self.assertEqual(self.request("cached", {"accountId": key})["messages"][0]["body"], "one")
+
+    def test_local_write_failure_never_retries_a_successful_send(self):
+        key = self.connect()
+        self.vault.deny = True
+        req = {"accountId": key, "to": "test@example.org", "subject": "subject", "body": "body"}
+        with patch.object(providers, "send_mail") as send:
+            result = self.request("send", req)
+            self.assertIn("已发送", result["warning"])
+            send.assert_called_once()
+        self.assertEqual(result["message"]["folder"], "sent")
+        with self.assertRaises(app.RequestError):
+            self.request("disconnect", {"accountId": key})
+        self.assertEqual(len(self.request("session", {})["accounts"]), 1)
+
+    def test_successful_send_survives_relaunch_and_refresh(self):
+        key = self.connect()
+        req = {"accountId": key, "to": "test@example.org", "subject": "subject", "body": "body"}
+        with patch.object(providers, "send_mail"):
+            reply = self.request("send", req)["message"]
+        self.start()
+        self.assertIn(reply, self.refresh(key)["messages"])
+
+    def test_failed_persistence_is_explicit_and_temporary_still_works(self):
+        self.vault.deny = True
+        with self.assertRaises(app.RequestError):
+            self.connect()
+        self.assertEqual(self.request("session", {})["accounts"], [])
+        self.connect(remember=False)
+        self.assertEqual(self.vault.files, {})
+
+    def test_rotated_token_is_saved_after_failed_request(self):
+        profile = {"email": "demo@example.org", "provider": "outlook", "refresh_token": "old",
+                   "access_token": "private", "expires_at": 1}
+        with patch.object(providers, "configured", return_value=True), patch.object(
+                self.service, "login", return_value=profile):
+            account = self.request("oauth", {"provider": "outlook", "remember": True})["account"]
+        key = account["id"]
+
+        def rotated(data, **kwargs):
+            data.update(refresh_token="rotated", access_token="no-leak")
+            raise providers.ProviderError("offline")
+
+        with patch.object(providers, "fetch_inbox", side_effect=rotated):
+            with self.assertRaises(providers.ProviderError):
+                self.request("inbox", {"accountId": key})
+        self.assertIn("rotated", json.dumps(self.vault.files))
+        self.assertNotIn("no-leak", json.dumps(self.vault.files))
+        self.assertNotIn("rotated", json.dumps(self.start()))
+
+    def test_hostile_fields_cannot_alter_message_or_other_mailbox(self):
+        first, other = self.connect(), self.connect("b@qq.com")
+        self.refresh(first)
+        self.refresh(other)
+        for fields in ({"body": "tamper"}, {"folder": "sent"}, {"unread": 1}):
+            with self.assertRaises(app.RequestError):
+                self.request("patch", {"accountId": first, "id": "one", "fields": fields})
+        self.request("patch", {"accountId": first, "id": "one", "fields": {"starred": True}})
+        self.start()
+        self.assertFalse(self.request("cached", {"accountId": other})["messages"][0]["starred"])

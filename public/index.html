@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Foldmail</title>
+  <link rel="icon" href="logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="accounts.css">
+</head>
+<body>
+  <div class="boot" id="boot" hidden>
+    <img src="logo.svg" alt="" width="44" height="44">
+    <span>正在启动…</span>
+  </div>
+
+  <section class="welcome" id="welcome" hidden aria-labelledby="welcomeTitle">
+    <div class="welcome-card">
+      <img class="welcome-mark" src="logo.svg" alt="" width="60" height="60">
+      <h1 id="welcomeTitle" tabindex="-1">连接你的邮箱</h1>
+      <p class="welcome-lead">选择一个邮箱服务商。Foldmail 会把所有账号的邮件汇总到一个收件箱，邮件只保存在这台 Mac 上。</p>
+      <p class="welcome-warn" id="welcomeWarn" role="alert" hidden></p>
+      <div class="welcome-providers" id="welcomeProviders" role="group" aria-label="邮箱服务商"></div>
+      <button class="btn" id="tryDemo" type="button">体验示例收件箱</button>
+      <p class="welcome-foot">示例邮件仅用于体验，不会连接真实邮箱，也不会外发。</p>
+    </div>
+  </section>
+
+  <div class="app" id="app">
+    <div class="scrim" id="scrim" hidden></div>
+
+    <aside class="side" id="side" aria-label="侧栏">
+      <div class="brand">
+        <img class="brand-mark" src="logo.svg" alt="" width="28" height="28">
+        <span class="brand-name">Foldmail</span>
+        <span class="mode" id="mode"></span>
+        <button class="icon-btn side-close" id="sideClose" type="button" aria-label="收起侧栏"><i data-lucide="x"></i></button>
+      </div>
+      <button class="compose-btn" id="composeBtn" type="button"><i data-lucide="square-pen"></i><span>写信</span></button>
+
+      <nav class="group" aria-label="邮箱">
+        <h2 class="group-title">邮箱</h2>
+        <ul class="nav" id="folders"></ul>
+      </nav>
+
+      <nav class="group" aria-label="账号">
+        <h2 class="group-title">账号<button class="link-btn" id="manageBtn" type="button">管理</button></h2>
+        <ul class="nav" id="accounts"></ul>
+        <button class="nav-row add-row" id="addBtn" type="button"><i data-lucide="plus"></i><span class="nav-label">添加邮箱</span></button>
+      </nav>
+
+      <p class="side-note" id="sideNote"></p>
+      <button class="link-btn side-exit" id="exitDemo" type="button" hidden>返回欢迎页</button>
+    </aside>
+
+    <section class="list" id="list" aria-label="邮件列表">
+      <header class="list-head">
+        <div class="list-top">
+          <button class="icon-btn menu-btn" id="menuBtn" type="button" aria-label="打开侧栏" aria-controls="side"><i data-lucide="menu"></i></button>
+          <h1 class="list-title" id="viewTitle">收件箱</h1>
+          <span class="list-count" id="viewCount"></span>
+          <span class="grow"></span>
+          <button class="icon-btn" id="refreshBtn" type="button" aria-label="刷新" title="刷新"><i data-lucide="refresh-cw"></i></button>
+          <button class="icon-btn narrow-compose" id="composeBtn2" type="button" aria-label="写信" title="写信"><i data-lucide="square-pen"></i></button>
+        </div>
+        <div class="search">
+          <i data-lucide="search"></i>
+          <input id="search" type="search" placeholder="搜索邮件" aria-label="搜索邮件" autocomplete="off" spellcheck="false">
+        </div>
+        <button class="chip" id="chip" type="button" hidden></button>
+        <div class="banner" id="banner" role="alert" hidden>
+          <i data-lucide="circle-alert"></i>
+          <span id="bannerText"></span>
+          <button class="link-btn" id="bannerRetry" type="button">重试</button>
+        </div>
+        <div class="banner warn" id="storage" role="alert" hidden>
+          <i data-lucide="triangle-alert"></i>
+          <span id="storageText"></span>
+        </div>
+      </header>
+      <div class="rows-wrap">
+        <ul class="rows" id="rows"></ul>
+      </div>
+      <div class="undo" id="undo" hidden>
+        <span>已归档</span>
+        <button class="link-btn" id="undoBtn" type="button">撤销</button>
+      </div>
+    </section>
+
+    <main class="reader" id="reader" tabindex="-1" aria-label="邮件正文">
+      <div class="toolbar" id="toolbar" hidden>
+        <button class="back-btn" id="backBtn" type="button"><i data-lucide="chevron-left"></i><span>返回</span></button>
+        <button class="icon-btn" id="tStar" type="button" aria-label="星标" aria-pressed="false" title="星标"><i data-lucide="star"></i></button>
+        <button class="icon-btn" id="tUnread" type="button" aria-label="标为未读" title="标为未读"><i data-lucide="mail-open"></i></button>
+        <button class="icon-btn" id="tArchive" type="button" aria-label="归档" title="归档"><i data-lucide="archive"></i></button>
+        <span class="grow"></span>
+        <button class="tool-btn" id="tReply" type="button"><i data-lucide="reply"></i><span>回复</span></button>
+      </div>
+      <div class="reader-inner">
+        <article class="mail" id="mail" hidden></article>
+        <div class="mail-foot" id="mailFoot" hidden>
+          <button class="btn" id="replyBtn" type="button"><i data-lucide="reply"></i><span>回复</span></button>
+        </div>
+        <div class="reader-empty" id="readerEmpty">
+          <i data-lucide="mail-open"></i>
+          <strong>选择一封邮件</strong>
+          <span>从列表中选择一封邮件开始阅读。</span>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <dialog class="sheet" id="compose" aria-labelledby="composeTitle">
+    <form id="composeForm" novalidate>
+      <div class="sheet-head">
+        <h2 id="composeTitle">新邮件</h2>
+      </div>
+      <div id="composeFields">
+        <label class="field"><span>发件人</span><select id="cFrom"></select></label>
+        <label class="field"><span>收件人</span><input id="cTo" type="email" inputmode="email" autocomplete="off" placeholder="name@example.com"></label>
+        <label class="field"><span>主题</span><input id="cSubject" type="text" autocomplete="off" placeholder="主题"></label>
+        <textarea class="sheet-body" id="cBody" rows="10" placeholder="写点什么…"></textarea>
+      </div>
+      <div class="confirm" id="composeConfirm" hidden>
+        <p>这封邮件将真实发送，请确认发件人和收件人。</p>
+        <dl id="confirmList"></dl>
+      </div>
+      <p class="sheet-error" id="composeError" role="alert" hidden></p>
+      <div class="sheet-foot">
+        <span class="sheet-note" id="composeNote"></span>
+        <button class="btn" id="cCancel" type="button">取消</button>
+        <button class="btn primary" id="cSend" type="submit">发送</button>
+      </div>
+    </form>
+  </dialog>
+
+  <noscript><p class="noscript">Foldmail 需要启用 JavaScript 才能使用。</p></noscript>
+
+  <script src="lucide.min.js"></script>
+  <script src="sample.js"></script>
+  <script src="desktop.js"></script>
+  <script src="store.js"></script>
+  <script src="accounts.js"></script>
+  <script src="ui.js"></script>
+</body>
+</html>

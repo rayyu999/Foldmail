@@ -1,0 +1,283 @@
+// Isolated smoke check. All mail traffic is simulated.
+const { chromium } = require('playwright');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+
+// Runs inside the page before its scripts: the WebKit bridge of the desktop app with no service behind it.
+function bridge(preset) {
+  const state = window.__bridge = {
+    calls: [],
+    serial: 0,
+    session: Object.assign({ accounts: [], oauth: {}, storageWarning: '', autoReceive: true }, preset),
+  };
+  const mail = (account) => ({ id: 'm-' + account.id, accountId: account.id, fromName: '模拟桌面桥', fromEmail: 'sender@example.org',
+    to: account.email, date: new Date().toISOString(), subject: '桥接邮件', body: '这封邮件由模拟桌面桥生成。',
+    folder: 'inbox', unread: true, starred: false });
+  const find = (accountId) => {
+    const account = state.session.accounts.find(a => a.id === accountId);
+    if (!account) throw new Error('该账号已断开或已重新连接。');
+    return account;
+  };
+  const connect = (data, email) => {
+    const old = state.session.accounts.find(a => a.id === data.reconnectId);
+    if (data.reconnectId && (!old || old.email !== email || old.provider !== data.provider)) {
+      throw new Error('请使用原来的邮箱地址重新授权。');
+    }
+    if (!old && state.session.accounts.some(a => a.email === email)) throw new Error('这个邮箱已连接。');
+    const account = { id: old ? old.id : 'a' + (++state.serial), provider: data.provider, email,
+      remembered: old ? old.remembered : data.remember, lastSync: old ? old.lastSync : '' };
+    state.session.accounts = state.session.accounts.filter(a => a.id !== account.id).concat(account);
+    return { account };
+  };
+  const methods = {
+    session: () => state.session,
+    reloadConfiguration: () => {
+      state.session.oauth.outlook = !state.session.oauth.outlook;
+      return { oauth: { ...state.session.oauth } };
+    },
+    autoReceive: ({ enabled }) => { state.session.autoReceive = enabled; return {}; },
+    connect: data => connect(data, data.email),
+    oauth: data => connect(data, 'me@' + data.provider + '.example'),
+    cached: ({ accountId }) => { const account = find(accountId); return { messages: [mail(account)], lastSync: account.lastSync }; },
+    inbox: ({ accountId }) => {
+      const account = find(accountId);
+      account.lastSync = new Date().toISOString();
+      return { messages: [mail(account)], lastSync: account.lastSync };
+    },
+    disconnect: ({ accountId }) => { find(accountId); state.session.accounts = state.session.accounts.filter(a => a.id !== accountId); return {}; },
+    patch: () => ({}),
+    badge: () => ({}),
+    send: () => ({ message: {} }),
+  };
+  window.webkit = { messageHandlers: { foldmail: { postMessage(packet) {
+    const { id, method, data } = JSON.parse(packet);
+    state.calls.push({ method, data });
+    Promise.resolve().then(() => {
+      if (!methods[method]) throw new Error('未模拟的桥接方法：' + method);
+      return methods[method](data);
+    }).then(result => window.foldmailReceive(id, result), error => window.foldmailReceive(id, null, error.message));
+  } } } };
+}
+
+(async () => {
+  const browser = await chromium.launch({
+    executablePath: process.env.FOLDMAIL_TEST_BROWSER || undefined,
+    args: ['--use-mock-keychain', '--disable-background-networking'],
+  });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1366, height: 860 } });
+    page.setDefaultTimeout(8000);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(pathToFileURL(path.resolve('public/index.html')).href);
+    const rows = page.locator('#rows .row-main');
+    assert.ok(await rows.count() >= 8);
+    assert.equal(await page.locator('#accounts li').count(), 3);
+    assert.ok(await page.locator('#mail').isVisible());
+    const art = await page.locator('.mail-art img').boundingBox();
+    assert.ok(Math.abs(art.width / art.height - 2.35) < 0.04);
+    await page.locator('#search').fill('产品评审');
+    assert.equal(await rows.count(), 1);
+    await rows.first().click();
+    await page.locator('#tReply').click();
+    assert.equal(await page.locator('#cFrom').inputValue(), 'd2');
+    assert.equal(await page.locator('#cTo').inputValue(), 'yining@studio.example');
+    await page.locator('#cBody').fill('收到。周二见！');
+    await page.locator('#cSend').click();
+    await page.locator('#compose').waitFor({ state: 'hidden' });
+    await page.locator('#search').fill('');
+    await page.locator('[data-view="sent"]').click();
+    assert.match(await page.locator('#mail').innerText(), /收到。周二见！/);
+    await page.locator('[data-view="inbox"]').click();
+    const count = await rows.count();
+    await page.locator('#tArchive').click();
+    assert.equal(await rows.count(), count - 1);
+    await page.locator('#undoBtn').click();
+    assert.equal(await rows.count(), count);
+    await page.locator('#addBtn').click();
+    await page.locator('.fm-choice').filter({ hasText: 'iCloud' }).click();
+    await page.getByRole('button', { name: '用示例账号体验' }).click();
+    assert.equal(await page.locator('#accounts li').count(), 4);
+    await page.setViewportSize({ width: 375, height: 740 });
+    await rows.first().click();
+    await page.locator('#backBtn').click();
+    assert.ok(await rows.first().isVisible());
+    assert.deepEqual(errors, []);
+    await page.close();
+
+    // Simulated desktop bridge: a fresh install shows the welcome page instead of a sample inbox.
+    const openDesktop = async (preset) => {
+      const app = await browser.newPage({ viewport: { width: 1366, height: 860 } });
+      app.setDefaultTimeout(8000);
+      const pageErrors = [];
+      app.on('pageerror', error => pageErrors.push(error.message));
+      await app.addInitScript(bridge, preset);
+      await app.goto(pathToFileURL(path.resolve('public/index.html')).href);
+      const dialog = app.locator('.fm-dialog');
+      return { page: app, dialog, pageErrors, calls: () => app.evaluate(() => window.__bridge.calls) };
+    };
+    {
+      const { page: app, dialog, pageErrors, calls } = await openDesktop();
+      await app.locator('#welcome').waitFor({ state: 'visible' });
+      assert.equal(await app.locator('#welcome [data-provider]').count(), 5);
+      assert.equal(await app.locator('#welcome [data-provider] img').count(), 5);
+      assert.ok(await app.locator('#tryDemo').isVisible());
+      assert.ok(!(await app.locator('#app').isVisible()));
+
+      // A temporary connection: the save option is on by default and can be turned off.
+      await app.locator('#welcome [data-provider="qq"]').click();
+      const remember = app.locator('#fm-remember');
+      assert.ok(await remember.isChecked());
+      assert.match(await dialog.innerText(), /钥匙串/);
+      await remember.uncheck();
+      assert.match(await dialog.innerText(), /临时模式/);
+      assert.equal(await dialog.getByRole('button', { name: '用示例账号体验' }).count(), 0);
+      await dialog.locator('input[type="email"]').fill('first@example.org');
+      await dialog.locator('input[type="password"]').fill('code-one');
+      await dialog.getByRole('button', { name: '连接邮箱', exact: true }).click();
+      await dialog.waitFor({ state: 'hidden' });
+      await app.locator('#app').waitFor({ state: 'visible' });
+      await app.locator('#rows .row-main').first().waitFor({ state: 'visible' });
+      let sent = (await calls()).filter(c => c.method === 'connect').pop().data;
+      assert.equal(sent.provider, 'qq');
+      assert.equal(sent.email, 'first@example.org');
+      assert.equal(sent.password, 'code-one');
+      assert.equal(sent.remember, false);
+      assert.ok(!sent.reconnectId);
+
+      // Manage: sync time, auto-receive switch, reconnect of the same mailbox.
+      const id = await app.evaluate(() => window.__bridge.session.accounts[0].id);
+      await app.locator('#manageBtn').click();
+      assert.match(await dialog.innerText(), /first@example\.org/);
+      assert.match(await dialog.innerText(), /最近同步/);
+      await app.locator('#fm-auto').uncheck();
+      assert.equal(await app.evaluate(() => window.Foldmail.settings().autoReceive), false);
+      await app.locator('#fm-auto').check();
+      assert.equal(await app.evaluate(() => window.Foldmail.settings().autoReceive), true);
+      await dialog.getByRole('button', { name: '重新授权', exact: true }).click();
+      assert.equal(await dialog.locator('input[type="email"]').inputValue(), 'first@example.org');
+      await dialog.locator('input[type="password"]').fill('code-two');
+      await dialog.getByRole('button', { name: '重新授权', exact: true }).click();
+      await dialog.waitFor({ state: 'hidden' });
+      sent = (await calls()).filter(c => c.method === 'connect').pop().data;
+      assert.equal(sent.reconnectId, id);
+      assert.equal(sent.remember, false);
+      assert.equal(sent.email, 'first@example.org');
+      assert.equal(await app.locator('#accounts li').count(), 1);
+
+      // Disconnect explains the local effect, and closing the window keeps the inbox readable.
+      await app.locator('#manageBtn').click();
+      await dialog.getByRole('button', { name: '断开', exact: true }).click();
+      assert.match(await dialog.innerText(), /没有保存在本机上/);
+      await dialog.getByRole('button', { name: '取消', exact: true }).click();
+      await dialog.getByRole('button', { name: '关闭' }).click();
+      await dialog.waitFor({ state: 'hidden' });
+      assert.ok(await app.locator('#rows .row-main').first().isVisible());
+
+      // A remembered connection keeps the default, and its removal clears the encrypted local copy.
+      await app.locator('#addBtn').click();
+      await dialog.locator('.fm-choice').filter({ hasText: 'iCloud' }).click();
+      assert.ok(await app.locator('#fm-remember').isChecked());
+      await dialog.locator('input[type="email"]').fill('second@icloud.com');
+      await dialog.locator('input[type="password"]').fill('app-password');
+      await dialog.getByRole('button', { name: '连接邮箱', exact: true }).click();
+      await dialog.waitFor({ state: 'hidden' });
+      sent = (await calls()).filter(c => c.method === 'connect').pop().data;
+      assert.equal(sent.provider, 'icloud');
+      assert.equal(sent.remember, true);
+      await app.locator('#accounts li').nth(1).waitFor({ state: 'visible' });
+      await app.locator('#manageBtn').click();
+      await dialog.getByRole('button', { name: '断开', exact: true }).nth(1).click();
+      assert.match(await dialog.innerText(), /加密保存的邮件/);
+      await dialog.getByRole('button', { name: '断开连接', exact: true }).click();
+      await app.waitForFunction(() => document.querySelectorAll('#accounts li').length === 1);
+      assert.deepEqual(pageErrors, []);
+      await app.close();
+    }
+
+    // Unchecking the OAuth option must keep this account out of the encrypted vault.
+    {
+      const { page: app, dialog, pageErrors, calls } = await openDesktop();
+      await app.locator('#welcome [data-provider="outlook"]').click();
+      assert.match(await dialog.innerText(), /MICROSOFT_CLIENT_ID/);
+      assert.doesNotMatch(await dialog.innerText(), /MICROSOFT_CLIENT_SECRET/);
+      await dialog.getByRole('button', { name: '重新读取配置' }).click();
+      await app.locator('#fm-remember').uncheck();
+      await dialog.getByRole('button', { name: '重新读取配置' }).click();
+      assert.equal(await app.locator('#fm-remember').count(), 0);
+      await dialog.getByRole('button', { name: '重新读取配置' }).click();
+      assert.equal(await app.locator('#fm-remember').isChecked(), false);
+      await dialog.getByRole('button', { name: '使用 Microsoft 继续' }).click();
+      await dialog.waitFor({ state: 'hidden' });
+      assert.equal((await calls()).find(c => c.method === 'oauth').data.remember, false);
+      assert.deepEqual(pageErrors, []);
+      await app.close();
+    }
+
+    // A storage warning is shown, and the sample inbox is entered and left only on request.
+    {
+      const { page: app, dialog, pageErrors } = await openDesktop({ storageWarning: '无法读取保存的邮箱。请解锁钥匙串后重新打开 Foldmail。' });
+      await app.locator('#welcome').waitFor({ state: 'visible' });
+      assert.match(await app.locator('#welcome').innerText(), /无法读取保存的邮箱/);
+      await app.locator('#tryDemo').click();
+      await app.locator('#app').waitFor({ state: 'visible' });
+      assert.ok(await app.locator('#rows .row-main').count() >= 8);
+      assert.equal(await app.locator('#mode').innerText(), '示例模式');
+      await app.locator('#exitDemo').click();
+      await app.locator('#welcome').waitFor({ state: 'visible' });
+      await app.locator('#tryDemo').click();
+      await app.locator('#app').waitFor({ state: 'visible' });
+      await app.locator('#manageBtn').click();
+      await dialog.getByRole('button', { name: '返回欢迎页' }).click();
+      await app.locator('#welcome').waitFor({ state: 'visible' });
+      assert.deepEqual(pageErrors, []);
+      await app.close();
+    }
+
+    // Intercept a real-mode session: no server, provider or real mailbox is contacted.
+    const requests = [];
+    const account = { id: 'demo-test', provider: 'qq', email: 'only@example.org', remembered: true, lastSync: '' };
+    const payload = { id: '1', accountId: account.id, fromName: '演示账号', fromEmail: 'test@example.org',
+      to: account.email, date: new Date().toISOString(), subject: '收件箱',
+      body: '<img src=x onerror=alert(1)>', folder: 'inbox', unread: true, starred: false };
+    const hosted = await browser.newPage({ viewport: { width: 1366, height: 860 } });
+    hosted.setDefaultTimeout(8000);
+    const hostedErrors = [];
+    hosted.on('pageerror', error => hostedErrors.push(error.message));
+    await hosted.route('http://localhost:8765/**', async route => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (url.pathname.startsWith('/api/')) {
+        const replies = {
+          '/api/session': { accounts: [account], oauth: {}, storageWarning: '', autoReceive: true },
+          '/api/inbox': { messages: [payload] },
+          '/api/send': {},
+        };
+        if (url.pathname === '/api/send') requests.push(request.postDataJSON());
+        return route.fulfill({ json: replies[url.pathname] });
+      }
+      return route.fulfill({ path: path.join('public', url.pathname === '/' ? 'index.html' : url.pathname) });
+    });
+    await hosted.goto('http://localhost:8765/');
+    const hostedRows = hosted.locator('#rows .row-main');
+    await hostedRows.filter({ hasText: '演示账号' }).first().click();
+    assert.equal(await hosted.locator('.mail-body img').count(), 0);
+    assert.match(await hosted.locator('.mail-body').innerText(), /onerror/);
+    await hosted.locator('#tReply').click();
+    await hosted.locator('#cBody').fill('仅模拟发送');
+    await hosted.locator('#cSend').click();
+    assert.ok(await hosted.locator('#composeConfirm').isVisible());
+    assert.equal(requests.length, 0);
+    await hosted.locator('#cSend').click();
+    await hosted.locator('#compose').waitFor({ state: 'hidden' });
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].to, payload.fromEmail);
+    assert.deepEqual(hostedErrors, []);
+  } finally {
+    await browser.close();
+  }
+})().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});

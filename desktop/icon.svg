@@ -1,0 +1,30 @@
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="sea" x1="0.2" x2="0.67" y2="1">
+      <stop stop-color="#55beff"/><stop offset=".48" stop-color="#2080fa"/><stop offset="1" stop-color="#1641ca"/>
+    </linearGradient>
+    <linearGradient id="face" x2=".1" y2="1">
+      <stop stop-color="#fff"/><stop offset="1" stop-color="#d8eaff"/>
+    </linearGradient>
+    <linearGradient id="flap" x2=".2" y2="1">
+      <stop stop-color="#fff"/><stop offset="1" stop-color="#f4faff"/>
+    </linearGradient>
+    <linearGradient id="inner" x2=".7" y2="1">
+      <stop stop-color="#94d3ff"/><stop offset="1" stop-color="#4083ed"/>
+    </linearGradient>
+    <filter id="shadow" x="-25%" y="-25%" width="150%" height="150%"><feGaussianBlur stdDeviation="14"/></filter>
+    <path id="shape" d="M512 100C704 100 788 100 859 169S924 325 924 512 925 783 856 855 698 924 512 924 236 924 168 856 100 702 100 512 98 236 169 167 321 100 512 100Z"/>
+    <clipPath id="card"><rect x="187" y="291" width="650" height="453" rx="73"/></clipPath>
+  </defs>
+  <use href="#shape" transform="translate(0 14)" fill="#071f54" opacity=".24" filter="url(#shadow)"/>
+  <use href="#shape" fill="url(#sea)" stroke="#4091f0" stroke-width="2"/>
+  <rect x="185" y="316" width="654" height="453" rx="84" fill="#06298d" opacity=".44" filter="url(#shadow)"/>
+  <g clip-path="url(#card)">
+    <rect x="187" y="291" width="650" height="453" fill="url(#inner)"/>
+    <path fill="url(#face)" d="M187 744V332l277 219 51 34 47-36 275-217v412Z"/>
+    <path fill="#649be8" opacity=".48" d="m171 750 296-263 48 21 43-19 299 261z"/>
+    <path fill="url(#face)" d="m164 758 301-238q46-39 95 0l303 238Z"/>
+    <path d="M161 331l299 241q53 43 106 0l299-241v-64H161Z" fill="#5287d8" filter="url(#shadow)" opacity=".5"/>
+    <path d="M153 301l307 240q52 42 104 0l304-240v-46H153Z" fill="url(#flap)"/>
+  </g>
+</svg>

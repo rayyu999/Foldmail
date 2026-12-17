@@ -1,0 +1,154 @@
+"""In-process mailbox API. Only an active OAuth flow binds a loopback port."""
+import secrets
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlsplit
+
+import app
+import providers
+from desktop.mailbox import Mailboxes
+
+SUPPORT = Path.home() / "Library" / "Application Support" / "Foldmail"
+CONFIG = SUPPORT / "settings.env"
+HELP = frozenset((
+    "https://mail.qq.com/", "https://mail.163.com/", "https://account.apple.com/",
+    "https://myaccount.google.com/apppasswords", "https://console.cloud.google.com/apis/credentials",
+    "https://entra.microsoft.com/",
+))
+
+
+def trusted_page(main_frame, url):
+    parsed = urlsplit(url)
+    return (main_frame and parsed.scheme == "file" and not parsed.netloc
+            and Path(unquote(parsed.path)).resolve() == app.PUBLIC / "index.html")
+
+
+class Callback(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(3)
+
+    def do_GET(self):
+        try:
+            target = urlsplit(self.path)
+            params = parse_qs(target.query, max_num_fields=32)
+        except ValueError:
+            self.send_error(400)
+            return
+        valid = (self.headers.get("Host") == f"localhost:{self.server.server_port}"
+                 and target.path == "/oauth/callback" and len(params.get("state", [])) == 1
+                 and secrets.compare_digest(params["state"][0].encode(), self.server.state.encode())
+                 and time.monotonic() <= self.server.deadline)
+        if valid:
+            codes = params.get("code", [])
+            self.server.code = codes[0] if len(codes) == 1 and "error" not in params else ""
+            message = "授权请求已返回 Foldmail。请切回应用查看结果，可以关闭这个标签页。"
+        else:
+            message = "授权请求无效。请在 Foldmail 中重新发起登录。"
+        body = message.encode()
+        self.send_response(200 if valid else 400)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy", "default-src 'none'")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class DesktopService:
+    def __init__(self, open_url, port=8765, vault=None, preferences=None, config=None):
+        self.open_url = open_url
+        self.port = port
+        self.login_lock = threading.Lock()
+        self.cancel_login = threading.Event()
+        self.closed = threading.Event()
+        self.session = Mailboxes(vault, self.closed)
+        self.preferences = preferences
+        self.config = config
+        self.config_keys = set()
+
+    def reload_configuration(self):
+        app.require(self.config is not None)
+        app.require(self.login_lock.acquire(blocking=False), "请先完成或取消当前登录。")
+        try:
+            app.load_config(self.config, managed=self.config_keys)
+            return {"oauth": {p: providers.configured(p) for p in app.OAUTH}}
+        except (OSError, ValueError):
+            raise app.RequestError("无法读取配置。请确认已保存 UTF-8 纯文本文件。") from None
+        finally:
+            self.login_lock.release()
+
+    def request(self, method, data):
+        app.require(not self.closed.is_set() and isinstance(data, dict))
+        if method == "cancelLogin":
+            self.cancel_login.set()
+            return {}
+        self.session.load()
+        if method == "reloadConfiguration":
+            return self.reload_configuration()
+        if method == "session":
+            with self.session.lock:
+                accounts = [box.public() for box in self.session.accounts.values()]
+            return {"accounts": accounts, "oauth": {p: providers.configured(p) for p in app.OAUTH},
+                    "storageWarning": self.session.warning,
+                    "autoReceive": self.preferences is None or not self.preferences.boolForKey_("PauseAutoReceive")}
+        if method == "autoReceive":
+            app.require(type(data.get("enabled")) is bool)
+            if self.preferences is not None:
+                self.preferences.setBool_forKey_(not data["enabled"], "PauseAutoReceive")
+            return {}
+        if method == "external":
+            url = app.text(data, "url", 2048)
+            app.require(url in HELP, "此链接不能从应用打开。")
+            self.open_url(url)
+            return {}
+        if method == "oauth":
+            provider = app.text(data, "provider", 20)
+            app.require(provider in app.OAUTH and providers.configured(provider), "请先配置官方登录。")
+            app.require(self.login_lock.acquire(blocking=False), "请先完成或取消上一次登录。")
+            try:
+                self.cancel_login.clear()
+                profile = self.login(provider)
+                app.require(not self.cancel_login.is_set(), "已取消授权。")
+                return self.session.connect(profile, data)
+            finally:
+                self.login_lock.release()
+        if method == "connect":
+            return self.session.connect(app.password_profile(data), data)
+        app.require(method in ("disconnect", "inbox", "send", "patch", "cached"))
+        return self.session.request(method, data)
+
+    def login(self, provider):
+        try:
+            listener = HTTPServer(("127.0.0.1", self.port), Callback)
+        except OSError:
+            raise app.RequestError("登录回调端口 8765 正在使用。请关闭旧版 Foldmail 本机服务后重试。") from None
+        with listener:
+            callback = f"http://localhost:{listener.server_port}/oauth/callback"
+            listener.timeout = 0.25
+            listener.state = secrets.token_urlsafe(32)
+            listener.deadline = time.monotonic() + app.OAUTH_TTL
+            listener.code = None
+            verifier = secrets.token_urlsafe(64)
+            self.open_url(providers.auth_url(provider, callback, listener.state, verifier))
+            while listener.code is None and time.monotonic() < listener.deadline:
+                app.require(not self.cancel_login.is_set() and not self.closed.is_set(), "已取消授权。")
+                listener.handle_request()
+            code = listener.code
+        app.require(code is not None, "登录超时。请重试。")
+        app.require(code and not self.cancel_login.is_set(), "已取消授权。")
+        profile = providers.exchange(provider, callback, code, verifier)
+        app.require(not self.closed.is_set() and not self.cancel_login.is_set(), "已取消授权。")
+        return profile
+
+    def close(self):
+        self.closed.set()
+        self.cancel_login.set()
+        with self.session.lock:
+            self.session.accounts.clear()

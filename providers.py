@@ -1,0 +1,1452 @@
+"""Foldmail 服务商适配器（仅 Python 标准库）。
+
+支持 Google Gmail API、Microsoft Graph OAuth 接入，以及 QQ、网易 163、iCloud
+的固定服务器授权码接入。所有凭据只保存在调用方提供的内存字典中。
+"""
+
+import base64
+import codecs
+import hashlib
+import http.client
+import imaplib
+import json
+import os
+import re
+import smtplib
+import ssl
+import threading
+import time
+from datetime import datetime, timezone
+from email import policy
+from email.header import decode_header
+from email.headerregistry import Address
+from email.message import EmailMessage
+from email.parser import BytesParser
+from email.utils import getaddresses, parsedate_to_datetime
+from html.parser import HTMLParser
+from urllib.error import HTTPError, URLError
+from urllib.parse import quote, urlencode, urlsplit
+from urllib.request import Request, urlopen
+
+OAUTH_PROVIDERS = ("gmail", "outlook")
+OAUTH_CONFIG_LOCK = threading.Lock()
+PASSWORD_PROVIDERS = ("qq", "163", "icloud")
+ALL_PROVIDERS = OAUTH_PROVIDERS + PASSWORD_PROVIDERS
+
+GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
+GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
+MICROSOFT_AUTH_URL = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize"
+MICROSOFT_TOKEN_URL = "https://login.microsoftonline.com/common/oauth2/v2.0/token"
+
+GOOGLE_SCOPES = (
+    "openid email "
+    "https://www.googleapis.com/auth/gmail.readonly "
+    "https://www.googleapis.com/auth/gmail.send"
+)
+MICROSOFT_SCOPES = (
+    "offline_access openid email "
+    "https://graph.microsoft.com/Mail.Read "
+    "https://graph.microsoft.com/Mail.Send"
+)
+
+GMAIL_API_BASE = "https://gmail.googleapis.com/gmail/v1/users/me"
+GRAPH_BASE = "https://graph.microsoft.com/v1.0"
+
+AUTH_URLS = {"gmail": GOOGLE_AUTH_URL, "outlook": MICROSOFT_AUTH_URL}
+TOKEN_URLS = {"gmail": GOOGLE_TOKEN_URL, "outlook": MICROSOFT_TOKEN_URL}
+SCOPES = {"gmail": GOOGLE_SCOPES, "outlook": MICROSOFT_SCOPES}
+USERINFO_URLS = {
+    "gmail": "https://openidconnect.googleapis.com/v1/userinfo",
+    "outlook": "https://graph.microsoft.com/oidc/userinfo",
+}
+
+# 固定服务器，绝不读取账号中的主机字段。
+IMAP_SERVERS = {
+    "gmail": ("imap.gmail.com", 993),
+    "qq": ("imap.qq.com", 993),
+    "163": ("imap.163.com", 993),
+    "icloud": ("imap.mail.me.com", 993),
+}
+SMTP_SERVERS = {
+    "gmail": ("smtp.gmail.com", 465, "ssl"),
+    "qq": ("smtp.qq.com", 465, "ssl"),
+    "163": ("smtp.163.com", 465, "ssl"),
+    "icloud": ("smtp.mail.me.com", 587, "starttls"),
+}
+
+HTTP_TIMEOUT = 20
+IMAP_TIMEOUT = 20
+SMTP_TIMEOUT = 20
+
+MAX_FETCH_BYTES = 256 * 1024
+MAX_BODY_CHARS = 100000
+MAX_HTTP_BYTES = 8 * 1024 * 1024
+MAX_MESSAGE_HTTP_BYTES = 2 * 1024 * 1024
+TOKEN_MAX_BYTES = 256 * 1024
+
+_EMAIL_RE = re.compile(
+    r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@"
+    r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+"
+)
+
+
+class ProviderError(Exception):
+    """只携带可安全公开的短中文提示。"""
+
+
+class _Unauthorized(Exception):
+    pass
+
+
+class _TooLarge(Exception):
+    pass
+
+
+class _OversizedMessage(ProviderError):
+    pass
+
+
+# ---------------------------------------------------------------------------
+# 通用工具
+# ---------------------------------------------------------------------------
+
+def _is_valid_email(value):
+    if not isinstance(value, str):
+        return False
+    if not value or len(value) > 254 or not value.isascii():
+        return False
+    if not _EMAIL_RE.fullmatch(value):
+        return False
+    local = value.split("@", 1)[0]
+    if len(local) > 64 or local.startswith(".") or local.endswith(".") or ".." in local:
+        return False
+    return True
+
+
+def _clean_header(value):
+    if not isinstance(value, str):
+        return ""
+    text = re.sub(r"\r?\n[ \t]*", " ", value)
+    text = re.sub(r"[\x00-\x1f\x7f]", " ", text)
+    return " ".join(text.split())
+
+
+def _decode_bytes(data, charset=None):
+    if not data:
+        return ""
+    if isinstance(charset, str) and charset:
+        try:
+            name = codecs.lookup(charset).name
+            # Many Chinese mail clients label GBK body text as GB2312.
+            if name in {"gb2312", "gbk"}:
+                name = "gb18030"
+            return data.decode(name)
+        except (LookupError, TypeError, UnicodeError, ValueError):
+            pass
+    for enc in ("utf-8", "gb18030"):
+        try:
+            return data.decode(enc)
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return data.decode("utf-8", "replace")
+
+
+def _decode_rfc2047(value):
+    if not isinstance(value, str) or not value:
+        return ""
+    if "=?" not in value:
+        return value
+    try:
+        parts = decode_header(value)
+    except Exception:
+        return value
+    chunks = []
+    for data, charset in parts:
+        if isinstance(data, bytes):
+            chunks.append(_decode_bytes(data, charset if isinstance(charset, str) else None))
+        elif isinstance(data, str):
+            chunks.append(data)
+    return "".join(chunks)
+
+
+def _iso_utc(dt):
+    return dt.astimezone(timezone.utc).isoformat()
+
+
+def _parse_date_header(value):
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        dt = parsedate_to_datetime(value)
+    except Exception:
+        return None
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    try:
+        return dt.astimezone(timezone.utc)
+    except (OverflowError, ValueError):
+        return None
+
+
+def _parse_iso_datetime(value):
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _parse_addresses(value):
+    if not isinstance(value, str) or not value.strip():
+        return []
+    try:
+        pairs = getaddresses([value])
+    except Exception:
+        return []
+    result = []
+    for name, addr in pairs:
+        name = _clean_header(name)
+        addr = _clean_header(addr)
+        if name or addr:
+            result.append((name, addr))
+    return result
+
+
+def _parse_from_value(value):
+    pairs = _parse_addresses(value)
+    if pairs:
+        return pairs[0]
+    return "", _clean_header(value)
+
+
+def _format_address_list(pairs):
+    items = []
+    for name, addr in pairs:
+        if name and addr:
+            items.append(f"{name} <{addr}>")
+        elif addr:
+            items.append(addr)
+        elif name:
+            items.append(name)
+    return ", ".join(items)
+
+
+def _parse_to_value(value):
+    pairs = _parse_addresses(value)
+    if pairs:
+        return _format_address_list(pairs)
+    return _clean_header(value)
+
+
+class _HTMLTextExtractor(HTMLParser):
+    _SKIP = {"script", "style", "head", "title", "noscript", "template"}
+    _BREAK = {
+        "p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6",
+        "blockquote", "pre", "ul", "ol", "table", "section", "article",
+        "header", "footer", "hr",
+    }
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts = []
+        self._skip = 0
+
+    def handle_starttag(self, tag, attrs):
+        tag = tag.lower()
+        if tag in self._SKIP:
+            self._skip += 1
+        elif not self._skip and tag in self._BREAK:
+            self.parts.append("\n")
+
+    def handle_startendtag(self, tag, attrs):
+        tag = tag.lower()
+        if not self._skip and tag in self._BREAK and tag not in self._SKIP:
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag):
+        tag = tag.lower()
+        if tag in self._SKIP:
+            if self._skip:
+                self._skip -= 1
+        elif not self._skip and tag in self._BREAK:
+            self.parts.append("\n")
+
+    def handle_data(self, data):
+        if not self._skip:
+            self.parts.append(data)
+
+
+def _html_to_text(value):
+    if not isinstance(value, str) or not value:
+        return ""
+    parser = _HTMLTextExtractor()
+    try:
+        parser.feed(value)
+        parser.close()
+    except Exception:
+        pass
+    text = "".join(parser.parts)
+    text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\xa0", " ")
+    text = re.sub(r"[ \t\f\v]+", " ", text)
+    lines = [line.strip() for line in text.split("\n")]
+    text = "\n".join(lines)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
+
+
+def _clean_plain_text(value):
+    if not isinstance(value, str):
+        return ""
+    text = value.replace("\r\n", "\n").replace("\r", "\n")
+    return text.strip()
+
+
+def _pick_body(plain_parts, html_parts):
+    plain = "\n\n".join(t for t in (_clean_plain_text(p) for p in plain_parts) if t)
+    if plain:
+        return plain[:MAX_BODY_CHARS]
+    html_text = "\n\n".join(t for t in (_html_to_text(h) for h in html_parts) if t)
+    return html_text[:MAX_BODY_CHARS]
+
+
+def _message_record(account_id, msg_id, from_name, from_email, to, subject,
+                    body, dt, unread, starred):
+    return {
+        "id": str(msg_id),
+        "accountId": str(account_id),
+        "fromName": from_name,
+        "fromEmail": from_email,
+        "to": to,
+        "subject": subject,
+        "body": body,
+        "date": _iso_utc(dt),
+        "unread": bool(unread),
+        "starred": bool(starred),
+        "folder": "inbox",
+    }
+
+
+_PUBLIC_FIELDS = (
+    "id", "accountId", "fromName", "fromEmail", "to", "date", "body",
+    "subject", "unread", "starred", "folder",
+)
+_PUBLIC_FIELD_SET = frozenset(_PUBLIC_FIELDS)
+
+
+def _account_id(account):
+    value = account.get("id")
+    return "" if value is None or value == "" else str(value)
+
+
+def _valid_cached_record(item, account_id):
+    if not isinstance(item, dict) or set(item) != _PUBLIC_FIELD_SET:
+        return False
+    for key in (
+        "id", "accountId", "fromName", "fromEmail", "to", "date", "body",
+        "subject", "folder",
+    ):
+        if not isinstance(item.get(key), str):
+            return False
+    if not isinstance(item.get("unread"), bool) or not isinstance(item.get("starred"), bool):
+        return False
+    if not account_id or item["accountId"] != account_id or item["folder"] != "inbox":
+        return False
+    if not item["id"]:
+        return False
+    try:
+        if _parse_iso_datetime(item["date"]) is None:
+            return False
+    except Exception:
+        return False
+    return True
+
+
+def _cached_records(cached, account_id):
+    records = {}
+    if not isinstance(cached, (list, tuple)) or not account_id:
+        return records
+    for item in cached:
+        if not _valid_cached_record(item, account_id):
+            continue
+        if item["id"] not in records:
+            records[item["id"]] = item
+    return records
+
+
+def _reuse_cached_record(item, unread, starred):
+    record = {key: item[key] for key in _PUBLIC_FIELDS}
+    record["unread"] = bool(unread)
+    record["starred"] = bool(starred)
+    return record
+
+
+# ---------------------------------------------------------------------------
+# HTTP 与 OAuth
+# ---------------------------------------------------------------------------
+
+def _http_status_message(code):
+    if code == 401:
+        return "授权已过期，请重新连接邮箱"
+    if code == 403:
+        return "邮箱服务拒绝了本次请求，请检查授权权限"
+    if code == 404:
+        return "未找到相关邮件"
+    if code == 429:
+        return "请求过于频繁，请稍后重试"
+    if code >= 500:
+        return "邮件服务暂时不可用，请稍后重试"
+    return "邮件服务请求失败，请稍后重试"
+
+
+def _read_limited(resp, max_bytes):
+    chunks = []
+    total = 0
+    while True:
+        want = min(65536, max_bytes + 1 - total)
+        if want <= 0:
+            break
+        chunk = resp.read(want)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        total += len(chunk)
+        if total > max_bytes:
+            raise _TooLarge()
+    return b"".join(chunks)
+
+
+def _http_json(url, *, data=None, headers=None, method=None, max_bytes=MAX_HTTP_BYTES):
+    hdrs = {"Accept": "application/json"}
+    if headers:
+        hdrs.update(headers)
+    req = Request(url, data=data, headers=hdrs, method=method)
+    try:
+        with urlopen(req, timeout=HTTP_TIMEOUT) as resp:
+            raw = _read_limited(resp, max_bytes)
+    except HTTPError as exc:
+        code = getattr(exc, "code", 0)
+        try:
+            exc.close()
+        except Exception:
+            pass
+        if code == 401:
+            raise _Unauthorized() from None
+        raise ProviderError(_http_status_message(code)) from None
+    except ssl.SSLError:
+        raise ProviderError("安全连接失败，请稍后重试") from None
+    except (URLError, TimeoutError, OSError, http.client.HTTPException):
+        raise ProviderError("无法连接邮件服务，请检查网络") from None
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise ProviderError("邮件服务返回了无法解析的数据") from None
+    if not isinstance(parsed, dict):
+        raise ProviderError("邮件服务返回了无法解析的数据")
+    return parsed
+
+
+def _oauth_client(provider):
+    if provider not in OAUTH_PROVIDERS:
+        raise ProviderError("该邮箱服务不支持 OAuth 登录")
+    prefix = "GOOGLE" if provider == "gmail" else "MICROSOFT"
+    # A background refresh must see the ID and secret from the same revision.
+    with OAUTH_CONFIG_LOCK:
+        client_id = os.environ.get(prefix + "_CLIENT_ID", "").strip()
+        client_secret = os.environ.get(prefix + "_CLIENT_SECRET", "").strip()
+    # Microsoft public desktop clients use PKCE without a client secret.
+    if not client_id or (provider == "gmail" and not client_secret):
+        raise ProviderError("尚未配置 OAuth 应用")
+    return client_id, client_secret
+
+
+def configured(provider):
+    if not isinstance(provider, str):
+        return False
+    if provider in PASSWORD_PROVIDERS:
+        return True
+    try:
+        _oauth_client(provider)
+        return True
+    except ProviderError:
+        return False
+
+
+def _validate_redirect_uri(redirect_uri):
+    if not isinstance(redirect_uri, str) or not redirect_uri or len(redirect_uri) > 2048:
+        raise ProviderError("回调地址无效")
+    if any(c in redirect_uri for c in "\r\n\x00"):
+        raise ProviderError("回调地址无效")
+    try:
+        parts = urlsplit(redirect_uri)
+        host = parts.hostname
+    except ValueError:
+        raise ProviderError("回调地址无效") from None
+    if parts.scheme not in ("http", "https") or host not in ("127.0.0.1", "localhost", "::1"):
+        raise ProviderError("回调地址无效")
+    if parts.username or parts.password or parts.fragment:
+        raise ProviderError("回调地址无效")
+
+
+def _validate_state(state):
+    if not isinstance(state, str) or not state or len(state) > 256:
+        raise ProviderError("登录请求无效")
+    if any(ord(c) < 33 or ord(c) > 126 for c in state):
+        raise ProviderError("登录请求无效")
+
+
+def _validate_verifier(verifier):
+    if not isinstance(verifier, str) or not (43 <= len(verifier) <= 128):
+        raise ProviderError("登录请求无效")
+    if not re.fullmatch(r"[A-Za-z0-9\-._~]+", verifier):
+        raise ProviderError("登录请求无效")
+
+
+def _pkce_challenge(verifier):
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+
+
+def auth_url(provider, redirect_uri, state, verifier):
+    if provider not in OAUTH_PROVIDERS:
+        raise ProviderError("该邮箱服务不支持 OAuth 登录")
+    client_id, _ = _oauth_client(provider)
+    _validate_redirect_uri(redirect_uri)
+    _validate_state(state)
+    _validate_verifier(verifier)
+    params = {
+        "client_id": client_id,
+        "redirect_uri": redirect_uri,
+        "response_type": "code",
+        "scope": SCOPES[provider],
+        "state": state,
+        "code_challenge": _pkce_challenge(verifier),
+        "code_challenge_method": "S256",
+    }
+    if provider == "gmail":
+        params["access_type"] = "offline"
+        params["prompt"] = "consent"
+    else:
+        params["response_mode"] = "query"
+    return AUTH_URLS[provider] + "?" + urlencode(params)
+
+
+def _token_request(provider, form, error_message):
+    data = urlencode(form).encode("utf-8")
+    headers = {"Content-Type": "application/x-www-form-urlencoded"}
+    try:
+        return _http_json(
+            TOKEN_URLS[provider],
+            data=data,
+            headers=headers,
+            method="POST",
+            max_bytes=TOKEN_MAX_BYTES,
+        )
+    except (ProviderError, _Unauthorized, _TooLarge):
+        raise ProviderError(error_message) from None
+
+
+def _jwt_claims(token):
+    if not isinstance(token, str):
+        return {}
+    try:
+        parts = token.split(".")
+        if len(parts) < 2 or not parts[1]:
+            return {}
+        seg = parts[1].replace("-", "+").replace("_", "/")
+        seg += "=" * (-len(seg) % 4)
+        raw = base64.b64decode(seg)
+        data = json.loads(raw.decode("utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _id_token_email(token):
+    claims = _jwt_claims(token)
+    for key in ("email", "preferred_username", "upn"):
+        value = claims.get(key)
+        if isinstance(value, str):
+            value = value.strip()
+            if _is_valid_email(value):
+                return value
+    return ""
+
+
+def _fetch_userinfo_email(provider, access_token):
+    url = USERINFO_URLS.get(provider)
+    if not url or not access_token:
+        return ""
+    try:
+        data = _http_json(
+            url,
+            headers={"Authorization": "Bearer " + access_token},
+            method="GET",
+            max_bytes=TOKEN_MAX_BYTES,
+        )
+    except (ProviderError, _Unauthorized, _TooLarge):
+        return ""
+    for key in ("email", "preferred_username", "upn", "mail"):
+        value = data.get(key)
+        if isinstance(value, str):
+            value = value.strip()
+            if _is_valid_email(value):
+                return value
+    return ""
+
+
+def _to_int(value, default):
+    try:
+        return int(float(value))
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def exchange(provider, redirect_uri, code, verifier):
+    if provider not in OAUTH_PROVIDERS:
+        raise ProviderError("该邮箱服务不支持 OAuth 登录")
+    client_id, client_secret = _oauth_client(provider)
+    _validate_redirect_uri(redirect_uri)
+    _validate_verifier(verifier)
+    if not isinstance(code, str) or not code or len(code) > 4096:
+        raise ProviderError("登录授权失败，请重新连接邮箱")
+    if any(c in code for c in "\r\n\x00"):
+        raise ProviderError("登录授权失败，请重新连接邮箱")
+    form = {
+        "grant_type": "authorization_code",
+        "code": code,
+        "redirect_uri": redirect_uri,
+        "client_id": client_id,
+        "code_verifier": verifier,
+    }
+    if client_secret:
+        form["client_secret"] = client_secret
+    payload = _token_request(provider, form, "登录授权失败，请重新连接邮箱")
+    access_token = payload.get("access_token")
+    if not isinstance(access_token, str) or not access_token:
+        raise ProviderError("登录授权失败，请重新连接邮箱")
+    refresh_token = payload.get("refresh_token")
+    if not isinstance(refresh_token, str):
+        refresh_token = ""
+    id_token = payload.get("id_token")
+    email = _id_token_email(id_token if isinstance(id_token, str) else "")
+    if not email:
+        email = _fetch_userinfo_email(provider, access_token)
+    if not _is_valid_email(email):
+        raise ProviderError("无法获取邮箱地址，请重新连接邮箱")
+    token_type = payload.get("token_type")
+    return {
+        "provider": provider,
+        "email": email,
+        "access_token": access_token,
+        "refresh_token": refresh_token,
+        "expires_at": time.time() + max(_to_int(payload.get("expires_in"), 3600), 0),
+        "token_type": token_type if isinstance(token_type, str) and token_type else "Bearer",
+    }
+
+
+def _get_access_token(account, force=False):
+    provider = account.get("provider")
+    if provider not in OAUTH_PROVIDERS:
+        raise ProviderError("不支持的邮箱服务")
+    token = account.get("access_token")
+    if not force and isinstance(token, str) and token:
+        expires_at = account.get("expires_at")
+        try:
+            exp = float(expires_at)
+        except (TypeError, ValueError):
+            exp = 0.0
+        if exp <= 0 or time.time() < exp - 60:
+            return token
+    refresh_token = account.get("refresh_token")
+    if not isinstance(refresh_token, str) or not refresh_token:
+        raise ProviderError("授权已过期，请重新连接邮箱")
+    client_id, client_secret = _oauth_client(provider)
+    form = {
+        "grant_type": "refresh_token",
+        "refresh_token": refresh_token,
+        "client_id": client_id,
+    }
+    if client_secret:
+        form["client_secret"] = client_secret
+    payload = _token_request(provider, form, "授权已过期，请重新连接邮箱")
+    new_token = payload.get("access_token")
+    if not isinstance(new_token, str) or not new_token:
+        raise ProviderError("授权已过期，请重新连接邮箱")
+    account["access_token"] = new_token
+    account["expires_at"] = time.time() + max(_to_int(payload.get("expires_in"), 3600), 0)
+    new_refresh = payload.get("refresh_token")
+    if isinstance(new_refresh, str) and new_refresh:
+        account["refresh_token"] = new_refresh
+    return new_token
+
+
+def _api(account, method, url, payload=None, headers=None, max_bytes=MAX_HTTP_BYTES):
+    for attempt in (0, 1):
+        token = _get_access_token(account, force=bool(attempt))
+        hdrs = {"Authorization": "Bearer " + token}
+        if headers:
+            hdrs.update(headers)
+        data = None
+        if payload is not None:
+            data = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            hdrs["Content-Type"] = "application/json; charset=utf-8"
+        try:
+            return _http_json(
+                url, data=data, headers=hdrs, method=method, max_bytes=max_bytes
+            )
+        except _Unauthorized:
+            if attempt:
+                raise ProviderError("授权已过期，请重新连接邮箱") from None
+        except _TooLarge:
+            raise _OversizedMessage("单封邮件内容过大") from None
+    raise ProviderError("授权已过期，请重新连接邮箱")
+
+
+# ---------------------------------------------------------------------------
+# 密码 / 授权码接入（IMAP + SMTP，固定主机与 TLS）
+# ---------------------------------------------------------------------------
+
+def _password_credentials(account):
+    email = account.get("email")
+    password = account.get("password")
+    if not isinstance(email, str) or not _is_valid_email(email):
+        raise ProviderError("账号凭据不完整，请重新连接邮箱")
+    if not isinstance(password, str) or not password:
+        raise ProviderError("账号凭据不完整，请重新连接邮箱")
+    return email, password
+
+
+def _imap_close(imap):
+    try:
+        imap.logout()
+    except Exception:
+        pass
+
+
+def _imap_send_id(imap):
+    try:
+        imap.xatom(
+            "ID", '("name" "Foldmail" "version" "1.0" "vendor" "Foldmail")'
+        )
+    except imaplib.IMAP4.error:
+        # Some servers decline the optional RFC 2971 extension.
+        pass
+
+
+def _imap_login(provider, email, password):
+    host, port = IMAP_SERVERS[provider]
+    try:
+        imap = imaplib.IMAP4_SSL(
+            host, port, ssl_context=ssl.create_default_context(), timeout=IMAP_TIMEOUT
+        )
+    except (imaplib.IMAP4.error, ssl.SSLError, OSError, ValueError):
+        raise ProviderError("无法连接邮箱服务，请检查网络") from None
+    try:
+        typ, _ = imap.login(email, password)
+        if typ != "OK":
+            raise imaplib.IMAP4.error("login failed")
+        if provider == "163":
+            _imap_send_id(imap)
+        return imap
+    except imaplib.IMAP4.error:
+        _imap_close(imap)
+        raise ProviderError("邮箱地址或授权码不正确") from None
+    except (ssl.SSLError, OSError):
+        _imap_close(imap)
+        raise ProviderError("邮箱服务连接中断，请稍后重试") from None
+
+
+def _smtp_close(smtp):
+    try:
+        smtp.quit()
+    except Exception:
+        pass
+
+
+def _smtp_open(provider):
+    host, port, mode = SMTP_SERVERS[provider]
+    ctx = ssl.create_default_context()
+    try:
+        if mode == "ssl":
+            return smtplib.SMTP_SSL(host, port, context=ctx, timeout=SMTP_TIMEOUT)
+        smtp = smtplib.SMTP(host, port, timeout=SMTP_TIMEOUT)
+        try:
+            smtp.ehlo()
+            smtp.starttls(context=ctx)
+            smtp.ehlo()
+        except (smtplib.SMTPException, ssl.SSLError, OSError):
+            _smtp_close(smtp)
+            raise
+        return smtp
+    except (smtplib.SMTPException, ssl.SSLError, OSError, ValueError):
+        raise ProviderError("无法连接邮件发送服务，请检查网络") from None
+
+
+def _smtp_login(provider, email, password):
+    smtp = _smtp_open(provider)
+    try:
+        try:
+            smtp.login(email, password)
+        except smtplib.SMTPAuthenticationError:
+            raise ProviderError("邮箱地址或授权码不正确") from None
+        except (smtplib.SMTPException, ssl.SSLError, OSError):
+            raise ProviderError("邮件发送服务登录失败，请稍后重试") from None
+    except BaseException:
+        _smtp_close(smtp)
+        raise
+    return smtp
+
+
+def connect_password(provider, email, password):
+    if provider == "gmail":
+        if not isinstance(password, str) or not re.fullmatch(r"[a-zA-Z]{16}", password.replace(" ", "")):
+            raise ProviderError("请使用 Google 生成的 16 位应用专用密码")
+        password = password.replace(" ", "")
+    elif provider not in PASSWORD_PROVIDERS:
+        raise ProviderError("该邮箱服务不支持授权码登录")
+    if not isinstance(email, str):
+        raise ProviderError("邮箱地址格式不正确")
+    email = email.strip()
+    if not _is_valid_email(email):
+        raise ProviderError("邮箱地址格式不正确")
+    if (
+        not isinstance(password, str)
+        or not password
+        or len(password) > 512
+        or any(c in password for c in "\r\n\x00")
+    ):
+        raise ProviderError("授权码或应用专用密码格式不正确")
+    imap = _imap_login(provider, email, password)
+    _imap_close(imap)
+    # 部分授权码账号不能登录 SMTP；收信只需 IMAP，首次发信时再验证 SMTP。
+    return {"provider": provider, "email": email, "password": password}
+
+
+# ---------------------------------------------------------------------------
+# IMAP 读取与 MIME 解析
+# ---------------------------------------------------------------------------
+
+def _part_bytes(part):
+    try:
+        data = part.get_payload(decode=True)
+    except Exception:
+        data = None
+    if isinstance(data, (bytes, bytearray)):
+        return bytes(data)
+    try:
+        raw = part.get_payload()
+    except Exception:
+        return b""
+    if isinstance(raw, str):
+        try:
+            cte = (part.get("Content-Transfer-Encoding") or "").strip().lower()
+        except Exception:
+            cte = ""
+        if cte == "base64":
+            cleaned = re.sub(r"[^A-Za-z0-9+/=]", "", raw).rstrip("=")
+            try:
+                return base64.b64decode(cleaned + "=" * (-len(cleaned) % 4))
+            except Exception:
+                return b""
+        return raw.encode("utf-8", "replace")
+    return b""
+
+
+def _part_text(part):
+    charset = None
+    try:
+        charset = part.get_content_charset()
+    except Exception:
+        charset = None
+    return _decode_bytes(_part_bytes(part), charset)
+
+
+def _header_text(msg, name):
+    try:
+        raw = msg.get(name)
+    except Exception:
+        return ""
+    if raw is None:
+        return ""
+    try:
+        text = str(raw)
+    except Exception:
+        return ""
+    return _clean_header(_decode_rfc2047(text))
+
+
+def _parse_raw_message(raw, msg_id, account_id, flags):
+    msg = None
+    for pol in (policy.default, policy.compat32):
+        try:
+            msg = BytesParser(policy=pol).parsebytes(raw)
+            break
+        except Exception:
+            msg = None
+    if msg is None:
+        now = datetime.now(timezone.utc)
+        return _message_record(
+            account_id, msg_id, "", "", "", "", "", now, True, False
+        )
+    subject = _header_text(msg, "Subject")
+    from_name, from_email = _parse_from_value(_header_text(msg, "From"))
+    to_text = _parse_to_value(_header_text(msg, "To"))
+    dt = _parse_date_header(_header_text(msg, "Date")) or datetime.now(timezone.utc)
+    plain_parts = []
+    html_parts = []
+    try:
+        parts = list(msg.walk())
+    except Exception:
+        parts = [msg]
+    for part in parts:
+        try:
+            if part.is_multipart():
+                continue
+            try:
+                disp = (part.get_content_disposition() or "").lower()
+            except Exception:
+                disp = ""
+            try:
+                filename = part.get_filename()
+            except Exception:
+                filename = None
+            if disp == "attachment" or filename:
+                continue
+            try:
+                ctype = (part.get_content_type() or "").lower()
+            except Exception:
+                ctype = ""
+            if ctype == "text/plain":
+                plain_parts.append(_part_text(part))
+            elif ctype == "text/html":
+                html_parts.append(_part_text(part))
+        except Exception:
+            continue
+    body = _pick_body(plain_parts, html_parts)
+    unread = b"\\seen" not in flags
+    starred = b"\\flagged" in flags
+    return _message_record(
+        account_id, msg_id, from_name, from_email, to_text, subject, body,
+        dt, unread, starred,
+    )
+
+
+_IMAP_FLAGS_RE = re.compile(rb"FLAGS \(([^)]*)\)", re.I)
+_UIDVALIDITY_RE = re.compile(r"UIDVALIDITY\s+(\d+)", re.I)
+
+
+def _uidvalidity_from(raw):
+    if isinstance(raw, bytes):
+        text = raw.decode("ascii", "ignore")
+    elif isinstance(raw, str):
+        text = raw
+    else:
+        return None
+    match = _UIDVALIDITY_RE.search(text)
+    if match is None:
+        match = re.match(r"\s*(\d+)", text)
+    digits = match.group(1) if match else ""
+    if not digits.isdigit() or not digits.strip("0") or len(digits) > 10:
+        return None
+    return digits
+
+
+def _imap_uidvalidity(imap):
+    try:
+        typ, data = imap.response("UIDVALIDITY")
+    except Exception:
+        typ, data = None, None
+    if typ == "UIDVALIDITY" and data:
+        value = _uidvalidity_from(data[0])
+        if value is not None:
+            return value
+    try:
+        typ, data = imap.status("INBOX", "(UIDVALIDITY)")
+    except Exception:
+        return None
+    if typ != "OK" or not data:
+        return None
+    for chunk in data:
+        value = _uidvalidity_from(chunk)
+        if value is not None:
+            return value
+    return None
+
+
+def _imap_fetch_one(imap, uid, with_body=True):
+    if with_body:
+        spec = "(FLAGS BODY.PEEK[]<0.%d>)" % MAX_FETCH_BYTES
+    else:
+        spec = "(FLAGS)"
+    typ, data = imap.uid("FETCH", uid, spec)
+    if typ != "OK" or not data:
+        raise ProviderError("读取邮件失败，请稍后重试")
+    raw = b""
+    flags = set()
+    flags_seen = False
+    for item in data:
+        head = None
+        body = None
+        if isinstance(item, tuple) and len(item) >= 2:
+            head, body = item[0], item[1]
+        elif isinstance(item, (bytes, bytearray)):
+            head = item
+        if isinstance(head, (bytes, bytearray)):
+            match = _IMAP_FLAGS_RE.search(bytes(head))
+            if match:
+                flags_seen = True
+                flags.update(token.lower() for token in match.group(1).split())
+        if with_body and isinstance(body, (bytes, bytearray)):
+            raw += bytes(body)
+    if not flags_seen:
+        raise ProviderError("读取邮件失败，请稍后重试")
+    if with_body and not raw:
+        raise ProviderError("读取邮件失败，请稍后重试")
+    return (raw if with_body else None), flags
+
+
+def _fetch_imap(account, limit, provider, cached=None):
+    email, password = _password_credentials(account)
+    account_id = _account_id(account)
+    imap = _imap_login(provider, email, password)
+    try:
+        typ, _ = imap.select("INBOX", readonly=True)
+        if typ != "OK":
+            raise ProviderError("无法打开收件箱")
+        uidvalidity = _imap_uidvalidity(imap)
+        typ, data = imap.uid("SEARCH", None, "ALL")
+        if typ != "OK":
+            raise ProviderError("读取邮件失败，请稍后重试")
+        if not isinstance(data, (list, tuple)) or not data:
+            raise ProviderError("读取邮件失败，请稍后重试")
+        uids = []
+        for chunk in data:
+            if not isinstance(chunk, (bytes, bytearray)):
+                raise ProviderError("读取邮件失败，请稍后重试")
+            uids.extend(token for token in bytes(chunk).split() if token)
+        uids = uids[-limit:]
+        cached_map = _cached_records(cached, account_id) if uidvalidity else {}
+        entries = []
+        for uid in reversed(uids):
+            uid_text = uid.decode("ascii", "replace")
+            msg_id = "%s:%s" % (uidvalidity, uid_text) if uidvalidity else uid_text
+            cached_record = cached_map.get(msg_id) if uidvalidity else None
+            if cached_record is not None:
+                _, flags = _imap_fetch_one(imap, uid, with_body=False)
+                record = _reuse_cached_record(
+                    cached_record,
+                    b"\\seen" not in flags,
+                    b"\\flagged" in flags,
+                )
+            else:
+                raw, flags = _imap_fetch_one(imap, uid, with_body=True)
+                record = _parse_raw_message(raw, msg_id, account_id, flags)
+            dt = _parse_iso_datetime(record["date"]) or datetime.now(timezone.utc)
+            try:
+                uid_num = int(uid)
+            except (TypeError, ValueError):
+                uid_num = 0
+            entries.append((dt, uid_num, record))
+        entries.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        return [item[2] for item in entries]
+    except ProviderError:
+        raise
+    except (imaplib.IMAP4.error, ssl.SSLError, OSError):
+        raise ProviderError("读取邮件失败，请稍后重试") from None
+    finally:
+        _imap_close(imap)
+
+
+# ---------------------------------------------------------------------------
+# Gmail API
+# ---------------------------------------------------------------------------
+
+def _b64url_decode(value):
+    if not isinstance(value, str) or not value:
+        return b""
+    try:
+        text = value.strip().replace("-", "+").replace("_", "/")
+        text += "=" * (-len(text) % 4)
+        return base64.b64decode(text, validate=False)
+    except Exception:
+        return b""
+
+
+def _gmail_headers(payload):
+    headers = {}
+    if not isinstance(payload, dict):
+        return headers
+    for item in payload.get("headers") or []:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        value = item.get("value")
+        if isinstance(name, str) and isinstance(value, str):
+            key = name.strip().lower()
+            if key and key not in headers:
+                headers[key] = value
+    return headers
+
+
+def _gmail_header(headers, name):
+    return _clean_header(_decode_rfc2047(headers.get(name, "")))
+
+
+def _part_charset_from_headers(part):
+    if not isinstance(part, dict):
+        return None
+    for item in part.get("headers") or []:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        value = item.get("value")
+        if isinstance(name, str) and name.strip().lower() == "content-type" and isinstance(value, str):
+            match = re.search(r'charset\s*=\s*"?([A-Za-z0-9._-]+)', value, re.I)
+            if match:
+                return match.group(1)
+    return None
+
+
+def _gmail_walk(part, plain_parts, html_parts):
+    if not isinstance(part, dict):
+        return
+    if part.get("filename"):
+        return
+    body = part.get("body")
+    if isinstance(body, dict) and body.get("attachmentId"):
+        return
+    mime = str(part.get("mimeType") or "").lower()
+    children = part.get("parts")
+    if isinstance(children, list) and children:
+        for child in children:
+            _gmail_walk(child, plain_parts, html_parts)
+        return
+    if mime not in ("text/plain", "text/html"):
+        return
+    data = body.get("data") if isinstance(body, dict) else None
+    if not isinstance(data, str) or not data:
+        return
+    text = _decode_bytes(_b64url_decode(data), _part_charset_from_headers(part))
+    if mime == "text/plain":
+        plain_parts.append(text)
+    else:
+        html_parts.append(text)
+
+
+def _parse_gmail_message(data, account_id, fallback_id):
+    payload = data.get("payload") if isinstance(data.get("payload"), dict) else {}
+    headers = _gmail_headers(payload)
+    from_name, from_email = _parse_from_value(_gmail_header(headers, "from"))
+    to_text = _parse_to_value(_gmail_header(headers, "to"))
+    subject = _gmail_header(headers, "subject")
+    dt = _parse_date_header(_gmail_header(headers, "date"))
+    if dt is None:
+        try:
+            dt = datetime.fromtimestamp(int(data.get("internalDate")) / 1000, timezone.utc)
+        except (TypeError, ValueError, OverflowError, OSError):
+            dt = datetime.now(timezone.utc)
+    plain_parts = []
+    html_parts = []
+    _gmail_walk(payload, plain_parts, html_parts)
+    body = _pick_body(plain_parts, html_parts)
+    labels = data.get("labelIds") if isinstance(data.get("labelIds"), list) else []
+    unread = "UNREAD" in labels
+    starred = "STARRED" in labels
+    msg_id = data.get("id") if isinstance(data.get("id"), str) and data.get("id") else fallback_id
+    record = _message_record(
+        account_id, msg_id, from_name, from_email, to_text, subject, body,
+        dt, unread, starred,
+    )
+    return record, dt
+
+
+def _validate_gmail_message(data, mid, require_payload):
+    if not isinstance(data, dict) or data.get("id") != mid:
+        raise ProviderError("邮件服务返回了无法解析的数据")
+    labels = data.get("labelIds")
+    if not isinstance(labels, list) or any(not isinstance(label, str) for label in labels):
+        raise ProviderError("邮件服务返回了无法解析的数据")
+    if require_payload and (not isinstance(data.get("payload"), dict) or not data.get("payload")):
+        raise ProviderError("邮件服务返回了无法解析的数据")
+    return labels
+
+
+def _fetch_gmail(account, limit, cached=None):
+    account_id = _account_id(account)
+    list_url = GMAIL_API_BASE + "/messages?" + urlencode(
+        {"labelIds": "INBOX", "maxResults": str(limit)}
+    )
+    listing = _api(account, "GET", list_url)
+    raw_items = listing.get("messages")
+    if raw_items is None:
+        estimate = listing.get("resultSizeEstimate")
+        if isinstance(estimate, int) and not isinstance(estimate, bool) and estimate == 0:
+            return []
+        raise ProviderError("邮件服务返回了无法解析的数据")
+    if not isinstance(raw_items, list):
+        raise ProviderError("邮件服务返回了无法解析的数据")
+    ids = []
+    for item in raw_items:
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item.get("id"):
+            raise ProviderError("邮件服务返回了无法解析的数据")
+        ids.append(item["id"])
+    ids = ids[:limit]
+    cached_map = _cached_records(cached, account_id)
+    entries = []
+    for mid in ids:
+        cached_record = cached_map.get(mid)
+        if cached_record is not None:
+            url = GMAIL_API_BASE + "/messages/" + quote(mid, safe="") + "?format=minimal"
+            data = _api(account, "GET", url, max_bytes=MAX_MESSAGE_HTTP_BYTES)
+            labels = _validate_gmail_message(data, mid, require_payload=False)
+            record = _reuse_cached_record(
+                cached_record, "UNREAD" in labels, "STARRED" in labels
+            )
+            dt = _parse_iso_datetime(record["date"]) or datetime.now(timezone.utc)
+            entries.append((dt, record))
+            continue
+        url = GMAIL_API_BASE + "/messages/" + quote(mid, safe="") + "?format=full"
+        try:
+            data = _api(account, "GET", url, max_bytes=MAX_MESSAGE_HTTP_BYTES)
+        except _OversizedMessage:
+            continue
+        _validate_gmail_message(data, mid, require_payload=True)
+        record, dt = _parse_gmail_message(data, account_id, mid)
+        entries.append((dt, record))
+    entries.sort(key=lambda item: item[0], reverse=True)
+    return [item[1] for item in entries]
+
+
+# ---------------------------------------------------------------------------
+# Microsoft Graph
+# ---------------------------------------------------------------------------
+
+def _graph_recipient_display(recipient):
+    if not isinstance(recipient, dict):
+        return ""
+    ea = recipient.get("emailAddress")
+    if not isinstance(ea, dict):
+        return ""
+    name = _clean_header(ea.get("name") if isinstance(ea.get("name"), str) else "")
+    addr = _clean_header(ea.get("address") if isinstance(ea.get("address"), str) else "")
+    if name and addr:
+        return f"{name} <{addr}>"
+    return addr or name
+
+
+def _parse_graph_message(item, account_id):
+    msg_id = item.get("id")
+    if not isinstance(msg_id, str) or not msg_id:
+        return None, None
+    sender = item.get("from")
+    from_name = ""
+    from_email = ""
+    if isinstance(sender, dict):
+        ea = sender.get("emailAddress")
+        if isinstance(ea, dict):
+            from_name = _clean_header(ea.get("name") if isinstance(ea.get("name"), str) else "")
+            from_email = _clean_header(ea.get("address") if isinstance(ea.get("address"), str) else "")
+    recipients = []
+    for rec in item.get("toRecipients") or []:
+        text = _graph_recipient_display(rec)
+        if text:
+            recipients.append(text)
+    to_text = ", ".join(recipients)
+    subject = _clean_header(item.get("subject") if isinstance(item.get("subject"), str) else "")
+    body_obj = item.get("body") if isinstance(item.get("body"), dict) else {}
+    content = body_obj.get("content") if isinstance(body_obj.get("content"), str) else ""
+    ctype = body_obj.get("contentType") if isinstance(body_obj.get("contentType"), str) else ""
+    if not content and isinstance(item.get("bodyPreview"), str):
+        content = item["bodyPreview"]
+        ctype = "text"
+    if ctype.strip().lower() == "html":
+        body = _html_to_text(content)
+    else:
+        body = _clean_plain_text(content)
+    body = body[:MAX_BODY_CHARS]
+    dt = _parse_iso_datetime(item.get("receivedDateTime")) or datetime.now(timezone.utc)
+    unread = not bool(item.get("isRead", False))
+    flag = item.get("flag") if isinstance(item.get("flag"), dict) else {}
+    starred = str(flag.get("flagStatus", "")).strip().lower() == "flagged"
+    record = _message_record(
+        account_id, msg_id, from_name, from_email, to_text, subject, body,
+        dt, unread, starred,
+    )
+    return record, dt
+
+
+def _fetch_graph(account, limit):
+    account_id = _account_id(account)
+    select = "id,subject,from,toRecipients,receivedDateTime,body,isRead,flag"
+    query = "$top={}&$orderby={}&$select={}".format(
+        limit,
+        quote("receivedDateTime desc"),
+        quote(select, safe=","),
+    )
+    url = GRAPH_BASE + "/me/mailFolders/inbox/messages?" + query
+    data = _api(
+        account,
+        "GET",
+        url,
+        headers={"Prefer": 'outlook.body-content-type="text"'},
+    )
+    value = data.get("value")
+    if not isinstance(value, list):
+        raise ProviderError("邮件服务返回了无法解析的数据")
+    entries = []
+    for item in value[:limit]:
+        if not isinstance(item, dict):
+            raise ProviderError("邮件服务返回了无法解析的数据")
+        record, dt = _parse_graph_message(item, account_id)
+        if record is None:
+            raise ProviderError("邮件服务返回了无法解析的数据")
+        entries.append((dt, record))
+    entries.sort(key=lambda item: item[0], reverse=True)
+    return [item[1] for item in entries]
+
+
+# ---------------------------------------------------------------------------
+# 公共读取与发送
+# ---------------------------------------------------------------------------
+
+def _account_provider(account):
+    if not isinstance(account, dict):
+        raise ProviderError("账号信息无效")
+    provider = account.get("provider")
+    if provider not in ALL_PROVIDERS:
+        raise ProviderError("不支持的邮箱服务")
+    return provider
+
+
+def _validate_limit(limit):
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+        raise ProviderError("同步数量无效")
+    return min(limit, 100)
+
+
+def fetch_inbox(account, limit=30, cached=None):
+    provider = _account_provider(account)
+    limit = _validate_limit(limit)
+    if provider == "gmail" and "password" not in account:
+        return _fetch_gmail(account, limit, cached)
+    if provider == "outlook":
+        return _fetch_graph(account, limit)
+    return _fetch_imap(account, limit, provider, cached)
+
+
+def _validate_recipient(to):
+    if not isinstance(to, str):
+        raise ProviderError("收件地址无效")
+    if len(to) > 320:
+        raise ProviderError("收件地址无效")
+    for ch in to:
+        code = ord(ch)
+        if (code < 32 and ch != "\t") or code == 127:
+            raise ProviderError("收件地址无效")
+    value = to.strip()
+    if not value:
+        raise ProviderError("收件地址无效")
+    try:
+        pairs = getaddresses([value])
+    except Exception:
+        raise ProviderError("收件地址无效") from None
+    if len(pairs) != 1:
+        raise ProviderError("收件地址无效")
+    name, addr = pairs[0]
+    name = _clean_header(name)
+    addr = (addr or "").strip()
+    if not _is_valid_email(addr) or len(name) > 200:
+        raise ProviderError("收件地址无效")
+    return name, addr
+
+
+def _validate_subject(subject):
+    if not isinstance(subject, str):
+        raise ProviderError("邮件主题无效")
+    if len(subject) > 1000:
+        raise ProviderError("邮件主题过长")
+    for ch in subject:
+        code = ord(ch)
+        if (code < 32 and ch != "\t") or code == 127:
+            raise ProviderError("邮件主题无效")
+    return subject
+
+
+def _validate_body(body):
+    if not isinstance(body, str) or "\x00" in body:
+        raise ProviderError("邮件正文无效")
+    if len(body) > 500000:
+        raise ProviderError("邮件正文过长")
+    return body
+
+
+def _format_recipient(name, addr):
+    if not name:
+        return addr
+    try:
+        return str(Address(display_name=name, addr_spec=addr))
+    except Exception:
+        raise ProviderError("收件地址无效") from None
+
+
+def _build_mime(from_email, to_name, to_addr, subject, body):
+    if not _is_valid_email(from_email):
+        raise ProviderError("发件账号无效")
+    msg = EmailMessage(policy=policy.SMTP)
+    msg["From"] = from_email
+    msg["To"] = _format_recipient(to_name, to_addr)
+    msg["Subject"] = subject
+    msg.set_content(body, subtype="plain", charset="utf-8", cte="quoted-printable")
+    return msg
+
+
+def send_mail(account, to, subject, body):
+    provider = _account_provider(account)
+    to_name, to_addr = _validate_recipient(to)
+    subject = _validate_subject(subject)
+    body = _validate_body(body)
+    if provider == "gmail" and "password" not in account:
+        sender = account.get("email")
+        msg = _build_mime(sender, to_name, to_addr, subject, body)
+        raw = base64.urlsafe_b64encode(msg.as_bytes()).decode("ascii")
+        _api(account, "POST", GMAIL_API_BASE + "/messages/send", payload={"raw": raw})
+        return None
+    if provider == "outlook":
+        recipient = {"address": to_addr}
+        if to_name:
+            recipient["name"] = to_name
+        payload = {
+            "message": {
+                "subject": subject,
+                "body": {"contentType": "Text", "content": body},
+                "toRecipients": [{"emailAddress": recipient}],
+            },
+            "saveToSentItems": True,
+        }
+        _api(account, "POST", GRAPH_BASE + "/me/sendMail", payload=payload)
+        return None
+    email, password = _password_credentials(account)
+    msg = _build_mime(email, to_name, to_addr, subject, body)
+    smtp = _smtp_login(provider, email, password)
+    try:
+        try:
+            smtp.send_message(msg, from_addr=email, to_addrs=[to_addr])
+        except smtplib.SMTPRecipientsRefused:
+            raise ProviderError("收件地址被邮件服务拒绝") from None
+        except (smtplib.SMTPException, ssl.SSLError, OSError):
+            raise ProviderError("邮件发送失败，请稍后重试") from None
+    finally:
+        _smtp_close(smtp)
+    return None

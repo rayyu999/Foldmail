@@ -1,0 +1,141 @@
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
+const vm = require("node:vm");
+
+const a = { id: "alpha", provider: "gmail", email: "me@example.com" };
+const b = { id: "beta", provider: "qq", email: "me@qq.com" };
+const mail = { id: "shared", fromEmail: "test@example.com", fromName: "Test", date: "2026-02-01T08:00:00Z",
+  body: "hi", subject: "test", unread: true, starred: false, folder: "inbox" };
+
+function client(accounts, api) {
+  const calls = [];
+  const ctx = { location: { origin: "http://localhost:8765", search: "" }, URLSearchParams, Date, console, setTimeout, clearTimeout };
+  ctx.window = ctx;
+  ctx.fetch = async (path, opts) => {
+    const data = JSON.parse(opts.body || "{}");
+    calls.push({ path, data });
+    const result = path === "/api/session" ? { accounts, oauth: {} } : await api(path, data);
+    return { ok: true, json: async () => result };
+  };
+  vm.createContext(ctx);
+  for (const file of ["sample", "store"]) {
+    vm.runInContext(readFileSync("public/" + file + ".js", "utf8"), ctx);
+  }
+  return { box: ctx.Foldmail, calls };
+}
+
+test("demo send stays in sample data", async () => {
+  const { box, calls } = client([], () => assert.fail("unexpected API call"));
+  await box.init();
+  const accountId = box.snapshot().accounts[1].id;
+  await box.send({ accountId, to: "friend@example.com", subject: "test", body: "hello" });
+  assert.equal(calls.length, 1);
+  assert.ok(box.snapshot().messages.some(m => m.folder === "sent" && m.accountId === accountId && m.body === "hello"));
+});
+
+test("flags are scoped per account, a partial failure preserves the last inbox", async () => {
+  let failing = false;
+  const { box } = client([a, b], (_, { accountId }) => {
+    if (failing && accountId === a.id) throw Error("unavailable");
+    return { messages: [{ ...mail, accountId }] };
+  });
+  await box.init();
+  box.patch(b.id, mail.id, { folder: "archive", unread: false });
+  failing = true;
+  await box.refresh();
+  const state = box.snapshot();
+  assert.ok(state.errors[a.id]);
+  assert.equal(state.messages.length, 2);
+  assert.equal(state.messages.find(m => m.accountId === a.id).unread, true);
+  assert.equal(state.messages.find(m => m.accountId === b.id).folder, "archive");
+});
+
+test("disconnect invalidates pending mail and blocks stale send", async () => {
+  let release;
+  const { box } = client([a], path => {
+    if (path === "/api/inbox") return new Promise(resolve => { release = resolve; });
+    assert.equal(path, "/api/disconnect");
+    return {};
+  });
+  const ready = box.init();
+  await new Promise(resolve => setImmediate(resolve));
+  await box.disconnect(a.id);
+  release({ messages: [{ ...mail, accountId: a.id }] });
+  await ready;
+  assert.ok(box.snapshot().demo);
+  assert.ok(!box.snapshot().messages.some(m => m.accountId === a.id));
+  await assert.rejects(box.send({ accountId: a.id, to: "b@example.org", subject: "Hi", body: "body" }));
+});
+
+function desktopClient(request) {
+  const ctx = { location: { origin: "file://", search: "" }, URLSearchParams, Date, console, setTimeout, clearTimeout };
+  ctx.window = ctx;
+  ctx.foldmailRequest = (method, payload) => request(method, payload);
+  vm.createContext(ctx);
+  for (const file of ["sample", "store"]) vm.runInContext(readFileSync("public/" + file + ".js", "utf8"), ctx);
+  return ctx.Foldmail;
+}
+
+test("fresh desktop shows onboarding, demo is explicit and reversible", async () => {
+  const box = desktopClient(async method => {
+    assert.equal(method, "session");
+    return { accounts: [], oauth: {}, autoReceive: false };
+  });
+  assert.equal(box.snapshot().demo, false);
+  await box.init();
+  assert.ok(box.snapshot().welcome);
+  assert.equal(box.settings().autoReceive, false);
+  box.showDemo(true);
+  assert.equal(box.snapshot().accounts.length, 3);
+  box.showDemo(false);
+  assert.ok(box.snapshot().welcome);
+});
+
+test("cached desktop inbox appears before refresh and survives an outage", async () => {
+  const seen = [];
+  const box = desktopClient(async (method, data) => {
+    seen.push(method);
+    if (method === "session") return { accounts: [a], oauth: {} };
+    if (method === "cached") return { messages: [mail] };
+    if (method === "inbox") {
+      assert.equal(box.snapshot().messages.length, 1);
+      throw Error("offline");
+    }
+    if (method === "patch") {
+      assert.equal(data.id, mail.id);
+      assert.equal(data.fields.starred, true);
+      return {};
+    }
+    assert.fail(method);
+  });
+  await box.init();
+  assert.equal(box.snapshot().errors[a.id], "offline");
+  assert.equal(box.snapshot().messages[0].subject, "test");
+  box.patch(a.id, mail.id, { starred: true });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(seen, ["session", "cached", "inbox", "patch"]);
+});
+
+test("desktop sends use the persisted record and reconnect replaces the old identity", async () => {
+  const calls = [];
+  const sent = { ...mail, id: "s1", accountId: a.id, folder: "sent" };
+  const box = desktopClient(async (method, data) => {
+    calls.push(method);
+    if (method === "session") return { accounts: [a], oauth: {} };
+    if (method === "oauth") {
+      assert.equal(data.reconnectId, a.id);
+      assert.equal(data.remember, true);
+      return { account: { ...a, remembered: true } };
+    }
+    if (method === "send") return { message: sent };
+    return { messages: [] };
+  });
+  await box.init();
+  await box.authorize("gmail", true, a.id);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(box.snapshot().accounts.length, 1);
+  await box.send({ accountId: a.id, to: "you@example.org", subject: "Hi", body: "Hello" });
+  assert.equal(box.snapshot().messages[0].id, "s1");
+  assert.equal(calls.filter(x => x === "send").length, 1);
+});

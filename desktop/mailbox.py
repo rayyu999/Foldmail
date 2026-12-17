@@ -1,0 +1,232 @@
+"""Desktop account lifecycle. No credentials or provider objects cross the UI bridge."""
+import secrets
+import threading
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
+
+import app
+import providers
+from desktop.vault import VaultError
+
+INBOX_LIMIT = 30
+LOCAL_LIMIT = 100
+STORAGE_ERROR = "无法保存本机数据，请检查钥匙串权限和磁盘空间。也可取消勾选记住账号后临时连接。"
+REMOVED = "该账号已断开或已重新连接。"
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+@dataclass
+class Mailbox:
+    profile: dict
+    remembered: bool
+    last_sync: str = ""
+    remote: dict = field(default_factory=dict)
+    changes: dict = field(default_factory=dict)
+    sent: list = field(default_factory=list)
+    network: threading.Lock = field(default_factory=threading.Lock)
+
+    @property
+    def id(self):
+        return self.profile["id"]
+
+    def public(self):
+        return dict(app.public_account(self.profile), remembered=self.remembered, lastSync=self.last_sync)
+
+    def snapshot(self):
+        messages = [dict(msg, **self.changes.get(key, {})) for key, msg in self.remote.items()]
+        return {"messages": messages + self.sent, "lastSync": self.last_sync}
+
+    def record(self):
+        # A short-lived access token never needs to be written to disk.
+        auth = "password" if "password" in self.profile else "refresh_token"
+        identity = app.public_account(self.profile)
+        identity[auth] = self.profile[auth]
+        return {"version": 1, "id": self.id, "profile": identity, "lastSync": self.last_sync,
+                "remote": self.remote, "changes": self.changes, "sent": self.sent}
+
+    @classmethod
+    def restore(cls, record):
+        profile = record["profile"]
+        key = record["id"]
+        if (record["version"] != 1 or profile["id"] != key or not isinstance(key, str)
+                or profile["provider"] not in providers.ALL_PROVIDERS or not isinstance(profile["email"], str)
+                or not (profile.get("password") or profile.get("refresh_token"))
+                or not isinstance(record["lastSync"], str) or not isinstance(record["changes"], dict)
+                or not isinstance(record["remote"], dict) or not isinstance(record["sent"], list)):
+            raise ValueError
+        for message in [*record["remote"].values(), *record["sent"]]:
+            if message["accountId"] != key or not isinstance(message["id"], str):
+                raise ValueError
+        return cls(profile, True, record["lastSync"], record["remote"], record["changes"], record["sent"])
+
+    def merge(self, incoming):
+        latest = {}
+        for msg in incoming[:INBOX_LIMIT]:
+            item = app.public_message(msg, self.id)
+            app.require(item["id"], "邮件缺少标识，已保留本机收件箱。")
+            latest[item["id"]] = item
+        # Keep archived mail when it falls outside the provider's sliding window.
+        for key, msg in self.remote.items():
+            if self.changes.get(key, {}).get("folder") == "archive":
+                latest.setdefault(key, msg)
+        self.remote = latest
+        self.trim()
+        self.last_sync = now()
+
+    def trim(self):
+        archived = [key for key in self.remote if self.changes.get(key, {}).get("folder") == "archive"]
+        for key in sorted(archived, key=lambda k: self.remote[k]["date"], reverse=True)[LOCAL_LIMIT:]:
+            del self.remote[key]
+        self.changes = {key: flags for key, flags in self.changes.items() if key in self.remote}
+
+    def patch(self, data):
+        key = app.text(data, "id", 2048)
+        fields = data.get("fields")
+        app.require(isinstance(fields, dict) and fields and fields.keys() <= {"unread", "starred", "folder"})
+        for name, value in fields.items():
+            app.require(value in ("inbox", "archive") if name == "folder" else type(value) is bool)
+        if key in self.remote:
+            self.changes.setdefault(key, {}).update(fields)
+            self.trim()
+            return
+        for sent in self.sent:
+            if sent["id"] == key:
+                app.require("folder" not in fields)
+                sent.update(fields)
+                return
+        raise app.RequestError("这封邮件已不在本机收件箱中。")
+
+
+class Mailboxes:
+    """Serialize provider access per account. Service state is locked only for local work."""
+
+    def __init__(self, vault, closed):
+        self.vault = vault
+        self.closed = closed
+        self.lock = threading.RLock()
+        self.accounts = {}
+        self.loaded = False
+        self.warning = ""
+        self.storage_locked = False
+
+    def load(self):
+        with self.lock:
+            app.require(not self.closed.is_set())
+            if self.loaded or self.vault is None:
+                return
+            self.loaded = True
+            try:
+                records, damaged = self.vault.load_all()
+            except (VaultError, OSError):
+                self.storage_locked = True
+                self.warning = "无法读取保存的邮箱。请解锁钥匙串后重新打开 Foldmail。原记录已保留。"
+                return
+            for record in records:
+                try:
+                    box = Mailbox.restore(record)
+                    self.accounts[box.id] = box
+                except (KeyError, TypeError, ValueError, AttributeError):
+                    damaged += 1
+            if damaged:
+                self.storage_locked = not self.accounts
+                self.warning = f"有 {damaged} 个邮箱的本机记录无法读取。原记录已保留，请检查钥匙串后重启。"
+
+    def persist(self, box):
+        if not box.remembered:
+            return
+        try:
+            self.vault.save(box.record())
+        except (VaultError, OSError):
+            raise app.RequestError(STORAGE_ERROR) from None
+
+    def connect(self, profile, data):
+        with self.lock:
+            app.require(not self.closed.is_set())
+            reconnect = data.get("reconnectId")
+            remember = data.get("remember", False)
+            app.require(type(remember) is bool)
+            email = profile["email"].casefold()
+            if reconnect:
+                old = self.accounts.get(app.text(data, "reconnectId", 128))
+                app.require(old, REMOVED)
+                app.require(old.profile["provider"] == profile["provider"]
+                            and email == old.profile["email"].casefold(), "请使用原来的邮箱地址重新授权。")
+                app.require(not old.network.locked(), "该账号正在收发邮件，请等操作结束后重试。")
+                box = replace(old, profile=dict(profile, id=old.id))
+            else:
+                app.require(all(a.profile["email"].casefold() != email for a in self.accounts.values()),
+                            "这个邮箱已连接。请在管理邮箱中重新授权。")
+                app.require(len(self.accounts) < 12, "最多同时连接 12 个邮箱。")
+                box = Mailbox(dict(profile, id=secrets.token_urlsafe(16)), remember)
+            if box.remembered:
+                app.require(self.vault is not None and not self.storage_locked,
+                            "本机存储不可用，请检查钥匙串或使用临时连接。")
+                app.require(profile.get("password") or profile.get("refresh_token"),
+                            "未获得长期授权。请重新授权或取消勾选记住账号。")
+                self.persist(box)
+            self.accounts[box.id] = box
+            return {"account": box.public()}
+
+    def request(self, method, data):
+        key = app.text(data, "accountId", 128)
+        with self.lock:
+            box = self.accounts.get(key)
+            app.require(box and not self.closed.is_set(), REMOVED, 404)
+            if method == "disconnect":
+                if box.remembered:
+                    try:
+                        self.vault.remove(key)
+                    except (OSError, VaultError):
+                        raise app.RequestError("无法清除本机记录，账号仍保留。请检查目录权限。") from None
+                del self.accounts[key]
+                return {}
+            if method == "cached":
+                return box.snapshot()
+            if method == "patch":
+                box.patch(data)
+                self.persist(box)
+                return {}
+        app.require(method in ("inbox", "send"))
+        with box.network:
+            with self.lock:
+                app.require(self.accounts.get(key) is box and not self.closed.is_set(), REMOVED, 404)
+                profile = box.profile.copy()
+                cached = list(box.remote.values())
+            try:
+                if method == "inbox":
+                    incoming = providers.fetch_inbox(profile, limit=INBOX_LIMIT, cached=cached)
+                else:
+                    to, subject, body = app.envelope(data)
+                    providers.send_mail(profile, to, subject, body)
+            except Exception:
+                # A provider may rotate a refresh token before a subsequent API call fails.
+                with self.lock:
+                    if (self.accounts.get(key) is box and not self.closed.is_set()
+                            and profile.get("refresh_token") != box.profile.get("refresh_token")):
+                        box.profile = profile
+                        self.persist(box)
+                raise
+            with self.lock:
+                if self.accounts.get(key) is not box or self.closed.is_set():
+                    if method == "send":
+                        return {"warning": "邮件已发送，账号已断开。"}
+                    raise app.RequestError(REMOVED, 404)
+                box.profile = profile
+                if method == "inbox":
+                    box.merge(incoming)
+                    result = box.snapshot()
+                else:
+                    message = {"id": "sent-" + secrets.token_urlsafe(16), "accountId": key, "folder": "sent",
+                               "date": now(), "fromName": "我", "fromEmail": profile["email"], "to": to,
+                               "subject": subject, "body": body, "unread": False, "starred": False}
+                    box.sent = [message, *box.sent[:LOCAL_LIMIT - 1]]
+                    result = {"message": message}
+                try:
+                    self.persist(box)
+                except app.RequestError:
+                    result["warning"] = ("邮件已发送，本机记录保存失败，请勿重复发送。" if method == "send"
+                                         else "收信成功，本机记录保存失败。请检查磁盘空间和钥匙串权限。")
+                return result
