@@ -1,7 +1,7 @@
 name: Windows installer
 on:
   push:
-    branches: [main, 'feat/windows-desktop']
+    branches: [main, 'feat/windows-desktop', 'release/*']
   pull_request:
   workflow_dispatch:
 permissions:
@@ -33,7 +33,18 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           python desktop/package_windows.py
-      - name: Install, open WebView2, restore offline, uninstall
+      - name: Verify Windows package versions
+        run: |
+          $installer = Get-Item dist/Foldmail-*-Windows-x64-Setup.exe
+          foreach ($binary in @($installer, (Get-Item dist/Foldmail/Foldmail.exe))) {
+            $v = $binary.VersionInfo
+            $version = "$($v.FileMajorPart).$($v.FileMinorPart).$($v.FileBuildPart)"
+            if ($installer.Name -ne "Foldmail-$version-Windows-x64-Setup.exe") {
+              throw "Unexpected version $version for $($binary.Name)"
+            }
+            Write-Host "$($binary.Name) version $version"
+          }
+      - name: Install, check Outlook sign-in in WebView2, restore offline, uninstall
         run: python tests/windows_smoke.py
       - uses: actions/upload-artifact@v4
         with:

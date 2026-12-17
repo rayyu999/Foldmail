@@ -4,11 +4,11 @@ Foldmail 是一款在 Windows 和 macOS 上运行的邮件应用。你可以在�
 
 ## Windows 安装
 
-**[下载 Windows x64 安装包](https://github.com/rayyu999/Foldmail/releases/download/v0.3.2/Foldmail-0.3.2-Windows-x64-Setup.exe)** · [发布说明与 SHA-256 校验值](https://github.com/rayyu999/Foldmail/releases/tag/v0.3.2)
+**[下载 Windows x64 安装包](https://github.com/rayyu999/Foldmail/releases/download/v0.3.3/Foldmail-0.3.3-Windows-x64-Setup.exe)** · [发布说明与 SHA-256 校验值](https://github.com/rayyu999/Foldmail/releases/tag/v0.3.3)
 
-Windows 版 0.3.2 支持 Windows 10 22H2 和 Windows 11 的 x64 电脑。应用使用 .NET Framework 4.8 和 Microsoft Edge WebView2。无需安装 Python。
+Windows 版 0.3.3 支持 Windows 10 22H2 和 Windows 11 的 x64 电脑。应用使用 .NET Framework 4.8 和 Microsoft Edge WebView2。无需安装 Python。
 
-1. 运行 `Foldmail-0.3.2-Windows-x64-Setup.exe`。安装程序仅为当前用户安装。内测包未使用发布者证书签名。Windows 可能显示“未知发布者”提示，请先核对安装包来源。
+1. 如已安装旧版，请先保存草稿并退出 Foldmail。运行 `Foldmail-0.3.3-Windows-x64-Setup.exe`。安装程序仅为当前用户安装。内测包未使用发布者证书签名。Windows 可能显示“未知发布者”提示，请先核对安装包来源。
 2. 从开始菜单打开 **Foldmail**。如果电脑缺少 WebView2，请安装 Microsoft 提供的 [Evergreen WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/#download)，再打开应用。
 3. 选择邮箱服务商，或点击“体验示例收件箱”。按 Ctrl+N 写信、Ctrl+F 搜索、Ctrl+R 收信、Ctrl+逗号管理账号。窗口标题中的数字表示未读邮件数。
 4. 勾选记住账号后，应用通过当前用户的 Windows 数据保护 API（DPAPI）加密每个邮箱的授权信息、缓存和标记。数据保存在 `%LOCALAPPDATA%\Foldmail\Mailboxes`。临时账号在退出时清除。
@@ -16,7 +16,7 @@ Windows 版 0.3.2 支持 Windows 10 22H2 和 Windows 11 的 x64 电脑。应用�
 
 ## Mac 安装
 
-**[下载 Mac 安装包](https://github.com/rayyu999/Foldmail/releases/download/v0.3.1/Foldmail-0.3.1-macOS-arm64.dmg)** · [备用 ZIP 和校验文件](https://github.com/rayyu999/Foldmail/releases/tag/v0.3.1)
+**[下载 Mac 安装包](https://github.com/rayyu999/Foldmail/releases/download/v0.3.3/Foldmail-0.3.3-macOS-arm64.dmg)** · [备用 ZIP 和校验文件](https://github.com/rayyu999/Foldmail/releases/tag/v0.3.3)
 
 适用于 Apple 芯片和 macOS 13 或更高版本。本次为内测版，使用本机临时签名，未经 Apple 公证。macOS 可能阻止首次打开。请先确认下载来源。
 
@@ -64,7 +64,7 @@ Windows 版 0.3.2 支持 Windows 10 22H2 和 Windows 11 的 x64 电脑。应用�
 | 网易 163 邮箱 | 客户端授权码 | 打开 [163 邮箱](https://mail.163.com/) 的 POP3/SMTP/IMAP 设置。开启 IMAP/SMTP 服务并生成授权码。 |
 | iCloud 邮箱 | App 专用密码 | 打开 [Apple 账户](https://account.apple.com/) 的“登录和安全”。开启双重认证，为 Foldmail 生成 App 专用密码。 |
 
-桌面应用授权成功后会自动返回收件箱。登录请求使用 PKCE 和一次性授权状态，10 分钟后过期。旧版如果显示“配置官方 OAuth 登录”，请使用包含内置 Microsoft 登录的新版。上方的 Mac 0.3.1 和 Windows 0.3.2 安装包仍需手动配置。
+从 0.3.3 开始，Windows 和 Mac 均已内置 Microsoft 登录。连接 Outlook 时，无需注册应用或修改本机配置。授权成功后，Foldmail 会自动返回收件箱。登录请求使用 PKCE 和一次性授权状态，10 分钟后过期。
 
 ## 配置 Google 官方登录
 

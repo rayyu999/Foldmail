@@ -1,9 +1,9 @@
 [Setup]
 AppId=com.foldmail.desktop.windows
 AppName=Foldmail
-AppVersion=0.3.2
+AppVersion=0.3.3
 AppPublisher=Foldmail
-VersionInfoVersion=0.3.2.0
+VersionInfoVersion=0.3.3.0
 DefaultDirName={localappdata}\Programs\Foldmail
 PrivilegesRequired=lowest
 DisableProgramGroupPage=yes
@@ -17,7 +17,7 @@ AppMutex=Local\Foldmail.Desktop
 WizardStyle=modern
 Compression=lzma2
 SolidCompression=yes
-OutputBaseFilename=Foldmail-0.3.2-Windows-x64-Setup
+OutputBaseFilename=Foldmail-0.3.3-Windows-x64-Setup
 OutputDir=..\dist
 CloseApplications=no
 

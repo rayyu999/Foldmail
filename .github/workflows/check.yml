@@ -32,3 +32,26 @@ jobs:
       - run: python3 desktop/package_macos.py
       - run: codesign --verify --deep --strict dist/Foldmail.app
       - run: python3 tests/macos_smoke.py
+      - name: Package the verified Mac app
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')
+        working-directory: dist
+        run: |
+          version=$(plutil -extract CFBundleShortVersionString raw Foldmail.app/Contents/Info.plist)
+          name="Foldmail-$version-macOS-arm64"
+          ditto -c -k --sequesterRsrc --keepParent Foldmail.app "$name.zip"
+          stage=$(mktemp -d)
+          ditto Foldmail.app "$stage/Foldmail.app"
+          ln -s /Applications "$stage/Applications"
+          hdiutil create -volname Foldmail -fs HFS+ -format UDZO -srcfolder "$stage" "$name.dmg"
+          hdiutil verify "$name.dmg"
+          shasum -a 256 "$name.dmg" "$name.zip" > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')
+        with:
+          name: Foldmail-macOS-arm64
+          path: |
+            dist/Foldmail-*-macOS-arm64.dmg
+            dist/Foldmail-*-macOS-arm64.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          compression-level: 0

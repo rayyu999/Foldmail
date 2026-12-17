@@ -22,11 +22,36 @@ def check_architecture(binary):
 
 # Added only to an isolated copy after checking that installation preserved the payload.
 FAKE = '''
+from http.client import HTTPConnection
 from pathlib import Path
+from urllib.parse import parse_qs, urlencode, urlsplit
 import os
+import threading
 import providers
 from desktop.service import DesktopService
 marker = Path(os.environ["FOLDMAIL_TEST_MARKER"])
+callback = "http://localhost:8765/oauth/callback"
+def simulate_microsoft(url):
+    # Exercise the installed listener, but never open a browser or contact Microsoft.
+    target = urlsplit(url)
+    assert target.scheme == "https" and target.netloc == "login.microsoftonline.com"
+    assert target.path == "/common/oauth2/v2.0/authorize"
+    query = parse_qs(target.query, keep_blank_values=True)
+    assert query["client_id"] == ["932cd398-ea7a-4a1d-aac4-fa1d9491e903"]
+    assert query["redirect_uri"] == [callback] and "client_secret" not in query
+    assert query["code_challenge_method"] == ["S256"] and query["code_challenge"][0]
+    def redirect():
+        connection = HTTPConnection("127.0.0.1", 8765, timeout=5)
+        try:
+            params = urlencode({"code": "test-code", "state": query["state"][0]})
+            connection.request("GET", "/oauth/callback?" + params, headers={"Host": "localhost:8765"})
+            connection.getresponse().read()
+        finally:
+            connection.close()
+    threading.Thread(target=redirect, daemon=True).start()
+def simulated_exchange(provider, redirect_uri, code, verifier):
+    assert provider == "outlook" and redirect_uri == callback and code == "test-code"
+    return dict(provider=provider, email="test@example.org", access_token="test-token")
 def simulated_inbox(*args, **kwargs):
     if os.environ["FOLDMAIL_TEST_PHASE"] == "offline":
         raise providers.ProviderError("模拟离线")
@@ -37,8 +62,9 @@ def disabled(*args, **kwargs):
     raise AssertionError("external operation blocked")
 providers.connect_password = lambda provider,email,password: dict(provider=provider,email=email,password=password)
 providers.fetch_inbox = simulated_inbox
-providers.send_mail = providers.exchange = disabled
-os.startfile = disabled
+providers.send_mail = providers.urlopen = disabled
+providers.exchange = simulated_exchange
+os.startfile = simulate_microsoft
 request = DesktopService.request
 def observe(self, method, data):
     if method == "smoke":
@@ -64,6 +90,19 @@ WEB_TEST = r"""
     if ('PHASE' === 'welcome') {
       await waitFor(() => F.snapshot().welcome && document.querySelectorAll('#welcome [data-provider]').length === 5,
                     'five providers');
+      document.querySelector('#welcome [data-provider="outlook"]').click();
+      const dialog = document.querySelector('.fm-dialog[open]');
+      const login = [...dialog.querySelectorAll('button')].find(b => b.textContent === '使用 Microsoft 继续');
+      if (!F.settings().oauth.outlook || !login || /MICROSOFT_CLIENT|Entra|配置文件|重新读取配置/.test(dialog.textContent))
+        throw Error('Outlook setup without configuration');
+      dialog.querySelector('#fm-remember').checked = false;
+      login.click();
+      await waitFor(() => !dialog.open && !F.snapshot().busy && F.snapshot().accounts[0]?.provider === 'outlook'
+        && F.snapshot().messages[0]?.body === '离线邮件正文', 'Microsoft callback and first sync');
+      const account = F.snapshot().accounts[0];
+      if (account.remembered) throw Error('temporary Outlook account');
+      await F.disconnect(account.id);
+      await waitFor(() => F.snapshot().welcome, 'return to welcome');
       document.querySelector('#tryDemo').click();
       await waitFor(() => F.snapshot().demo && document.querySelectorAll('#rows .row').length === 10, 'sample inbox');
       F.showDemo(false);
@@ -89,6 +128,8 @@ def run_ui(folder, profile, phase):
     index.write_text(WEB_TEST.replace("PHASE", phase), encoding='utf-8')
     env = {**os.environ, 'LOCALAPPDATA': str(profile), 'FOLDMAIL_TEST_MARKER': str(marker),
            'FOLDMAIL_TEST_PHASE': phase}
+    env.pop('MICROSOFT_CLIENT_ID', None)
+    env.pop('MICROSOFT_CLIENT_SECRET', None)
     window = subprocess.Popen([str(folder / APP)], env=env)
     try:
         deadline = time.monotonic() + 60
@@ -141,6 +182,8 @@ def main():
             page = folder / 'public/index.html'
             page.write_text(page.read_text(encoding='utf-8').replace('</body>', '<script src="smoke.js"></script></body>'), encoding='utf-8')
             run_ui(folder, profile, 'welcome')
+            assert not (profile / 'Foldmail/settings.env').exists()
+            print("Outlook sign-in and loopback callback passed without user configuration.", flush=True)
             run_ui(folder, profile, 'offline')
             record, = (profile / 'Foldmail/Mailboxes').glob('*.vault')
             assert all(value.encode() not in record.read_bytes() for value in ('fake-code-only', '离线邮件正文', 'test@qq.com'))
