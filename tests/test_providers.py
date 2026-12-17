@@ -482,10 +482,15 @@ class ProviderTestCase(unittest.TestCase):
             clear=True,
         ), mock.patch.object(providers, "urlopen", side_effect=router):
             ms_account = providers.exchange("outlook", REDIRECT_URI, "code-ms", VERIFIER)
+            providers._get_access_token(ms_account, force=True)
         self.assertEqual(ms_account["email"], "me@outlook.com")
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0].full_url, providers.MICROSOFT_TOKEN_URL)
-        self.assertEqual(parse_qs(calls[0].data.decode())["client_secret"], ["msec"])
+        self.assertEqual(len(calls), 2)
+        for request, grant in zip(calls, ("authorization_code", "refresh_token")):
+            self.assertEqual(request.full_url, providers.MICROSOFT_TOKEN_URL)
+            form = parse_qs(request.data.decode())
+            self.assertEqual(form["grant_type"], [grant])
+            self.assertEqual(form["client_id"], ["mid"])
+            self.assertEqual(form["client_secret"], ["msec"])
 
         calls.clear()
 
