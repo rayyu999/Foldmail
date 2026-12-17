@@ -25,6 +25,8 @@ FAKE = '''
 from http.client import HTTPConnection
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
+import base64
+import hashlib
 import os
 import threading
 import providers
@@ -43,14 +45,16 @@ def simulate_microsoft(url):
     def redirect():
         connection = HTTPConnection("127.0.0.1", 8765, timeout=5)
         try:
-            params = urlencode({"code": "test-code", "state": query["state"][0]})
+            params = urlencode({"code": "test-" + query["code_challenge"][0], "state": query["state"][0]})
             connection.request("GET", "/oauth/callback?" + params, headers={"Host": "localhost:8765"})
             connection.getresponse().read()
         finally:
             connection.close()
     threading.Thread(target=redirect, daemon=True).start()
 def simulated_exchange(provider, redirect_uri, code, verifier):
-    assert provider == "outlook" and redirect_uri == callback and code == "test-code"
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+    assert provider == "outlook" and redirect_uri == callback and code == "test-" + challenge
     return dict(provider=provider, email="test@example.org", access_token="test-token")
 def simulated_inbox(*args, **kwargs):
     if os.environ["FOLDMAIL_TEST_PHASE"] == "offline":
