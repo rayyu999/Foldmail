@@ -59,27 +59,27 @@ Windows 版 0.3.2 支持 Windows 10 22H2 和 Windows 11 的 x64 电脑。应用�
 | 服务商 | 可用的连接方式 | 首次使用 |
 | --- | --- | --- |
 | Gmail | Google 登录或应用专用密码 | 已开启两步验证且账号策略允许时，可在 [Google 账号](https://myaccount.google.com/apppasswords) 创建 16 位应用专用密码。使用此方式无需注册应用。 |
-| Outlook、Hotmail、Microsoft 365 | Microsoft 登录 | 按下节配置应用。组织账号可能需要管理员同意。 |
+| Outlook、Hotmail、Microsoft 365 | Microsoft 登录 | 选择 Outlook，点击“使用 Microsoft 继续”。在默认浏览器中登录并确认权限。组织账号可能需要管理员同意。 |
 | QQ 邮箱 | 邮箱授权码 | 打开 [QQ 邮箱](https://mail.qq.com/) 的账号与安全设置。开启 IMAP/SMTP 服务，完成验证并生成授权码。 |
 | 网易 163 邮箱 | 客户端授权码 | 打开 [163 邮箱](https://mail.163.com/) 的 POP3/SMTP/IMAP 设置。开启 IMAP/SMTP 服务并生成授权码。 |
 | iCloud 邮箱 | App 专用密码 | 打开 [Apple 账户](https://account.apple.com/) 的“登录和安全”。开启双重认证，为 Foldmail 生成 App 专用密码。 |
 
-## 配置 Google 或 Microsoft 官方登录
+桌面应用授权成功后会自动返回收件箱。登录请求使用 PKCE 和一次性授权状态，10 分钟后过期。旧版如果显示“配置官方 OAuth 登录”，请使用包含内置 Microsoft 登录的新版。上方的 Mac 0.3.1 和 Windows 0.3.2 安装包仍需手动配置。
 
-只有使用 OAuth 登录时才需要这一步。应用不会预装开发者密钥。你只需配置使用的服务商。
+## 配置 Google 官方登录
 
-1. 在 Gmail 或 Outlook 登录面板点击“打开配置文件”。Windows 会用记事本打开 `%LOCALAPPDATA%\Foldmail\settings.env`。Mac 会用文本编辑打开 `~/Library/Application Support/Foldmail/settings.env`。
+使用 Outlook 或 Gmail 应用专用密码时，跳过本节。
+
+1. 在 Gmail 登录面板点击“打开配置文件”。Windows 会用记事本打开 `%LOCALAPPDATA%\Foldmail\settings.env`。Mac 会用文本编辑打开 `~/Library/Application Support/Foldmail/settings.env`。
 2. 将下面的地址登记为重定向地址。地址结尾不要加斜杠。
 
    ```text
    http://localhost:8765/oauth/callback
    ```
 
-3. 按服务商的要求填写 `settings.env`。此文件会保留在本机。请勿上传或分享此文件。
-   - **Google** 在 [Google Cloud](https://console.cloud.google.com/apis/credentials) 启用 Gmail API。配置 OAuth 同意屏幕。若应用处于测试状态，请把登录账号加入测试用户。创建“Web 应用”客户端。将客户端 ID 和客户端密钥分别填入 `GOOGLE_CLIENT_ID` 和 `GOOGLE_CLIENT_SECRET`。
-   - **Microsoft** 在 [Microsoft Entra](https://entra.microsoft.com/) 注册支持组织和个人 Microsoft 账号的应用。选择“移动和桌面应用程序”平台，登记上面的地址。添加 Microsoft Graph 委托权限 `Mail.Read` 和 `Mail.Send`。仅填写 `MICROSOFT_CLIENT_ID`，保留 `MICROSOFT_CLIENT_SECRET` 为空。沿用原型中已注册的 Web 应用时，请继续保留原有客户端密码。
-4. 保存文件，在 Gmail 或 Outlook 登录面板点击“重新读取配置”。新增、修改和清空的文件配置会立即生效。读取失败时保留上次的配置。启动前已有的非空环境变量优先于文件配置。
-5. 选择官方登录，在默认浏览器中确认权限。授权完成后，应用会回到收件箱。登录请求使用 PKCE 和一次性授权状态，10 分钟后过期。
+3. 在 [Google Cloud](https://console.cloud.google.com/apis/credentials) 启用 Gmail API。配置 OAuth 同意屏幕。若应用处于测试状态，请把登录账号加入测试用户。创建“Web 应用”客户端。将客户端 ID 和客户端密钥分别填入 `GOOGLE_CLIENT_ID` 和 `GOOGLE_CLIENT_SECRET`。请勿上传或分享此文件。
+4. 保存文件，在 Gmail 登录面板点击“重新读取配置”。读取失败时保留上次的配置。启动前已有的非空环境变量优先于文件配置。
+5. 点击“使用 Google 继续”，在默认浏览器中确认权限。
 
 ## 使用范围与隐私
 
@@ -94,6 +94,7 @@ Windows 版 0.3.2 支持 Windows 10 22H2 和 Windows 11 的 x64 电脑。应用�
 
 ## 开发与验证
 
+- **自定义 Microsoft 登录** 默认使用 Foldmail 的公共客户端。若要使用自己的注册应用，请在“移动和桌面应用程序”平台登记 `http://localhost:8765/oauth/callback`，添加 Microsoft Graph 委托权限 `Mail.Read` 和 `Mail.Send`。将自有应用 ID 填入 `MICROSOFT_CLIENT_ID` 并重启应用。仅旧版 Web 客户端需要 `MICROSOFT_CLIENT_SECRET`。清空自定义 ID 后将恢复内置客户端。内置客户端始终忽略客户端密钥。
 - **Windows 封装** [Windows 工作流](.github/workflows/windows.yml) 使用 Windows x64、Python 3.14、.NET Framework 4.8 和 Inno Setup 6。运行 `python desktop/package_windows.py` 会从官方站点下载并校验嵌入式 Python 和 WebView2 SDK，再生成安装包。请使用干净的输出目录。CI 会安装程序，在隔离副本中用模拟邮件验证窗口和离线恢复，再卸载程序。
 - **桌面封装** 在 Apple 芯片的 Mac 上用 Python 3.12 运行 `python3 desktop/package_macos.py`。脚本会核对[预编译组件的摘要](desktop/runtime.json)，组装并签名 `dist/Foldmail.app`。它不会更改已安装的副本。
 - **浏览器调试** 直接打开 [public/index.html](public/index.html) 可体验示例。连接真实邮箱时，使用 Python 3.11 或更高版本运行 `python3 app.py --open`。也可以双击 [Foldmail.command](Foldmail.command)。浏览器版使用项目根目录中的 `.env`，格式见 [.env.example](.env.example)。浏览器会话闲置 8 小时后失效。按 `Ctrl+C` 停止服务，释放桌面官方登录所需的 8765 端口。

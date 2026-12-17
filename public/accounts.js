@@ -10,8 +10,7 @@
   const providers = new Map([
     ["gmail", { title: "Gmail", type: "Google", url: "https://console.cloud.google.com/apis/credentials",
       guide: "在 Google Cloud 中启用 Gmail API，设置测试用户，然后创建 Web 应用 OAuth 客户端。" }],
-    ["outlook", { title: "Outlook", type: "Microsoft", url: "https://entra.microsoft.com/",
-      guide: "在 Microsoft Entra 注册支持个人和组织账号的应用，添加“移动和桌面应用程序”平台及 Mail.Read、Mail.Send 委托权限。" }],
+    ["outlook", { title: "Outlook", type: "Microsoft" }],
     ["qq", { title: "QQ 邮箱", placeholder: "name@qq.com", url: "https://mail.qq.com/",
       guide: "在 QQ 邮箱网页版打开「设置 → 账号与安全」。开启 IMAP/SMTP 服务，完成安全验证后生成授权码。" }],
     ["163", { title: "网易 163 邮箱", placeholder: "name@163.com", url: "https://mail.163.com/",
@@ -168,6 +167,7 @@
       guide: "开启 Google 账号的两步验证。打开应用专用密码页面，为 Foldmail 创建一个 16 位密码。若账号策略不允许此操作，请改用 Google 登录。",
     } : providers.get(id);
     const settings = box.settings();
+    const googleLogin = id === "gmail" && !appPassword;
     // 浏览器入口始终是临时连接；重新授权沿用原来的保存选项。
     const saved = () => settings.desktop ? rememberBox(!!reconnect,
       reconnect ? !!reconnect.remembered : rememberChoice) : null;
@@ -187,15 +187,14 @@
         ? "现在无法连接真实邮箱。请关闭 Foldmail 后重新打开再试。"
         : "要连接真实邮箱，请在“应用程序”中打开 Foldmail.app。也可以使用已启动的本机服务。"));
       if (!win) body.append(link("打开已启动的本机服务", "http://localhost:8765/"));
-    } else if (provider.type && !settings.oauth[id]) {
+    } else if (googleLogin && !settings.oauth.gmail) {
       const help = node("ol", "steps");
-      const keys = id === "outlook" ? "MICROSOFT_CLIENT_ID" : "GOOGLE_CLIENT_ID\nGOOGLE_CLIENT_SECRET";
       help.append(node("li", "", provider.guide), node("li", "", "将以下地址登记为重定向地址。"),
         node("code", "code", callback),
         node("li", "", settings.desktop
           ? "打开配置文件，填写下列项目。保存后点击“重新读取配置”。"
           : "将 .env.example 复制为 .env。填写下列配置，然后重启 Foldmail。"),
-        node("code", "code", keys));
+        node("code", "code", "GOOGLE_CLIENT_ID\nGOOGLE_CLIENT_SECRET"));
       body.append(row(id, "配置官方 OAuth 登录", "仅需设置一次"), help, link("打开 " + provider.type + " 控制台", provider.url));
     } else if (provider.type) {
       const action = button("使用 " + provider.type + " 继续", () => {
@@ -261,13 +260,13 @@
       body.append(form);
       if (!reconnect) email.focus();
     }
-    if (id === "gmail" && settings.available && !appPassword) {
+    if (googleLogin && settings.available) {
       const alternate = button("使用 Google 应用专用密码", () => setup(id, true, reconnect, shouldSave()),
         settings.oauth.gmail ? "secondary" : "primary");
       if (settings.oauth.gmail) body.append(alternate);
       else body.prepend(alternate, note("已开启两步验证且支持应用专用密码的账号可直接连接。也可以配置下方的 Google 登录。"));
     }
-    if (settings.available && settings.desktop && provider.type) {
+    if (googleLogin && settings.available && settings.desktop) {
       const controls = node("div", "config-actions");
       const reload = button("重新读取配置", () => {
         submit(reload, error, async () => {

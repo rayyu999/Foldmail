@@ -16,7 +16,6 @@ CONFIG = SUPPORT / "settings.env"
 HELP = frozenset((
     "https://mail.qq.com/", "https://mail.163.com/", "https://account.apple.com/",
     "https://myaccount.google.com/apppasswords", "https://console.cloud.google.com/apis/credentials",
-    "https://entra.microsoft.com/",
 ))
 
 

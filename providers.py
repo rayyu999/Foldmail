@@ -37,6 +37,7 @@ GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 MICROSOFT_AUTH_URL = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize"
 MICROSOFT_TOKEN_URL = "https://login.microsoftonline.com/common/oauth2/v2.0/token"
+FOLDMAIL_MICROSOFT_CLIENT_ID = "932cd398-ea7a-4a1d-aac4-fa1d9491e903"
 
 GOOGLE_SCOPES = (
     "openid email "
@@ -465,7 +466,9 @@ def _oauth_client(provider):
     with OAUTH_CONFIG_LOCK:
         client_id = os.environ.get(prefix + "_CLIENT_ID", "").strip()
         client_secret = os.environ.get(prefix + "_CLIENT_SECRET", "").strip()
-    # Microsoft public desktop clients use PKCE without a client secret.
+    # Foldmail is a public PKCE client. Never attach a leftover Web client secret.
+    if provider == "outlook" and (not client_id or client_id.lower() == FOLDMAIL_MICROSOFT_CLIENT_ID):
+        return FOLDMAIL_MICROSOFT_CLIENT_ID, ""
     if not client_id or (provider == "gmail" and not client_secret):
         raise ProviderError("尚未配置 OAuth 应用")
     return client_id, client_secret
