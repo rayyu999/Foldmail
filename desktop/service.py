@@ -4,7 +4,8 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, urlsplit
+from urllib.request import url2pathname
 
 import app
 import providers
@@ -22,7 +23,7 @@ HELP = frozenset((
 def trusted_page(main_frame, url):
     parsed = urlsplit(url)
     return (main_frame and parsed.scheme == "file" and not parsed.netloc
-            and Path(unquote(parsed.path)).resolve() == app.PUBLIC / "index.html")
+            and Path(url2pathname(parsed.path)).resolve() == app.PUBLIC / "index.html")
 
 
 class Callback(BaseHTTPRequestHandler):

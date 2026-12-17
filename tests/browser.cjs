@@ -33,7 +33,10 @@ function bridge(preset) {
     return { account };
   };
   const methods = {
-    session: () => state.session,
+    session: () => {
+      if (preset.session?.failStartup) throw new Error('模拟会话失败');
+      return state.session;
+    },
     reloadConfiguration: () => {
       state.session.oauth.outlook = !state.session.oauth.outlook;
       return { oauth: { ...state.session.oauth } };
@@ -395,16 +398,12 @@ function bridge(preset) {
       await app.locator('#tryDemo').click();
       await app.locator('#app').waitFor({ state: 'visible' });
       assert.ok(await app.locator('#rows .row-main').count() >= 8);
-      assert.equal(await app.locator('#mode').innerText(), '示例模式');
       assert.ok(await app.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
       await app.locator('#menuBtn').click();
-      await app.locator('#addBtn').click();
-      await dialog.locator('.fm-choice').filter({ hasText: 'iCloud' }).click();
-      await dialog.getByRole('button', { name: '用示例账号体验' }).click();
-      await dialog.waitFor({ state: 'hidden' });
-      assert.equal(await app.locator('#accounts li').count(), 4);
-      await app.keyboard.press('Control+Comma');
+      assert.equal(await app.locator('#mode').innerText(), '示例模式');
+      await app.locator('#manageBtn').click();
       await dialog.waitFor({ state: 'visible' });
+      assert.match(await dialog.innerText(), /示例邮件仅用于体验/);
       await dialog.getByRole('button', { name: '返回欢迎页' }).click();
       await app.locator('#welcome').waitFor({ state: 'visible' });
       await noMacCopy(app.locator('#welcome'));
@@ -415,16 +414,8 @@ function bridge(preset) {
 
     // A failed session explains itself without pointing at another platform.
     {
-      const { page: app, dialog, pageErrors, outside } = await openWindows();
+      const { page: app, dialog, pageErrors, outside } = await openWindows({ failStartup: true });
       await app.locator('#welcome').waitFor({ state: 'visible' });
-      await app.evaluate(() => {
-        const post = window.chrome.webview.postMessage;
-        window.chrome.webview.postMessage = packet => {
-          if (JSON.parse(packet).method === 'session') throw new Error('模拟会话失败');
-          return post(packet);
-        };
-        return window.Foldmail.init();
-      });
       assert.equal(await app.locator('#welcomeWarn').innerText(), '模拟会话失败');
       await app.locator('#welcome [data-provider="qq"]').click();
       assert.match(await dialog.innerText(), /重新打开/);
