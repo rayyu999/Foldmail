@@ -76,13 +76,14 @@ class DesktopTest(unittest.TestCase):
             self.service.request("send", {"accountId": "demo-only"})
 
     @patch.dict("os.environ", {"MICROSOFT_CLIENT_ID": ""}, clear=True)
-    def test_added_client_id_is_loaded_without_returning_the_config(self):
+    def test_builtin_outlook_can_be_overridden_without_returning_the_config(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.service.config = Path(tmp) / "example.env"
-            self.assertFalse(self.service.request("session", {})["oauth"]["outlook"])
+            self.assertTrue(self.service.request("session", {})["oauth"]["outlook"])
             self.service.config.write_text("MICROSOFT_CLIENT_ID=example-id\nGOOGLE_CLIENT_SECRET=private\n")
             result = self.service.request("reloadConfiguration", {})
             self.assertEqual(result, {"oauth": {"gmail": False, "outlook": True}})
+            self.assertEqual(app.providers._oauth_client("outlook"), ("example-id", ""))
             self.assertNotIn("private", json.dumps(result))
 
     @patch.dict("os.environ", {}, clear=True)
@@ -93,7 +94,8 @@ class DesktopTest(unittest.TestCase):
             self.service.request("reloadConfiguration", {})
             path.write_text("GOOGLE_CLIENT_ID=correct\nGOOGLE_CLIENT_SECRET=new\nMICROSOFT_CLIENT_ID=\n")
             flags = self.service.request("reloadConfiguration", {})
-            self.assertEqual(flags, {"oauth": {"gmail": True, "outlook": False}})
+            self.assertEqual(flags, {"oauth": {"gmail": True, "outlook": True}})
+            self.assertEqual(app.providers._oauth_client("outlook"), ("932cd398-ea7a-4a1d-aac4-fa1d9491e903", ""))
             self.assertEqual(app.providers._oauth_client("gmail"), ("correct", "new"))
             path.write_text("GOOGLE_CLIENT_ID=correct\n")
             self.assertFalse(self.service.request("reloadConfiguration", {})["oauth"]["gmail"])

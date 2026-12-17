@@ -23,9 +23,6 @@ def schedule():
     for provider in ("MICROSOFT", "GOOGLE"):
         for field in ("CLIENT_ID", "CLIENT_SECRET"):
             os.environ.pop(f"{provider}_{field}", None)
-    if phase == "welcome":
-        main.SUPPORT.mkdir()
-        main.CONFIG.write_text("MICROSOFT_CLIENT_ID=simulated-startup-id\n")
 
     def offline(*args, **kwargs):
         raise providers.ProviderError("模拟离线")
@@ -42,18 +39,28 @@ def schedule():
           if (window.Foldmail?.settings().desktop && window.Foldmail.settings().available
               && window.Foldmail.snapshot().welcome && document.querySelector('#welcome')?.clientWidth
               && document.querySelectorAll('#welcome [data-provider]').length === 5) {
-            if (!window.requestedReload) {
-              if (!window.Foldmail.settings().oauth.outlook) return false;
+            if (!window.checkedOutlook) {
+              const oauth = window.Foldmail.settings().oauth;
+              if (!oauth.outlook || oauth.gmail) return false;
               document.querySelector('#welcome [data-provider="outlook"]').click();
-              const controls = [...document.querySelectorAll('.fm-dialog button')];
-              const reload = controls.find(el => el.textContent === '重新读取配置');
-              if (!reload || !controls.some(el => el.textContent === '使用 Microsoft 继续')) return false;
+              const dialog = document.querySelector('.fm-dialog');
+              if (!dialog.textContent.includes('使用 Microsoft 继续') ||
+                  /MICROSOFT_CLIENT|Entra|配置文件|重新读取配置/.test(dialog.textContent)) return false;
+              window.checkedOutlook = true;
+              dialog.close();
+              return false;
+            }
+            if (!window.requestedReload) {
+              document.querySelector('#welcome [data-provider="gmail"]').click();
+              const reload = [...document.querySelectorAll('.fm-dialog button')]
+                .find(el => el.textContent === '重新读取配置');
+              if (!reload) return false;
               window.requestedReload = true;
               reload.click();
               return false;
             }
-            if (window.Foldmail.settings().oauth.outlook ||
-                !document.querySelector('.fm-dialog')?.textContent.includes('MICROSOFT_CLIENT_ID')) return false;
+            if (!window.Foldmail.settings().oauth.outlook ||
+                !document.querySelector('.fm-dialog')?.textContent.includes('使用 Google 继续')) return false;
             document.querySelector('.fm-dialog').close();
             window.sawWelcome = true;
             document.querySelector('#tryDemo').click();
@@ -82,9 +89,10 @@ def schedule():
         if not getattr(delegate, "window", None) or not delegate.window.isVisible():
             AppHelper.callLater(0.25, check)
             return
-        # The native delegate has finished loading the initial file by this point.
-        if phase == "welcome" and main.CONFIG.stat().st_size:
-            main.CONFIG.write_text("")
+        # Start without a settings file. Only the subsequent Gmail reload sees these values.
+        if phase == "welcome" and not main.CONFIG.exists():
+            main.SUPPORT.mkdir(parents=True, exist_ok=True)
+            main.CONFIG.write_text("GOOGLE_CLIENT_ID=simulated-id\nGOOGLE_CLIENT_SECRET=simulated-secret\n")
         delegate.web.evaluateJavaScript_completionHandler_(ready, checked)
 
     def checked(ok, error):

@@ -303,22 +303,34 @@ class ProviderTestCase(unittest.TestCase):
     # -- 配置与 OAuth 授权地址 ------------------------------------------------
 
     def test_outlook_public_desktop_client_uses_pkce_without_client_secret(self):
-        with mock.patch.dict(os.environ, {"MICROSOFT_CLIENT_ID": "public-id"}, clear=True):
-            self.assertTrue(providers.configured("outlook"))
-            url = providers.auth_url("outlook", REDIRECT_URI, "state", VERIFIER)
-            self.assertIn("code_challenge_method=S256", url)
-            responses = [
-                {"access_token": "one", "refresh_token": "refresh",
-                 "id_token": _jwt({"email": "a@example.org"})},
-                {"access_token": "two"},
-            ]
-            with mock.patch.object(providers, "_http_json", side_effect=responses) as token:
-                account = providers.exchange("outlook", REDIRECT_URI, "code", VERIFIER)
-                self.assertEqual(providers._get_access_token(account, force=True), "two")
-            for call in token.call_args_list:
-                params = parse_qs(call.kwargs["data"].decode(), keep_blank_values=True)
-                self.assertEqual(params["client_id"], ["public-id"])
-                self.assertNotIn("client_secret", params)
+        builtin = "932cd398-ea7a-4a1d-aac4-fa1d9491e903"
+        redirect = "http://localhost:8765/oauth/callback"
+        for env, expected in (
+            ({}, builtin),
+            ({"MICROSOFT_CLIENT_ID": "  ", "MICROSOFT_CLIENT_SECRET": "stale"}, builtin),
+            ({"MICROSOFT_CLIENT_ID": builtin.upper(), "MICROSOFT_CLIENT_SECRET": "stale"}, builtin),
+            ({"MICROSOFT_CLIENT_ID": "public-id"}, "public-id"),
+        ):
+            with self.subTest(env=env), mock.patch.dict(os.environ, env, clear=True):
+                self.assertTrue(providers.configured("outlook"))
+                url = providers.auth_url("outlook", redirect, "state", VERIFIER)
+                query = parse_qs(urlsplit(url).query)
+                self.assertEqual(query["client_id"], [expected])
+                self.assertEqual(query["redirect_uri"], [redirect])
+                self.assertEqual(query["code_challenge_method"], ["S256"])
+                self.assertNotIn("client_secret", query)
+                responses = [
+                    {"access_token": "one", "refresh_token": "refresh",
+                     "id_token": _jwt({"email": "a@example.org"})},
+                    {"access_token": "two"},
+                ]
+                with mock.patch.object(providers, "_http_json", side_effect=responses) as token:
+                    account = providers.exchange("outlook", redirect, "code", VERIFIER)
+                    self.assertEqual(providers._get_access_token(account, force=True), "two")
+                for call in token.call_args_list:
+                    params = parse_qs(call.kwargs["data"].decode(), keep_blank_values=True)
+                    self.assertEqual(params["client_id"], [expected])
+                    self.assertNotIn("client_secret", params)
 
     def test_configured_and_google_auth_url(self):
         with mock.patch.dict(
@@ -327,7 +339,7 @@ class ProviderTestCase(unittest.TestCase):
             clear=True,
         ):
             self.assertTrue(providers.configured("gmail"))
-            self.assertFalse(providers.configured("outlook"))
+            self.assertTrue(providers.configured("outlook"))
             self.assertTrue(providers.configured("qq"))
             self.assertTrue(providers.configured("163"))
             self.assertTrue(providers.configured("icloud"))
@@ -473,6 +485,7 @@ class ProviderTestCase(unittest.TestCase):
         self.assertEqual(ms_account["email"], "me@outlook.com")
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0].full_url, providers.MICROSOFT_TOKEN_URL)
+        self.assertEqual(parse_qs(calls[0].data.decode())["client_secret"], ["msec"])
 
         calls.clear()
 

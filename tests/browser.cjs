@@ -11,7 +11,7 @@ function bridge(preset) {
   const state = window.__bridge = {
     calls: [],
     serial: 0,
-    session: Object.assign({ accounts: [], oauth: {}, storageWarning: '', autoReceive: true }, preset.session),
+    session: Object.assign({ accounts: [], oauth: { outlook: true, gmail: false }, storageWarning: '', autoReceive: true }, preset.session),
   };
   const mail = (account) => ({ id: 'm-' + account.id, accountId: account.id, fromName: '模拟桌面桥', fromEmail: 'sender@example.org',
     to: account.email, date: new Date().toISOString(), subject: '桥接邮件', body: '这封邮件由模拟桌面桥生成。',
@@ -38,7 +38,7 @@ function bridge(preset) {
       return state.session;
     },
     reloadConfiguration: () => {
-      state.session.oauth.outlook = !state.session.oauth.outlook;
+      state.session.oauth.gmail = !state.session.oauth.gmail;
       return { oauth: { ...state.session.oauth } };
     },
     autoReceive: ({ enabled }) => { state.session.autoReceive = enabled; return {}; },
@@ -214,19 +214,43 @@ function bridge(preset) {
       await app.close();
     }
 
-    // Unchecking the OAuth option must keep this account out of the encrypted vault.
+    // Outlook needs no configuration on first use or reconnect.
     {
       const { page: app, dialog, pageErrors, calls } = await openDesktop();
       await app.locator('#welcome [data-provider="outlook"]').click();
-      assert.match(await dialog.innerText(), /MICROSOFT_CLIENT_ID/);
-      assert.doesNotMatch(await dialog.innerText(), /MICROSOFT_CLIENT_SECRET/);
+      const developerOptions = /MICROSOFT_CLIENT|Entra|配置文件|重新读取配置|控制台/;
+      assert.doesNotMatch(await dialog.innerText(), developerOptions);
+      await app.locator('#fm-remember').uncheck();
+      await dialog.getByRole('button', { name: '使用 Microsoft 继续' }).click();
+      await dialog.waitFor({ state: 'hidden' });
+      await app.locator('#rows .row-main').first().waitFor({ state: 'visible' });
+      assert.deepEqual((await calls()).filter(c => c.method === 'oauth').map(c => c.data),
+        [{ provider: 'outlook', remember: false }]);
+      await app.locator('#manageBtn').click();
+      await dialog.getByRole('button', { name: '重新授权', exact: true }).click();
+      assert.doesNotMatch(await dialog.innerText(), developerOptions);
+      assert.match(await dialog.innerText(), /临时连接/);
+      await dialog.getByRole('button', { name: '使用 Microsoft 继续' }).click();
+      await dialog.waitFor({ state: 'hidden' });
+      const reconnect = (await calls()).filter(c => c.method === 'oauth').at(-1).data;
+      assert.equal(reconnect.reconnectId, await app.evaluate(() => window.__bridge.session.accounts[0].id));
+      assert.equal(reconnect.remember, false);
+      assert.deepEqual(pageErrors, []);
+      await app.close();
+    }
+
+    // Google still supports reloading a custom configuration without losing the save choice.
+    {
+      const { page: app, dialog, pageErrors, calls } = await openDesktop();
+      await app.locator('#welcome [data-provider="gmail"]').click();
+      assert.match(await dialog.innerText(), /GOOGLE_CLIENT_ID/);
       await dialog.getByRole('button', { name: '重新读取配置' }).click();
       await app.locator('#fm-remember').uncheck();
       await dialog.getByRole('button', { name: '重新读取配置' }).click();
       assert.equal(await app.locator('#fm-remember').count(), 0);
       await dialog.getByRole('button', { name: '重新读取配置' }).click();
       assert.equal(await app.locator('#fm-remember').isChecked(), false);
-      await dialog.getByRole('button', { name: '使用 Microsoft 继续' }).click();
+      await dialog.getByRole('button', { name: '使用 Google 继续' }).click();
       await dialog.waitFor({ state: 'hidden' });
       assert.equal((await calls()).find(c => c.method === 'oauth').data.remember, false);
       assert.deepEqual(pageErrors, []);
