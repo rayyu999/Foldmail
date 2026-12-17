@@ -1,0 +1,40 @@
+name: Windows installer
+on:
+  push:
+    branches: [main, 'feat/windows-desktop']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+          architecture: x64
+      - name: Test Windows DPAPI and desktop bridge
+        run: python -m unittest discover -v -s tests -p 'test_windows*.py'
+      - name: Check login callback and mail protocols
+        run: |
+          python -m unittest discover -s tests -p test_desktop.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p test_providers.py
+      - name: Build current-user installer
+        run: python desktop/package_windows.py
+      - name: Install, open WebView2, restore offline, uninstall
+        run: python tests/windows_smoke.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Foldmail-Windows-x64
+          path: |
+            dist/Foldmail-*-Windows-x64-Setup.exe
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          compression-level: 0
