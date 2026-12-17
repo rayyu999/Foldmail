@@ -85,7 +85,7 @@ def main():
                     str(HOST / "Foldmail.cs")], cwd=BUNDLE, check=True)
     subprocess.run([str(inno), "/Qp", str(HOST / "Foldmail.iss")], check=True)
     digest = hashlib.sha256(INSTALLER.read_bytes()).hexdigest()
-    (DIST / "SHA256SUMS.txt").write_text(f"{digest}  {INSTALLER.name}\n", encoding="ascii")
+    (DIST / "SHA256SUMS.txt").write_text(f"{digest}  {INSTALLER.name}\n", encoding="ascii", newline="\n")
     print(INSTALLER.name, digest)
 
 

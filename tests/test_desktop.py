@@ -36,6 +36,7 @@ class DesktopTest(unittest.TestCase):
     })
     def test_login_callback_consumed_once(self, exchange):
         from urllib.parse import parse_qs, urlsplit
+        from urllib.error import HTTPError
         from urllib.request import urlopen
         import threading
         import time
@@ -53,8 +54,10 @@ class DesktopTest(unittest.TestCase):
         query = parse_qs(urlsplit(self.opened[0]).query)
         url = query["redirect_uri"][0]
         self.assertTrue(url.startswith("http://localhost:"))
-        with self.assertRaisesRegex(Exception, "400"):
+        with self.assertRaises(HTTPError) as rejected:
             urlopen(url + "?state=wrong&code=bogus", timeout=3)
+        with rejected.exception as response:
+            self.assertEqual(response.code, 400)
         exchange.assert_not_called()
         with urlopen(url + "?state=" + query["state"][0] + "&code=fake", timeout=3) as response:
             self.assertEqual(response.status, 200)

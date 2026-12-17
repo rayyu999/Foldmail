@@ -1,6 +1,20 @@
 # Foldmail
 
-Foldmail 0.3.1 是一款在本机运行的 macOS 邮件应用。你可以在一个窗口中收取、搜索和回复多个账号的邮件。
+Foldmail 是一款在 Windows 和 macOS 上运行的邮件应用。你可以在一个窗口中收取、搜索和回复多个账号的邮件。
+
+## Windows 安装
+
+**[下载 Windows x64 安装包](https://github.com/rayyu999/Foldmail/releases/download/v0.3.2/Foldmail-0.3.2-Windows-x64-Setup.exe)** · [发布说明与 SHA-256 校验值](https://github.com/rayyu999/Foldmail/releases/tag/v0.3.2)
+
+Windows 版 0.3.2 支持 Windows 10 22H2 和 Windows 11 的 x64 电脑。应用使用 .NET Framework 4.8 和 Microsoft Edge WebView2。无需安装 Python。
+
+1. 运行 `Foldmail-0.3.2-Windows-x64-Setup.exe`。安装程序仅为当前用户安装。内测包未使用发布者证书签名。Windows 可能显示“未知发布者”提示，请先核对安装包来源。
+2. 从开始菜单打开 **Foldmail**。如果电脑缺少 WebView2，请安装 Microsoft 提供的 [Evergreen WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/#download)，再打开应用。
+3. 选择邮箱服务商，或点击“体验示例收件箱”。按 Ctrl+N 写信、Ctrl+F 搜索、Ctrl+R 收信、Ctrl+逗号管理账号。窗口标题中的数字表示未读邮件数。
+4. 勾选记住账号后，应用通过当前用户的 Windows 数据保护 API（DPAPI）加密每个邮箱的授权信息、缓存和标记。数据保存在 `%LOCALAPPDATA%\Foldmail\Mailboxes`。临时账号在退出时清除。
+5. 如需移除本机邮箱记录，先在“管理”中断开对应账号。通过“设置 → 应用”卸载 Foldmail 会保留邮箱数据、偏好和登录配置。请勿把这些文件分享给他人。
+
+## Mac 安装
 
 **[下载 Mac 安装包](https://github.com/rayyu999/Foldmail/releases/download/v0.3.1/Foldmail-0.3.1-macOS-arm64.dmg)** · [备用 ZIP 和校验文件](https://github.com/rayyu999/Foldmail/releases/tag/v0.3.1)
 
@@ -8,7 +22,7 @@ Foldmail 0.3.1 是一款在本机运行的 macOS 邮件应用。你可以在一�
 
 打开 DMG，将 Foldmail 拖到“应用程序”，然后推出磁盘映像。使用 ZIP 时，先解压，再移动应用。如果已有旧版，请先保存正在编辑的邮件，退出应用，在原位置替换旧版。
 
-## 打开桌面应用
+### 在 Mac 上打开桌面应用
 
 在聚焦搜索中输入 **Foldmail**，或在访达的“应用程序”中打开 Foldmail。应用已包含运行环境，无需打开终端或安装 Python。桌面窗口用 AppKit 管理，收件箱由系统 WebKit 显示。
 
@@ -24,24 +38,23 @@ Foldmail 0.3.1 是一款在本机运行的 macOS 邮件应用。你可以在一�
 4. 点击“回复”。检查发件账号，然后点击“发送”。示例邮件只进入应用的“已发送”列表。
 5. 在侧栏退出示例模式。已连接真实账号时，可在“管理”中切换收件箱。
 
-窗口缩窄时，点击左上角菜单可查看账号和文件夹。关闭窗口后，点击 Dock 图标可恢复窗口。按 ⌘Q 退出后，临时账号需要重新连接。
+窗口缩窄时，点击左上角菜单可查看账号和文件夹。Windows 关闭窗口时退出应用。在 Mac 上，点击 Dock 图标可恢复窗口。退出应用后，临时账号需要重新连接。
 
-| 快捷键 | 操作 |
-| --- | --- |
-| ⌘N | 写信 |
-| ⌘F | 搜索邮件 |
-| ⌘R | 收取邮件 |
-| ⌘, | 管理邮箱 |
-| ⌘1 | 显示收件箱窗口 |
-| ⌘Q | 退出 Foldmail |
+| 操作 | Windows | Mac |
+| --- | --- | --- |
+| 写信 | Ctrl+N | ⌘N |
+| 搜索邮件 | Ctrl+F | ⌘F |
+| 收取邮件 | Ctrl+R | ⌘R |
+| 管理邮箱 | Ctrl+, | ⌘, |
+| 退出 Foldmail | Alt+F4 | ⌘Q |
 
 ## 连接真实邮箱
 
 1. 在欢迎页选择服务商，或点击侧栏“添加邮箱”。按下表连接。不要在 Foldmail 中输入邮箱的日常登录密码。
 2. 连接成功后，应用会切换到真实收件箱。再次点击“添加邮箱”即可连接其他账号。每次运行最多连接 12 个账号。
-3. 真实收件箱可见且未打开弹窗时，应用每 5 分钟自动收信。各账号独立同步。你也可以按 ⌘R 手动收信。
+3. 真实收件箱可见且未打开弹窗时，应用每 5 分钟自动收信。各账号独立同步。你也可以按 Ctrl+R（Windows）或 ⌘R（Mac）手动收信。
 4. 在“管理”中查看保存状态和最近同步时间。你可以关闭自动收信、切换示例和真实邮箱，或断开选定账号。授权失效时，点击“重新授权”，登录原邮箱即可保留缓存。
-5. 收信和发信独立验证。授权码连接先验证 IMAP。发信时再连接 SMTP。收信失败时，其他账号仍能刷新。你可以继续搜索和阅读上次同步的邮件。Dock 角标显示已加载的真实收件箱未读数。
+5. 收信和发信独立验证。授权码连接先验证 IMAP。发信时再连接 SMTP。收信失败时，其他账号仍能刷新。你可以继续搜索和阅读上次同步的邮件。Windows 窗口标题和 Mac 的 Dock 角标显示真实收件箱的未读数。
 
 | 服务商 | 可用的连接方式 | 首次使用 |
 | --- | --- | --- |
@@ -55,7 +68,7 @@ Foldmail 0.3.1 是一款在本机运行的 macOS 邮件应用。你可以在一�
 
 只有使用 OAuth 登录时才需要这一步。应用不会预装开发者密钥。你只需配置使用的服务商。
 
-1. 在菜单栏选择“Foldmail → 打开官方登录配置…”。应用会用文本编辑打开 `~/Library/Application Support/Foldmail/settings.env`。
+1. 在 Gmail 或 Outlook 登录面板点击“打开配置文件”。Windows 会用记事本打开 `%LOCALAPPDATA%\Foldmail\settings.env`。Mac 会用文本编辑打开 `~/Library/Application Support/Foldmail/settings.env`。
 2. 将下面的地址登记为重定向地址。地址结尾不要加斜杠。
 
    ```text
@@ -71,7 +84,7 @@ Foldmail 0.3.1 是一款在本机运行的 macOS 邮件应用。你可以在一�
 ## 使用范围与隐私
 
 - 桌面应用只在等待官方登录回调时监听本机回环地址。请勿将端口转发到公网。
-- 选择记住账号后，应用用 AES-256-GCM 加密账号信息、授权码或刷新令牌、邮件和本机标记。每个账号在 `~/Library/Application Support/Foldmail/Mailboxes/` 中有独立的加密文件。随机密钥由 macOS 钥匙串保管。短期访问令牌只保存在内存中。开发者 OAuth 配置保存在独立的本机纯文本文件中。
+- 选择记住账号后，Windows 通过 DPAPI 加密记录。Mac 使用 AES-256-GCM 加密记录，每个账号在 `~/Library/Application Support/Foldmail/Mailboxes/` 中有独立的加密文件，密钥由 macOS 钥匙串保管。两种系统都只在内存中保留短期访问令牌。开发者 OAuth 配置保存在独立的本机纯文本文件中。
 - 系统询问是否允许 Foldmail 访问钥匙串时，请核对应用身份。无法解锁时，应用会保留原记录。不要删除钥匙串中的密钥，删除后将无法解密已有的本机记录。
 - 断开账号会移除应用中的连接和该账号的本机记录。临时账号在退出时清除。要撤销服务商授予的权限，请在该服务商的安全设置中撤销授权或删除应用专用密码。
 - 每个账号每次读取收件箱中最近的 30 封邮件。搜索限于已加载的数据。已读和星标跟随本机缓存。每个账号的本机归档和已发送记录分别最多保留 100 封。已发送列表只含由 Foldmail 发出的邮件。整理操作不会更改服务商中的邮件状态。
@@ -81,6 +94,7 @@ Foldmail 0.3.1 是一款在本机运行的 macOS 邮件应用。你可以在一�
 
 ## 开发与验证
 
+- **Windows 封装** [Windows 工作流](.github/workflows/windows.yml) 使用 Windows x64、Python 3.14、.NET Framework 4.8 和 Inno Setup 6。运行 `python desktop/package_windows.py` 会从官方站点下载并校验嵌入式 Python 和 WebView2 SDK，再生成安装包。请使用干净的输出目录。CI 会安装程序，在隔离副本中用模拟邮件验证窗口和离线恢复，再卸载程序。
 - **桌面封装** 在 Apple 芯片的 Mac 上用 Python 3.12 运行 `python3 desktop/package_macos.py`。脚本会核对[预编译组件的摘要](desktop/runtime.json)，组装并签名 `dist/Foldmail.app`。它不会更改已安装的副本。
 - **浏览器调试** 直接打开 [public/index.html](public/index.html) 可体验示例。连接真实邮箱时，使用 Python 3.11 或更高版本运行 `python3 app.py --open`。也可以双击 [Foldmail.command](Foldmail.command)。浏览器版使用项目根目录中的 `.env`，格式见 [.env.example](.env.example)。浏览器会话闲置 8 小时后失效。按 `Ctrl+C` 停止服务，释放桌面官方登录所需的 8765 端口。
 - **远程验证** [GitHub Actions 工作流](.github/workflows/check.yml) 在 Linux 上检查 Python、JavaScript 和 Chromium，在 macOS 上检查应用签名、启动、示例收件箱和退出清理。用例只使用示例数据和模拟响应。工作流需在启用 GitHub Actions 的仓库中触发。

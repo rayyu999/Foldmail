@@ -3,11 +3,23 @@ import hashlib
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import tempfile
 import time
 
 APP = "Foldmail.exe"
+
+
+def check_architecture(binary):
+    """The installer can use a 32-bit stub. Both installed processes must be x64."""
+    with binary.open("rb") as stream:
+        assert stream.read(2) == b"MZ"
+        stream.seek(0x3C)
+        stream.seek(struct.unpack("<I", stream.read(4))[0])
+        assert stream.read(6) == b"PE\x00\x00\x64\x86", binary.name
+
+
 # Added only to an isolated copy after checking that installation preserved the payload.
 FAKE = '''
 from pathlib import Path
@@ -113,6 +125,9 @@ def main():
         try:
             shortcut = Path(os.environ['APPDATA']) / 'Microsoft/Windows/Start Menu/Programs/Foldmail.lnk'
             assert shortcut.exists(), 'missing Start menu entry'
+            check_architecture(installed / APP)
+            check_architecture(installed / 'runtime/python.exe')
+            print("Installed host and mail worker are x64.", flush=True)
             for path in Path('dist/Foldmail').rglob('*'):
                 if path.is_file():
                     target = installed / path.relative_to('dist/Foldmail')
