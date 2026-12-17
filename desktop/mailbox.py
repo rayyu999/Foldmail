@@ -1,16 +1,22 @@
 """Desktop account lifecycle. No credentials or provider objects cross the UI bridge."""
 import secrets
+import sys
 import threading
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 
 import app
 import providers
-from desktop.vault import VaultError
+if sys.platform == "win32":
+    from desktop.windows_vault import VaultError
+    STORAGE_ACCESS = "Windows 账户和目录权限"
+else:
+    from desktop.vault import VaultError
+    STORAGE_ACCESS = "钥匙串权限"
 
 INBOX_LIMIT = 30
 LOCAL_LIMIT = 100
-STORAGE_ERROR = "无法保存本机数据，请检查钥匙串权限和磁盘空间。也可取消勾选记住账号后临时连接。"
+STORAGE_ERROR = f"无法保存本机数据，请检查{STORAGE_ACCESS}和磁盘空间。也可取消勾选记住账号后临时连接。"
 REMOVED = "该账号已断开或已重新连接。"
 
 
@@ -122,7 +128,7 @@ class Mailboxes:
                 records, damaged = self.vault.load_all()
             except (VaultError, OSError):
                 self.storage_locked = True
-                self.warning = "无法读取保存的邮箱。请解锁钥匙串后重新打开 Foldmail。原记录已保留。"
+                self.warning = f"无法读取保存的邮箱。请检查{STORAGE_ACCESS}后重新打开 Foldmail。原记录已保留。"
                 return
             for record in records:
                 try:
@@ -132,7 +138,7 @@ class Mailboxes:
                     damaged += 1
             if damaged:
                 self.storage_locked = not self.accounts
-                self.warning = f"有 {damaged} 个邮箱的本机记录无法读取。原记录已保留，请检查钥匙串后重启。"
+                self.warning = f"有 {damaged} 个邮箱的本机记录无法读取。原记录已保留，请检查{STORAGE_ACCESS}后重启。"
 
     def persist(self, box):
         if not box.remembered:
@@ -163,7 +169,7 @@ class Mailboxes:
                 box = Mailbox(dict(profile, id=secrets.token_urlsafe(16)), remember)
             if box.remembered:
                 app.require(self.vault is not None and not self.storage_locked,
-                            "本机存储不可用，请检查钥匙串或使用临时连接。")
+                            f"本机存储不可用，请检查{STORAGE_ACCESS}或使用临时连接。")
                 app.require(profile.get("password") or profile.get("refresh_token"),
                             "未获得长期授权。请重新授权或取消勾选记住账号。")
                 self.persist(box)
@@ -228,5 +234,5 @@ class Mailboxes:
                     self.persist(box)
                 except app.RequestError:
                     result["warning"] = ("邮件已发送，本机记录保存失败，请勿重复发送。" if method == "send"
-                                         else "收信成功，本机记录保存失败。请检查磁盘空间和钥匙串权限。")
+                                         else f"收信成功，本机记录保存失败。请检查磁盘空间和{STORAGE_ACCESS}。")
                 return result

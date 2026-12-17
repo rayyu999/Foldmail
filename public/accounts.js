@@ -1,6 +1,12 @@
 (() => {
   "use strict";
   const box = window.Foldmail;
+  // desktop.js 同步给出平台；只有 Windows 的文案不同。
+  const win = window.foldmailPlatform === "windows";
+  const device = win ? "这台电脑" : "这台 Mac";
+  const vault = win
+    ? "账号凭据和邮件会用 Windows DPAPI 加密保存在这台电脑上，只有当前 Windows 用户可以解密。"
+    : "账号凭据和邮件会用 AES-256-GCM 加密保存在这台 Mac 上，密钥由系统钥匙串保管。";
   const providers = new Map([
     ["gmail", { title: "Gmail", type: "Google", url: "https://console.cloud.google.com/apis/credentials",
       guide: "在 Google Cloud 中启用 Gmail API，设置测试用户，然后创建 Web 应用 OAuth 客户端。" }],
@@ -125,13 +131,15 @@
       return choice;
     }));
     document.getElementById("tryDemo").addEventListener("click", () => box.showDemo(true));
+    if (win) document.getElementById("welcomeLead").textContent =
+      "选择一个邮箱服务商。Foldmail 会把所有账号的邮件汇总到一个收件箱，邮件只保存在这台电脑上。";
   }
 
   function rememberBox(locked, checked) {
     const wrap = node("div", "remember");
     if (locked) {
       wrap.append(note(checked
-        ? "这个账号已保存在这台 Mac 上，重新授权会沿用原来的保存设置。"
+        ? "这个账号已保存在" + device + "上，重新授权会沿用原来的保存设置。"
         : "这个账号是临时连接，重新授权后仍只在本次运行期间保留。"));
       return wrap;
     }
@@ -141,11 +149,11 @@
     check.checked = checked;
     const label = node("label", "auto");
     label.htmlFor = "fm-remember";
-    label.append(check, "在这台 Mac 上记住账号和邮件");
+    label.append(check, "在" + device + "上记住账号和邮件");
     const hint = node("p", "note");
     const describe = on => {
       hint.textContent = on
-        ? "账号凭据和邮件会用 AES-256-GCM 加密保存在这台 Mac 上，密钥由系统钥匙串保管。"
+        ? vault
         : "临时模式：这个账号不会保存在本机上，退出 Foldmail 后需要重新连接。";
     };
     check.addEventListener("change", () => describe(check.checked));
@@ -175,9 +183,10 @@
       box.toast("已添加示例账号，没有连接真实邮箱。");
     }, "secondary");
     if (!settings.available) {
-      body.append(row(id, provider.title, "当前为示例模式"),
-        note("要连接真实邮箱，请在“应用程序”中打开 Foldmail.app。也可以使用已启动的本机服务。"),
-        link("打开已启动的本机服务", "http://localhost:8765/"));
+      body.append(row(id, provider.title, "当前为示例模式"), note(win
+        ? "现在无法连接真实邮箱。请关闭 Foldmail 后重新打开再试。"
+        : "要连接真实邮箱，请在“应用程序”中打开 Foldmail.app。也可以使用已启动的本机服务。"));
+      if (!win) body.append(link("打开已启动的本机服务", "http://localhost:8765/"));
     } else if (provider.type && !settings.oauth[id]) {
       const help = node("ol", "steps");
       const keys = id === "outlook" ? "MICROSOFT_CLIENT_ID" : "GOOGLE_CLIENT_ID\nGOOGLE_CLIENT_SECRET";
@@ -396,7 +405,7 @@
     if (demo) {
       effect = "此操作会清除此账号在本页的示例邮件。刷新页面可以恢复默认示例。";
     } else if (account.remembered) {
-      effect = "Foldmail 会清除这个账号在这台 Mac 上的授权信息、加密保存的邮件和本机标记。服务商中的邮件不受影响。如需撤销授权，请前往服务商的安全设置。";
+      effect = "Foldmail 会清除这个账号在" + device + "上的授权信息、加密保存的邮件和本机标记。服务商中的邮件不受影响。如需撤销授权，请前往服务商的安全设置。";
     } else {
       effect = "这个账号没有保存在本机上。Foldmail 会清除本次运行中的授权信息和本页邮件。服务商中的邮件不受影响。如需撤销授权，请前往服务商的安全设置。";
     }

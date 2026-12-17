@@ -4,12 +4,14 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 
-// Runs inside the page before its scripts: the WebKit bridge of the desktop app with no service behind it.
+// Runs inside the page before its scripts: the message bridge of the desktop app with no service behind it.
+// preset.session overrides the session; preset.platform selects the macOS (webkit) or Windows (WebView2) transport.
 function bridge(preset) {
+  const platform = preset.platform || 'macos';
   const state = window.__bridge = {
     calls: [],
     serial: 0,
-    session: Object.assign({ accounts: [], oauth: {}, storageWarning: '', autoReceive: true }, preset),
+    session: Object.assign({ accounts: [], oauth: {}, storageWarning: '', autoReceive: true }, preset.session),
   };
   const mail = (account) => ({ id: 'm-' + account.id, accountId: account.id, fromName: '模拟桌面桥', fromEmail: 'sender@example.org',
     to: account.email, date: new Date().toISOString(), subject: '桥接邮件', body: '这封邮件由模拟桌面桥生成。',
@@ -50,14 +52,27 @@ function bridge(preset) {
     badge: () => ({}),
     send: () => ({ message: {} }),
   };
-  window.webkit = { messageHandlers: { foldmail: { postMessage(packet) {
+  const listeners = [];
+  const receive = (id, result, error) => {
+    if (platform !== 'windows') return window.foldmailReceive(id, result, error);
+    const event = { data: JSON.stringify([id, result, error || null]) };
+    for (const handler of listeners) handler(event);
+  };
+  const channel = { postMessage(packet) {
     const { id, method, data } = JSON.parse(packet);
     state.calls.push({ method, data });
     Promise.resolve().then(() => {
       if (!methods[method]) throw new Error('未模拟的桥接方法：' + method);
       return methods[method](data);
-    }).then(result => window.foldmailReceive(id, result), error => window.foldmailReceive(id, null, error.message));
-  } } } };
+    }).then(result => receive(id, result), error => receive(id, null, error.message));
+  } };
+  if (platform === 'windows') {
+    window.chrome = { webview: { postMessage: channel.postMessage, addEventListener(type, handler) {
+      if (type === 'message') listeners.push(handler);
+    } } };
+  } else {
+    window.webkit = { messageHandlers: { foldmail: channel } };
+  }
 }
 
 (async () => {
@@ -112,7 +127,7 @@ function bridge(preset) {
       app.setDefaultTimeout(8000);
       const pageErrors = [];
       app.on('pageerror', error => pageErrors.push(error.message));
-      await app.addInitScript(bridge, preset);
+      await app.addInitScript(bridge, { session: preset });
       await app.goto(pathToFileURL(path.resolve('public/index.html')).href);
       const dialog = app.locator('.fm-dialog');
       return { page: app, dialog, pageErrors, calls: () => app.evaluate(() => window.__bridge.calls) };
@@ -231,6 +246,192 @@ function bridge(preset) {
       await app.locator('#manageBtn').click();
       await dialog.getByRole('button', { name: '返回欢迎页' }).click();
       await app.locator('#welcome').waitFor({ state: 'visible' });
+      assert.deepEqual(pageErrors, []);
+      await app.close();
+    }
+
+    // Simulated WebView2 bridge at the app's own origin: no server, provider or real mailbox is contacted.
+    const openWindows = async (preset) => {
+      const app = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      app.setDefaultTimeout(8000);
+      const pageErrors = [];
+      const outside = [];
+      app.on('pageerror', error => pageErrors.push(error.message));
+      await app.route('**/*', route => {
+        const url = new URL(route.request().url());
+        if (url.origin !== 'https://foldmail.invalid') {
+          outside.push(url.href);
+          return route.abort();
+        }
+        return route.fulfill({ path: path.join('public', url.pathname === '/' ? 'index.html' : url.pathname) });
+      });
+      await app.addInitScript(bridge, { platform: 'windows', session: preset });
+      await app.goto('https://foldmail.invalid/index.html');
+      return { page: app, dialog: app.locator('.fm-dialog'), pageErrors, outside, calls: () => app.evaluate(() => window.__bridge.calls) };
+    };
+    const noMacCopy = async (locator) => {
+      assert.doesNotMatch(await locator.innerText(), /Mac|钥匙串|Foldmail\.app/);
+    };
+
+    // Welcome page, Windows wording, connection, keyboard shortcuts and account settings.
+    {
+      const { page: app, dialog, pageErrors, outside, calls } = await openWindows();
+      await app.locator('#welcome').waitFor({ state: 'visible' });
+      assert.equal(await app.locator('#welcome [data-provider]').count(), 5);
+      assert.equal(await app.locator('#welcome [data-provider] img').count(), 5);
+      assert.ok(await app.locator('#tryDemo').isVisible());
+      assert.ok(!(await app.locator('#app').isVisible()));
+      assert.match(await app.locator('#welcome').innerText(), /这台电脑/);
+      await noMacCopy(app.locator('#welcome'));
+      assert.ok(await app.evaluate(() => document.documentElement.classList.contains('is-windows')));
+      assert.match(await app.evaluate(() => getComputedStyle(document.body).fontFamily), /Microsoft YaHei UI/);
+
+      // A temporary connection: the save option is on by default and names the current Windows user.
+      await app.locator('#welcome [data-provider="qq"]').click();
+      const remember = app.locator('#fm-remember');
+      assert.ok(await remember.isChecked());
+      assert.match(await dialog.innerText(), /Windows DPAPI/);
+      assert.match(await dialog.innerText(), /当前 Windows 用户/);
+      await noMacCopy(dialog);
+      await remember.uncheck();
+      assert.match(await dialog.innerText(), /临时模式/);
+      assert.equal(await dialog.getByRole('button', { name: '用示例账号体验' }).count(), 0);
+      await dialog.locator('input[type="email"]').fill('first@example.org');
+      await dialog.locator('input[type="password"]').fill('code-one');
+      await dialog.getByRole('button', { name: '连接邮箱', exact: true }).click();
+      await dialog.waitFor({ state: 'hidden' });
+      await app.locator('#app').waitFor({ state: 'visible' });
+      await app.locator('#rows .row-main').first().waitFor({ state: 'visible' });
+      await app.locator('#refreshBtn:not(.is-busy)').waitFor();
+      let sent = (await calls()).filter(c => c.method === 'connect').pop().data;
+      assert.equal(sent.provider, 'qq');
+      assert.equal(sent.email, 'first@example.org');
+      assert.equal(sent.password, 'code-one');
+      assert.equal(sent.remember, false);
+      assert.ok(!sent.reconnectId);
+
+      // Ctrl+F, Ctrl+R, Ctrl+N and Ctrl+comma stand in for the native menu; Ctrl+R must not reload the page.
+      const inboxCalls = () => app.evaluate(() => window.__bridge.calls.filter(c => c.method === 'inbox').length);
+      await app.keyboard.press('Control+f');
+      assert.equal(await app.evaluate(() => document.activeElement.id), 'search');
+      await app.locator('#search').fill('桥接邮件');
+      const before = await inboxCalls();
+      await app.keyboard.press('Control+r');
+      await app.waitForFunction(n => window.__bridge.calls.filter(c => c.method === 'inbox').length === n + 1, before);
+      assert.equal(await app.locator('#search').inputValue(), '桥接邮件');
+      await app.locator('#refreshBtn:not(.is-busy)').waitFor();
+
+      await app.keyboard.press('Control+n');
+      await app.locator('#compose').waitFor({ state: 'visible' });
+      await app.locator('#cBody').fill('未发送的草稿');
+      const during = await inboxCalls();
+      await app.keyboard.press('Control+r');
+      await app.keyboard.press('Control+f');
+      await app.keyboard.press('Control+Comma');
+      assert.equal(await inboxCalls(), during);
+      assert.equal(await app.evaluate(() => document.activeElement.id), 'cBody');
+      assert.equal(await app.locator('.fm-dialog[open]').count(), 0);
+      await app.locator('#cCancel').click();
+      await app.locator('#compose').waitFor({ state: 'hidden' });
+
+      // A composing input method swallows the shortcuts even outside a dialog.
+      for (const init of [{ key: 'r', ctrlKey: true, isComposing: true }, { key: 'r', ctrlKey: true, keyCode: 229 }]) {
+        await app.evaluate(o => document.getElementById('search').dispatchEvent(
+          new KeyboardEvent('keydown', Object.assign({ bubbles: true, cancelable: true }, o))), init);
+      }
+      assert.equal(await inboxCalls(), during);
+
+      // Manage: sync time, auto-receive switch, and no shortcut leaks into the dialog.
+      await app.keyboard.press('Control+Comma');
+      await dialog.waitFor({ state: 'visible' });
+      assert.match(await dialog.innerText(), /first@example\.org/);
+      assert.match(await dialog.innerText(), /最近同步/);
+      await noMacCopy(dialog);
+      await app.locator('#fm-auto').uncheck();
+      assert.equal(await app.evaluate(() => window.Foldmail.settings().autoReceive), false);
+      await app.locator('#fm-auto').check();
+      assert.equal(await app.evaluate(() => window.Foldmail.settings().autoReceive), true);
+      await app.keyboard.press('Control+n');
+      assert.ok(!(await app.locator('#compose').isVisible()));
+
+      await dialog.getByRole('button', { name: '断开', exact: true }).click();
+      assert.match(await dialog.innerText(), /没有保存在本机上/);
+      await noMacCopy(dialog);
+      await dialog.getByRole('button', { name: '取消', exact: true }).click();
+      await dialog.getByRole('button', { name: '关闭' }).click();
+      await dialog.waitFor({ state: 'hidden' });
+      assert.ok(await app.locator('#rows .row-main').first().isVisible());
+
+      // A remembered connection keeps the default, and its removal clears the encrypted local copy.
+      await app.locator('#addBtn').click();
+      await dialog.locator('.fm-choice').filter({ hasText: 'iCloud' }).click();
+      assert.ok(await app.locator('#fm-remember').isChecked());
+      assert.match(await dialog.innerText(), /Windows DPAPI/);
+      await dialog.locator('input[type="email"]').fill('second@icloud.com');
+      await dialog.locator('input[type="password"]').fill('app-password');
+      await dialog.getByRole('button', { name: '连接邮箱', exact: true }).click();
+      await dialog.waitFor({ state: 'hidden' });
+      sent = (await calls()).filter(c => c.method === 'connect').pop().data;
+      assert.equal(sent.remember, true);
+      await app.locator('#accounts li').nth(1).waitFor({ state: 'visible' });
+      await app.locator('#manageBtn').click();
+      await dialog.getByRole('button', { name: '断开', exact: true }).nth(1).click();
+      assert.match(await dialog.innerText(), /这台电脑上的授权信息、加密保存的邮件/);
+      await noMacCopy(dialog);
+      await dialog.getByRole('button', { name: '断开连接', exact: true }).click();
+      await app.waitForFunction(() => document.querySelectorAll('#accounts li').length === 1);
+      assert.deepEqual(outside, []);
+      assert.deepEqual(pageErrors, []);
+      await app.close();
+    }
+
+    // Sample mode at 150% scaling on a 1366×768 laptop: welcome page, side panel and dialogs stay usable.
+    {
+      const { page: app, dialog, pageErrors, outside } = await openWindows();
+      await app.locator('#welcome').waitFor({ state: 'visible' });
+      await app.setViewportSize({ width: 910, height: 512 });
+      await app.locator('#welcome [data-provider]').last().scrollIntoViewIfNeeded();
+      assert.ok(await app.locator('#welcome [data-provider]').last().isVisible());
+      await app.locator('#tryDemo').click();
+      await app.locator('#app').waitFor({ state: 'visible' });
+      assert.ok(await app.locator('#rows .row-main').count() >= 8);
+      assert.equal(await app.locator('#mode').innerText(), '示例模式');
+      assert.ok(await app.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+      await app.locator('#menuBtn').click();
+      await app.locator('#addBtn').click();
+      await dialog.locator('.fm-choice').filter({ hasText: 'iCloud' }).click();
+      await dialog.getByRole('button', { name: '用示例账号体验' }).click();
+      await dialog.waitFor({ state: 'hidden' });
+      assert.equal(await app.locator('#accounts li').count(), 4);
+      await app.keyboard.press('Control+Comma');
+      await dialog.waitFor({ state: 'visible' });
+      await dialog.getByRole('button', { name: '返回欢迎页' }).click();
+      await app.locator('#welcome').waitFor({ state: 'visible' });
+      await noMacCopy(app.locator('#welcome'));
+      assert.deepEqual(outside, []);
+      assert.deepEqual(pageErrors, []);
+      await app.close();
+    }
+
+    // A failed session explains itself without pointing at another platform.
+    {
+      const { page: app, dialog, pageErrors, outside } = await openWindows();
+      await app.locator('#welcome').waitFor({ state: 'visible' });
+      await app.evaluate(() => {
+        const post = window.chrome.webview.postMessage;
+        window.chrome.webview.postMessage = packet => {
+          if (JSON.parse(packet).method === 'session') throw new Error('模拟会话失败');
+          return post(packet);
+        };
+        return window.Foldmail.init();
+      });
+      assert.equal(await app.locator('#welcomeWarn').innerText(), '模拟会话失败');
+      await app.locator('#welcome [data-provider="qq"]').click();
+      assert.match(await dialog.innerText(), /重新打开/);
+      await noMacCopy(dialog);
+      assert.doesNotMatch(await dialog.innerText(), /localhost/);
+      await dialog.getByRole('button', { name: '关闭' }).click();
+      assert.deepEqual(outside, []);
       assert.deepEqual(pageErrors, []);
       await app.close();
     }

@@ -2,7 +2,7 @@ dialog.fm-dialog {
   width: min(426px, calc(100vw - 32px));
   max-width: none; max-height: calc(100dvh - 44px); padding: 0; margin: auto;
   border: 1px solid #172d4a12; border-radius: 18px; color: #182337; background: white;
-  font: 14px/1.55 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  font: 14px/1.55 var(--font);
   box-shadow: 0 24px 85px #132f542b, 0 6px 20px #172c4820; overscroll-behavior: contain;
 }
 dialog.fm-dialog:not([open]) { display: none; }
@@ -42,6 +42,7 @@ dialog.fm-dialog::backdrop { background: #182d4a52; backdrop-filter: blur(3px); 
 .fm-dialog .fm-dangerlink, .fm-dialog .fm-error { font-size: 13px; color: #b03d32; }
 .fm-dialog .fm-error:empty { display: none; }
 .fm-dialog .fm-code { display: block; border-radius: 8px; background: #f3f6fa; font: 12px/1.6 ui-monospace, monospace; color: #254670; padding: 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.is-windows .fm-dialog .fm-code { font-family: Consolas, "Courier New", monospace; }
 .fm-dialog .fm-steps { padding-left: 18px; }
 .fm-dialog .fm-steps > * + * { margin-top: 8px; }
 .fm-dialog .fm-field { display: grid; gap: 6px; font-size: 13px; font-weight: 550; }

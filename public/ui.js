@@ -7,6 +7,9 @@
   const $ = (id) => document.getElementById(id);
   const app = $('app');
   const dlg = $('compose');
+  // Windows 没有原生菜单栏，Ctrl+N/F/R/逗号由页面处理；样式也挂在这个类上。
+  const windows = window.foldmailPlatform === 'windows';
+  if (windows) document.documentElement.classList.add('is-windows');
 
   const VIEWS = [
     { id: 'inbox', label: '收件箱', icon: 'inbox' },
@@ -771,6 +774,16 @@
       setSide(false);
       $('menuBtn').focus();
       return;
+    }
+    if (windows && e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && !e.repeat &&
+        !e.isComposing && e.keyCode !== 229) {
+      // 输入法组合期间 keyCode 为 229，isComposing 不一定为真，所以两者都检查。
+      const action = { n: 'compose', f: 'search', r: 'refresh', ',': 'manage' }[e.key.toLowerCase()];
+      if (action) {
+        e.preventDefault(); // Ctrl+R 不能让 WebView2 重新加载页面
+        window.foldmailMenu(action);
+        return;
+      }
     }
     const tag = e.target && e.target.tagName;
     if (e.key === '/' && viewMode === 'app' && !e.metaKey && !e.ctrlKey && !e.altKey && tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {

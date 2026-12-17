@@ -1,0 +1,235 @@
+// Native WinForms host. No HTTP service or shell is exposed to the web page.
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
+
+[assembly: AssemblyTitle("Foldmail")]
+[assembly: AssemblyProduct("Foldmail")]
+[assembly: AssemblyVersion("0.3.2.0")]
+
+internal sealed class Foldmail : Form
+{
+    const string Home = "https://foldmail.invalid/index.html";
+    const string Download = "https://developer.microsoft.com/microsoft-edge/webview2/#download";
+    readonly string root = AppDomain.CurrentDomain.BaseDirectory;
+    readonly WebView2 browser = new WebView2();
+    readonly SemaphoreSlim writes = new SemaphoreSlim(1);
+    Process mail;
+    StreamWriter input;
+    bool loaded, checking, closing, failed;
+
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr handle);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr handle, int command);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr handle);
+    [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr context);
+
+    [STAThread]
+    static void Main()
+    {
+        bool owner;
+        using (var instance = new Mutex(true, @"Local\Foldmail.Desktop", out owner))
+        {
+            if (!owner)
+            {
+                foreach (var other in Process.GetProcessesByName("Foldmail"))
+                {
+                    if (other.Id == Process.GetCurrentProcess().Id || other.MainWindowHandle == IntPtr.Zero) continue;
+                    if (IsIconic(other.MainWindowHandle)) ShowWindow(other.MainWindowHandle, 9);
+                    SetForegroundWindow(other.MainWindowHandle);
+                    break;
+                }
+                return;
+            }
+            SetProcessDpiAwarenessContext(new IntPtr(-4));
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            using (var window = new Foldmail()) Application.Run(window);
+        }
+    }
+
+    Foldmail()
+    {
+        Text = "Foldmail";
+        Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+        StartPosition = FormStartPosition.CenterScreen;
+        var available = Screen.PrimaryScreen.WorkingArea;
+        Size = new Size(Math.Min(1360, available.Width - 32), Math.Min(860, available.Height - 40));
+        MinimumSize = new Size(640, 480);
+        BackColor = Color.FromArgb(247, 249, 252);
+        browser.Dock = DockStyle.Fill;
+        Controls.Add(browser);
+        Shown += Start;
+        FormClosing += CheckDraft;
+        FormClosed += Stop;
+    }
+
+    async void Start(object sender, EventArgs args)
+    {
+        try
+        {
+            string data = Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA"), "Foldmail", "WebView");
+            var env = await CoreWebView2Environment.CreateAsync(null, data, null);
+            if (closing) return;
+            var options = env.CreateCoreWebView2ControllerOptions();
+            options.ProfileName = "Foldmail";
+            options.IsInPrivateModeEnabled = true;
+            await browser.EnsureCoreWebView2Async(env, options);
+            if (closing) return;
+            var core = browser.CoreWebView2;
+            browser.AllowExternalDrop = false;
+            core.Settings.AreHostObjectsAllowed = false;
+            core.Settings.AreDefaultContextMenusEnabled = false;
+            core.Settings.AreDevToolsEnabled = false;
+            core.Settings.AreBrowserAcceleratorKeysEnabled = false;
+            core.Settings.IsGeneralAutofillEnabled = false;
+            core.Settings.IsPasswordAutosaveEnabled = false;
+            core.Settings.IsStatusBarEnabled = false;
+            core.Settings.IsBuiltInErrorPageEnabled = false;
+            core.SetVirtualHostNameToFolderMapping("foldmail.invalid", Path.Combine(root, "public"),
+                CoreWebView2HostResourceAccessKind.Deny);
+            core.NewWindowRequested += (s, e) => e.Handled = true;
+            core.NavigationStarting += (s, e) => e.Cancel = loaded || e.Uri != Home;
+            core.FrameNavigationStarting += (s, e) => e.Cancel = true;
+            core.DownloadStarting += (s, e) => e.Cancel = true;
+            core.PermissionRequested += (s, e) => e.State = CoreWebView2PermissionState.Deny;
+            core.WebMessageReceived += Request;
+            core.NavigationCompleted += (s, e) => {
+                if (e.IsSuccess && core.Source == Home) loaded = true;
+                else if (!loaded) Fatal("无法打开本地收件箱，请重新安装 Foldmail。");
+            };
+            core.ProcessFailed += (s, e) => {
+                if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited ||
+                    e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited)
+                    Fatal("窗口进程已停止。请重新打开 Foldmail。");
+            };
+            StartMail();
+            core.Navigate(Home);
+        }
+        catch (WebView2RuntimeNotFoundException)
+        {
+            if (MessageBox.Show("Foldmail 需要 Microsoft Edge WebView2 运行时。打开 Microsoft 官方下载页面吗？安装后请重新打开 Foldmail。",
+                "Foldmail", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
+            {
+                try { Process.Start(new ProcessStartInfo(Download) { UseShellExecute = true }); }
+                catch { MessageBox.Show(Download, "Microsoft WebView2"); }
+            }
+            closing = true;
+            Close();
+        }
+        catch (Exception ex)
+        {
+            Fatal("启动失败。请检查 WebView2 运行时和安装目录。\n" + ex.GetType().Name + " (" + ex.HResult.ToString("X8") + ")");
+        }
+    }
+
+    void StartMail()
+    {
+        var start = new ProcessStartInfo(Path.Combine(root, "runtime", "python.exe"),
+            "-I -B -u -m desktop.windows_main") {
+            WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardInput = true, RedirectStandardOutput = true,
+            RedirectStandardError = true, StandardOutputEncoding = new UTF8Encoding(false)
+        };
+        mail = Process.Start(start);
+        mail.BeginErrorReadLine(); // Drain without writing credentials or exceptions to disk.
+        input = new StreamWriter(mail.StandardInput.BaseStream, new UTF8Encoding(false)) { AutoFlush = true };
+        ReadMail();
+    }
+
+    async void Request(object sender, CoreWebView2WebMessageReceivedEventArgs e)
+    {
+        if (closing || e.Source != Home || browser.CoreWebView2.Source != Home) return;
+        string packet;
+        try { packet = e.TryGetWebMessageAsString(); }
+        catch { return; }
+        if (String.IsNullOrEmpty(packet) || packet.Length > 524288 || packet.Contains("\n") || packet.Contains("\r")) return;
+        await writes.WaitAsync();
+        try { if (!closing) await input.WriteLineAsync(packet); }
+        catch { Fatal("邮件服务连接已关闭，请重新打开 Foldmail。"); }
+        finally { writes.Release(); }
+    }
+
+    async void ReadMail()
+    {
+        try
+        {
+            string line;
+            while (!closing && (line = await mail.StandardOutput.ReadLineAsync()) != null)
+            {
+                if (closing) return;
+                int count;
+                if (line.StartsWith("#badge:") && Int32.TryParse(line.Substring(7), out count))
+                    Text = count > 0 ? "Foldmail (" + count + ")" : "Foldmail";
+                else if (line == "#activate")
+                {
+                    if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+                    Activate();
+                }
+                else if (line.StartsWith("[") && browser.CoreWebView2.Source == Home)
+                    browser.CoreWebView2.PostWebMessageAsString(line);
+            }
+        }
+        catch { /* Fail closed if the pipe or renderer is gone. */ }
+        Fatal("邮件服务已停止，请重新打开 Foldmail。");
+    }
+
+    void Fatal(string message)
+    {
+        if (failed || closing || IsDisposed) return;
+        failed = true;
+        BeginInvoke((Action)(() => {
+            if (closing) return;
+            MessageBox.Show(this, message, "Foldmail", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            closing = true;
+            Close();
+        }));
+    }
+
+    async void CheckDraft(object sender, FormClosingEventArgs args)
+    {
+        if (closing) return;
+        if (!loaded || args.CloseReason == CloseReason.WindowsShutDown) { closing = true; return; }
+        args.Cancel = true;
+        if (checking) return;
+        checking = true;
+        try
+        {
+            string state = await browser.CoreWebView2.ExecuteScriptAsync(
+                "document.querySelector('#compose[open]') ? (document.querySelector('#cSend').disabled ? 2 : 1) : 0");
+            if (state == "2") { MessageBox.Show(this, "邮件正在发送。请等发送结束后再退出。", "Foldmail"); return; }
+            if (state != "0" && MessageBox.Show(this, "退出会丢失尚未发送的邮件。确定退出吗？", "Foldmail",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+        }
+        catch
+        {
+            if (MessageBox.Show(this, "无法确认编辑状态。确定退出吗？", "Foldmail", MessageBoxButtons.YesNo)
+                != DialogResult.Yes) return;
+        }
+        finally { checking = false; }
+        closing = true;
+        BeginInvoke((Action)Close);
+    }
+
+    void Stop(object sender, FormClosedEventArgs args)
+    {
+        closing = true;
+        if (mail == null) return;
+        try
+        {
+            if (input != null) input.Close();
+            if (!mail.WaitForExit(2500)) mail.Kill();
+        }
+        catch (InvalidOperationException) { }
+        catch (IOException) { }
+        finally { mail.Dispose(); }
+    }
+}
