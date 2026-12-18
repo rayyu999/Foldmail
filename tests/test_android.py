@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import app
 import providers
+from gmail_transport import mail_server
 from desktop import updates
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "android/app/src/main/python"))
@@ -158,6 +159,54 @@ class AndroidTest(unittest.TestCase):
                 self.call("inbox", accountId=key)
         self.assertEqual(calls, [("", "", True), ("me@example.org", "", False)])
         self.assertEqual(self.device.urls, [])
+
+    def test_partial_gmail_retains_cached_flags_and_retries_original_history(self):
+        self.device.googleToken = lambda *args: json.dumps({"email": "me@example.org", "token": "test-private"})
+        ids, cursor, unavailable = ["old"], "history-1", set()
+        def route(path, auth):
+            if path.endswith("/profile"):
+                return {"emailAddress": "me@example.org"}
+            if "/messages?" in path:
+                result = {"messages": [{"id": mid} for mid in ids]}
+                if cursor:
+                    result["nextPageToken"] = cursor
+                return result
+            mid = path.split("?")[0].rsplit("/", 1)[1]
+            if mid in unavailable:
+                raise ConnectionResetError("sensitive-socket")
+            return {"id": mid, "labelIds": ["INBOX"], "internalDate": "1797573600000",
+                    "payload": {"mimeType": "text/plain", "body": {"data": "SGVsbG8"}}}
+
+        with mail_server(route) as (requests, _):
+            key = self.call("oauth", provider="gmail", remember=True)["account"]["id"]
+            first = self.call("inbox", accountId=key)
+            self.call("patch", accountId=key, id="old", fields={"starred": True})
+            ids, cursor, unavailable = ["recent", "lost"], None, {"lost"}
+            partial = self.call("inbox", accountId=key)
+            self.assertTrue(partial["partial"])
+            self.assertTrue(partial["incomplete"])
+            self.assertEqual([m["id"] for m in partial["messages"]], ["recent"])
+            self.assertEqual(partial["lastSync"], first["lastSync"])
+            self.assertIn("重试", partial["warning"])
+            self.assertNotIn("sensitive", str(partial))
+            self.reopen()
+            cached = self.call("cached", accountId=key)
+            self.assertEqual({m["id"] for m in cached["messages"]}, {"recent", "old"})
+            self.assertTrue(next(m for m in cached["messages"] if m["id"] == "old")["starred"])
+            ids, cursor, unavailable = ["recent", "lost", "old"], "history-1", set()
+            self.assertNotIn("warning", self.call("inbox", accountId=key))
+            ids, cursor, unavailable = ["older", "last"], "history-2", {"last"}
+            history = self.call("inbox", accountId=key, more=True)
+            self.assertTrue(history["incomplete"])
+            self.assertTrue(history["hasMore"])
+            self.reopen()
+            unavailable.clear()
+            retry = self.call("inbox", accountId=key, more=True)
+            self.assertNotIn("warning", retry)
+            self.assertEqual([path.split("pageToken=")[1] for path, _ in requests if "pageToken=" in path],
+                             ["history-1", "history-1"])
+            self.assertNotIn("test-private", self.device.records[key])
+            self.assertEqual(len(self.call("cached", accountId=key)["messages"]), 5)
 
     def test_google_reconnect_pins_account_and_ignores_untrusted_bridge_fields(self):
         calls = []

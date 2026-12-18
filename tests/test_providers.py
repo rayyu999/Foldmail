@@ -4,6 +4,8 @@ import io
 import json
 import os
 import smtplib
+import socket
+import ssl
 import sys
 import time
 import unittest
@@ -17,6 +19,7 @@ from urllib.parse import parse_qs, urlsplit
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import providers
+from gmail_transport import mail_server
 
 
 REDIRECT_URI = "http://127.0.0.1:8765/oauth/callback"
@@ -911,18 +914,15 @@ class ProviderTestCase(unittest.TestCase):
             calls.append((email, stale))
             return next(tokens)
 
-        def router(req, timeout=None):
-            auth = req.get_header("Authorization")
-            if req.full_url == providers.GMAIL_API_BASE + "/profile":
+        def route(path, auth):
+            if path.endswith("/profile"):
                 profile_auth.append(auth)
-                return FakeResponse({"emailAddress": "me@example.org"})
+                return {"emailAddress": "me@example.org"}
             inbox_auth.append(auth)
-            if len(inbox_auth) == 1:
-                raise HTTPError(req.full_url, 401, "Unauthorized", None, io.BytesIO(b""))
-            return FakeResponse({"messages": []})
+            return 401 if len(inbox_auth) == 1 else {"messages": []}
 
         account = self._android_account(google_token, token="tok-old")
-        with mock.patch.object(providers, "urlopen", side_effect=router):
+        with mail_server(route):
             self.assertEqual(providers.fetch_inbox(account), [])
         self.assertEqual(calls, [("me@example.org", "tok-old")])
         self.assertEqual(profile_auth, ["Bearer tok-new"])
@@ -951,6 +951,78 @@ class ProviderTestCase(unittest.TestCase):
                 self.assertEqual(url, providers.GMAIL_API_BASE + "/profile")
                 self.assertEqual(auth, "Bearer tok-bad")
             self.assertNotIn("tok-bad", str(ctx.exception))
+
+    def test_android_gmail_reuses_connection_and_recovers_dropped_detail(self):
+        account = self._android_account(None, token="private-token")
+        failures = [ConnectionResetError("private-address")]
+        def route(path, auth):
+            self.assertEqual(auth, "Bearer private-token")
+            if "/messages?" in path:
+                return {"messages": [{"id": mid} for mid in ("a", "b", "c")]}
+            mid = urlsplit(path).path.rsplit("/", 1)[1]
+            if mid == "b" and failures:
+                raise failures.pop()
+            return _gmail_message(mid)
+
+        with mail_server(route) as (requests, connections):
+            page = providers.fetch_inbox(account)
+        self.assertEqual({m["id"] for m in page}, {"a", "b", "c"})
+        self.assertEqual(len(requests), 5)
+        self.assertEqual(requests[2], requests[3])
+        self.assertEqual(len(connections), 2)
+        self.assertTrue(all(c.closed for c in connections))
+
+    def test_android_gmail_reports_read_stage_and_limits_retries(self):
+        account = self._android_account(None, token="secret-token")
+        for failure, text, attempts in [
+            (TimeoutError("private-address"), "超时", 2),
+            (socket.gaierror("private-address"), "解析", 2),
+            (ssl.SSLCertVerificationError("private-address"), "证书", 1),
+            (302, "请求", 1), (403, "权限", 1), (429, "频繁", 1),
+            (503, "暂时", 2),
+        ]:
+            def route(path, auth):
+                if isinstance(failure, int):
+                    return failure
+                raise failure
+            with self.subTest(text=text), mail_server(route) as (requests, _):
+                with self.assertRaises(providers.ProviderError) as ctx:
+                    providers.fetch_inbox(account)
+                message = str(ctx.exception)
+                self.assertIn(text, message)
+                if attempts == 2:
+                    self.assertIn("列表", message)
+                self.assertNotIn("private", message)
+                self.assertNotIn("secret", message)
+                self.assertEqual(len(requests), attempts)
+
+    def test_android_gmail_stops_after_two_failed_messages_and_never_replays_send(self):
+        account = self._android_account(None, token="private-token")
+        def route(path, auth):
+            if "/messages?" in path:
+                return {"messages": [{"id": str(i)} for i in range(30)]}
+            raise TimeoutError("private-address")
+        with mail_server(route) as (requests, connections):
+            with self.assertRaises(providers.ProviderError) as ctx:
+                providers.fetch_inbox(account)
+            self.assertIn("详情", str(ctx.exception))
+            self.assertNotIn("private", str(ctx.exception))
+            self.assertEqual(len(requests), 5)
+            self.assertTrue(all(c.closed for c in connections))
+        with mock.patch.object(providers, "urlopen", side_effect=TimeoutError("private")) as send:
+            with self.assertRaises(providers.ProviderError):
+                providers.send_mail(account, "to@example.org", "模拟", "模拟")
+            self.assertEqual(send.call_count, 1)
+
+    def test_android_gmail_retries_listing_and_skips_only_failed_detail(self):
+        account = self._android_account(None, token="private-token")
+        replies = iter([503, {"messages": [{"id": "bad"}, {"id": "ok"}]},
+                        502, 502, _gmail_message("ok")])
+        with mail_server(lambda path, auth: next(replies)) as (requests, _):
+            page = providers.fetch_inbox(account)
+        self.assertEqual([m["id"] for m in page], ["ok"])
+        self.assertIn("详情", page.warning)
+        self.assertEqual(len(requests), 5)
 
     def test_exchange_microsoft_claim_and_userinfo_fallback(self):
         calls = []

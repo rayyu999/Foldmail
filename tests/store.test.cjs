@@ -163,3 +163,24 @@ test("history is account-scoped, guarded while loading and merged by id", async 
   await box.loadMore();
   assert.equal(calls.filter(c => c.data.more).length, 1);
 });
+
+test("retry of interrupted Gmail history continues the same page without losing cached mail", async () => {
+  const pages = [];
+  const box = desktopClient(async (method, data) => {
+    if (method === "session") return { accounts: [a], oauth: {}, autoReceive: false };
+    if (method === "cached") return { messages: [mail], hasMore: true };
+    assert.equal(method, "inbox");
+    pages.push(!!data.more);
+    if (pages.length === 1) return { messages: [{ ...mail, id: "older" }], partial: true,
+      incomplete: true, hasMore: true, warning: "Gmail 邮件详情读取中断，请重试。" };
+    return { messages: [{ ...mail, id: "older" }, { ...mail, id: "last" }], partial: true, hasMore: false };
+  });
+  await box.init();
+  await box.loadMore(a.id);
+  assert.equal(box.snapshot().messages.length, 2);
+  assert.match(box.snapshot().errors[a.id], /重试/);
+  await box.retry(a.id);
+  assert.deepEqual(pages, [true, true]);
+  assert.equal(box.snapshot().messages.length, 3);
+  assert.equal(box.snapshot().errors[a.id], undefined);
+});
