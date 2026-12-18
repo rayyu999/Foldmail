@@ -2,36 +2,22 @@
 
 Foldmail 支持 Android、Windows 和 macOS。你可以在一个收件箱中收取、搜索和回复多个账号的邮件。
 
+**[0.3.4 正式版](https://github.com/rayyu999/Foldmail/releases/tag/v0.3.4)** · [Android APK](https://github.com/rayyu999/Foldmail/releases/download/v0.3.4/Foldmail-0.3.4-Android.apk) · [Mac DMG](https://github.com/rayyu999/Foldmail/releases/download/v0.3.4/Foldmail-0.3.4-macOS-arm64.dmg) · [Windows 安装包](https://github.com/rayyu999/Foldmail/releases/download/v0.3.4/Foldmail-0.3.4-Windows-x64-Setup.exe) · [SHA-256 校验值](https://github.com/rayyu999/Foldmail/releases/download/v0.3.4/SHA256SUMS.txt)
+
 ## Android 安装
 
-**[下载 Android 0.3.4-beta.7 APK](https://github.com/rayyu999/Foldmail/releases/download/v0.3.4-beta.7/Foldmail-0.3.4-beta.7-Android.apk)** · [发布说明](https://github.com/rayyu999/Foldmail/releases/tag/v0.3.4-beta.7) · [SHA-256 校验值](https://github.com/rayyu999/Foldmail/releases/download/v0.3.4-beta.7/SHA256SUMS.txt)
+Android 版适用于 Android 8.0 及以上的 64 位 ARM 手机和 x86_64 模拟器。请使用最新版 Android System WebView 或 Chrome。手机可以直接收发邮件，无需连接电脑。
 
-Android 预发布版适用于 Android 8.0 及以上的 64 位 ARM 手机和 x86_64 模拟器。请使用最新版 Android System WebView 或 Chrome。手机可以直接收发邮件，无需连接电脑。
-
-1. 在手机上下载 APK。核对来源和校验值后，点浏览器的下载完成通知，按系统提示安装。从旧版升级时，请先保存草稿，再点「更新」。不要卸载旧版，以免删除本机账号和邮件。
+1. 在手机上下载 APK。核对来源和校验值后，点浏览器的下载完成通知，按系统提示安装。从旧版升级时，请先保存草稿，再点「更新」。0.3.4 沿用 beta.7 的测试签名。请勿卸载旧版，以免删除本机账号和邮件。
 2. 打开 Foldmail。选择 Outlook，点击“使用 Microsoft 继续”。完成浏览器授权后切回应用。在 0.3.4-beta.3 及以上版本中，选择 Gmail，点击“使用 Google 继续”，选择设备上的 Google 账号。没有 Google Play 服务时，可改用应用专用密码。QQ、网易 163 和 iCloud 的接入方式见下表。
 3. 点击左上角菜单切换账号。向下滚动加载更早的邮件。系统返回手势可退出阅读、关闭侧栏或返回编辑。发送前请核对收件人。应用仅在前台自动收信，暂不支持后台推送。
 4. 记住账号后，应用使用 Android Keystore 中的密钥加密凭据、邮件和本地标记。关闭临时会话或由系统结束进程后，临时账号需要重新连接。卸载会删除应用中的本机数据，不会删除服务商中的邮件。
 
-### 在 Android 上阅读图文邮件
-
-从 beta.6 起，打开 Gmail、Outlook 或 IMAP 来信时，阅读页会显示常用的配色、字号、按钮、表格和图片。邮件列表、搜索和回复仍使用文字。旧信没有图文缓存时，应用会在打开该信时补取正文。离线时可以阅读已保存的内容。纯文本邮件维持原样。
-
-打开邮件后，应用默认加载阅读区内的外部图片。收取邮件和浏览列表不会请求这些图片。应用会过滤隐藏图片和明显的追踪像素。普通图片仍可能让发件人得知 IP 地址和阅读时间。要关闭自动加载，请进入「设置 → 邮件图片」，取消勾选「打开邮件时自动加载外部图片」。需要时，可在单封邮件中点「显示图片」。
-
-从 beta.7 起，图片下载或解码失败时，阅读页会显示原因。检查网络或代理设置后，点击「重试图片」。应用只会重试失败的图片。
-
-部分 VPN 会给图片域名分配虚拟地址。应用读取 Android 网络状态，在当前 VPN 内核对地址分配并建立连接。核对时会通过该 VPN 查询一个固定的 GitHub 域名。支持常见的 `198.18.0.0/15` 地址池。自定义地址池或仅设置 HTTP 代理时，部分图片仍可能无法显示。
-
-仅加载公开 HTTPS 地址的外部位图。每封最多处理 64 张图片。每张最多 3 MiB 和 1600 万像素。应用阻止邮件脚本、表单和嵌入网页。应用不加载远程字体、SVG 或 CSS 背景图。复杂版面可能与原邮件有差异。打开链接前，请核对域名和完整地址。
-
 ## Windows 安装
 
-**[下载 Windows x64 安装包](https://github.com/rayyu999/Foldmail/releases/download/v0.3.3/Foldmail-0.3.3-Windows-x64-Setup.exe)** · [发布说明与 SHA-256 校验值](https://github.com/rayyu999/Foldmail/releases/tag/v0.3.3)
+Windows 版支持 Windows 10 22H2 和 Windows 11 的 x64 电脑。应用使用 .NET Framework 4.8 和 Microsoft Edge WebView2。无需安装 Python。
 
-Windows 版 0.3.3 支持 Windows 10 22H2 和 Windows 11 的 x64 电脑。应用使用 .NET Framework 4.8 和 Microsoft Edge WebView2。无需安装 Python。
-
-1. 如已安装旧版，请先保存草稿并退出 Foldmail。运行 `Foldmail-0.3.3-Windows-x64-Setup.exe`。安装程序仅为当前用户安装。内测包未使用发布者证书签名。Windows 可能显示“未知发布者”提示，请先核对安装包来源。
+1. 如已安装旧版，请先保存草稿并退出 Foldmail。运行 [Foldmail-0.3.4-Windows-x64-Setup.exe](https://github.com/rayyu999/Foldmail/releases/download/v0.3.4/Foldmail-0.3.4-Windows-x64-Setup.exe)。安装程序仅为当前用户安装。安装包未使用发布者证书签名。Windows 可能显示“未知发布者”提示，请先核对安装包来源。
 2. 从开始菜单打开 **Foldmail**。如果电脑缺少 WebView2，请安装 Microsoft 提供的 [Evergreen WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/#download)，再打开应用。
 3. 选择邮箱服务商，或点击“体验示例收件箱”。按 Ctrl+N 写信、Ctrl+F 搜索、Ctrl+R 收信、Ctrl+逗号管理账号。窗口标题中的数字表示未读邮件数。
 4. 勾选记住账号后，应用通过当前用户的 Windows 数据保护 API（DPAPI）加密每个邮箱的授权信息、缓存和标记。数据保存在 `%LOCALAPPDATA%\Foldmail\Mailboxes`。临时账号在退出时清除。
@@ -39,9 +25,9 @@ Windows 版 0.3.3 支持 Windows 10 22H2 和 Windows 11 的 x64 电脑。应用�
 
 ## Mac 安装
 
-**[下载 Mac 安装包](https://github.com/rayyu999/Foldmail/releases/download/v0.3.3/Foldmail-0.3.3-macOS-arm64.dmg)** · [备用 ZIP 和校验文件](https://github.com/rayyu999/Foldmail/releases/tag/v0.3.3)
+[下载 Mac DMG](https://github.com/rayyu999/Foldmail/releases/download/v0.3.4/Foldmail-0.3.4-macOS-arm64.dmg) · [备用 ZIP](https://github.com/rayyu999/Foldmail/releases/download/v0.3.4/Foldmail-0.3.4-macOS-arm64.zip)
 
-适用于 Apple 芯片和 macOS 13 或更高版本。本次为内测版，使用本机临时签名，未经 Apple 公证。macOS 可能阻止首次打开。请先确认下载来源。
+适用于 Apple 芯片和 macOS 13 或更高版本。应用使用临时签名，未经 Apple 公证。macOS 可能阻止首次打开。请先确认下载来源。
 
 打开 DMG，将 Foldmail 拖到“应用程序”，然后推出磁盘映像。使用 ZIP 时，先解压，再移动应用。如果已有旧版，请先保存正在编辑的邮件，退出应用，在原位置替换旧版。
 
@@ -51,9 +37,21 @@ Windows 版 0.3.3 支持 Windows 10 22H2 和 Windows 11 的 x64 电脑。应用�
 
 首次打开时，直接选择邮箱服务商。勾选“在这台 Mac 上记住账号和邮件”后，应用会加密保存授权信息和邮件。下次打开时，你可以先看缓存，随后接收新邮件。取消勾选即可临时连接。
 
+## 在 Android、Mac 和 Windows 上阅读图文邮件
+
+打开 Gmail、Outlook 或 IMAP 来信时，阅读页会显示常用的配色、字号、按钮、表格和图片。邮件列表、搜索和回复仍使用文字。旧信没有图文缓存时，应用会在打开该信时补取正文。离线时可以阅读已保存的内容。纯文本邮件维持原样。
+
+点击邮件或用方向键打开邮件后，应用默认加载阅读区内的外部图片。收信、浏览列表和桌面自动预览不会请求这些图片。应用会过滤隐藏图片和明显的追踪像素。普通图片仍可能让发件人得知 IP 地址和阅读时间。要关闭自动加载，请进入「设置 → 邮件图片」，取消勾选「打开邮件时自动加载外部图片」。需要时，可在单封邮件中点「显示图片」。
+
+图片下载或解码失败时，阅读页会显示原因。检查网络或代理设置后，点击「重试图片」。应用只会重试失败的图片。
+
+部分 VPN 会给图片域名分配虚拟地址。Android 会检查当前 VPN。Mac 和 Windows 会核对系统路由，并将图片连接绑定到已确认的隧道接口。核对虚拟地址时，应用会查询固定的 GitHub 域名。支持常见的 `198.18.0.0/15` 地址池。自定义地址池或仅设置 HTTP 代理时，部分图片仍可能无法显示。
+
+仅加载公开 HTTPS 地址的外部位图。每封最多处理 64 张图片。每张最多 3 MiB 和 1600 万像素。应用阻止邮件脚本、表单和嵌入网页。应用不加载远程字体、SVG 或 CSS 背景图。复杂版面可能与原邮件有差异。打开链接前，请核对域名和完整地址。
+
 ## 检查更新
 
-从 0.3.4-beta.2 起，在欢迎页或收件箱侧栏选择「设置」。Mac 也可以按 ⌘+,。旧版请先从 [GitHub Releases](https://github.com/rayyu999/Foldmail/releases) 手动下载安装支持此功能的版本。
+从 0.3.4-beta.2 起，在欢迎页或收件箱侧栏选择「设置」。Mac 也可以按 ⌘+,。桌面版 0.3.3 和其他不支持检查更新的版本请先从 [GitHub Releases](https://github.com/rayyu999/Foldmail/releases) 手动下载安装支持此功能的版本。
 
 1. 查看已安装版本。默认渠道为「正式版」。选择「预发布版」可同时接收正式版和预发布版。应用在本机保存选择。切回正式版不会降级。
 2. 点击「检查更新」。应用向 GitHub 查询最近 100 条公开发布记录。若 GitHub 限制匿名查询，应用会改查公开发布页的首屏版本列表。检查无需登录 GitHub，也不会向 GitHub 发送邮箱信息。应用不在后台自动检查更新。
@@ -139,7 +137,7 @@ Android 0.3.4-beta.5 起，使用 Google 登录的 Gmail 账号在收信中断�
 - 断开账号会移除应用中的连接和该账号的本机记录。临时账号在退出时清除。要撤销服务商授予的权限，请在该服务商的安全设置中撤销授权或删除应用专用密码。
 - 每个账号先读取最新一页，每页最多 30 封。向下滚动收件箱或点击“加载更早的邮件”可继续翻页。刷新时更新最新一页。搜索、未读和星标只检查已加载的数据。已读和星标跟随本机缓存。每个账号的本机归档和已发送记录分别最多保留 100 封。已发送列表只含由 Foldmail 发出的邮件。整理操作不会更改服务商中的邮件状态。
 - **真实发送会投递邮件。** 发送前请核对发件人、收件人和主题。服务商可能保留已发送邮件。若发送时网络中断，请先到原邮箱确认结果，再决定是否重试。
-- 每次可向一个收件人发送纯文本邮件。暂不支持附件和推送。桌面版和浏览器版保留标题、段落、列表、引用和网页链接，不加载远程图片或发件人提供的样式。Android 的图片设置见上文。打开链接前，请核对域名和完整地址。超大邮件可能只显示部分正文。IMAP 收信时每封最多读取前 256 KiB。Android 打开截断的邮件时可按编号补取前 5 MiB。Gmail API 跳过大于 2 MiB 的单封响应，Microsoft Graph 单次响应上限为 8 MiB。超出时会自动减少每页封数。如果单封仍超出上限，只读取摘要。
+- 每次可向一个收件人发送纯文本邮件。暂不支持附件和推送。浏览器调试版保留标题、段落、列表、引用和网页链接，不加载远程图片或发件人提供的样式。三端应用的图片设置见上文。打开链接前，请核对域名和完整地址。超大邮件可能只显示部分正文。IMAP 收信时每封最多读取前 256 KiB。Android、Mac 和 Windows 打开截断的邮件时可按编号补取前 5 MiB。Gmail API 跳过大于 2 MiB 的单封响应，Microsoft Graph 单次响应上限为 8 MiB。超出时会自动减少每页封数。如果单封仍超出上限，只读取摘要。
 - 示例收件箱使用虚构邮件。头像使用保存在本地的 Unsplash 示例照片（[1](https://images.unsplash.com/photo-1534528741775-53994a69daeb)、[2](https://images.unsplash.com/photo-1500648767791-00dcc994a43e)、[3](https://images.unsplash.com/photo-1531123897727-8f129e1688ce)、[4](https://images.unsplash.com/photo-1506794778202-cad84cf45f1d)）。界面图标来自 [Lucide](public/assets/lucide-LICENSE.txt)。
 
 ## 开发与验证
@@ -150,7 +148,7 @@ Android 0.3.4-beta.5 起，使用 Google 登录的 Gmail 账号在收信中断�
 - **Windows 封装** [Windows 工作流](.github/workflows/windows.yml) 使用 Windows x64、Python 3.14、.NET Framework 4.8 和 Inno Setup 6。运行 `python desktop/package_windows.py` 会从官方站点下载并校验嵌入式 Python 和 WebView2 SDK，再生成安装包。请使用干净的输出目录。CI 会安装程序，在隔离副本中用模拟邮件验证窗口和离线恢复，再卸载程序。
 - **桌面封装** 在 Apple 芯片的 Mac 上用 Python 3.12 运行 `python3 desktop/package_macos.py`。脚本会核对[预编译组件的摘要](desktop/runtime.json)，组装并签名 `dist/Foldmail.app`。它不会更改已安装的副本。
 - **浏览器调试** 直接打开 [public/index.html](public/index.html) 可体验示例。连接真实邮箱时，使用 Python 3.11 或更高版本运行 `python3 app.py --open`。也可以双击 [Foldmail.command](Foldmail.command)。浏览器版使用项目根目录中的 `.env`，格式见 [.env.example](.env.example)。浏览器会话闲置 8 小时后失效。按 `Ctrl+C` 停止服务，释放 Outlook 和自定义 Web 客户端回调所需的 8765 端口。
-- **远程验证** [GitHub Actions 工作流](.github/workflows/check.yml) 在 Linux 上检查 Python、JavaScript 和 Chromium，在 macOS 上检查应用签名、启动、示例收件箱和退出清理。用例只使用示例数据和模拟响应。工作流需在启用 GitHub Actions 的仓库中触发。
+- **远程验证** [GitHub Actions 工作流](.github/workflows/check.yml) 在 Linux 上检查 Python、JavaScript 和 Chromium，在 macOS 上检查应用签名、启动、示例收件箱和退出清理。三端使用合成邮件检查排版和隐私设置，并从仓库下载固定版本的公开 JPEG，验证图片下载和解码。VPN 地址分配使用模拟数据。用例不连接真实邮箱。工作流需在启用 GitHub Actions 的仓库中触发。
 
 [日常使用版规格](docs/superpowers/specs/2026-12-17-foldmail-daily-design.md) · [日常使用版实施计划](docs/superpowers/plans/2026-12-17-foldmail-daily.md)
 
