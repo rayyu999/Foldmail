@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from dataclasses import dataclass
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 import app
 import providers
@@ -223,7 +223,7 @@ class AndroidTest(unittest.TestCase):
             self.device.visible = True
             fetch.assert_not_called()
             self.assertTrue(self.call("mailImage", **dict(photo, manual=True))["dataUrl"])
-            fetch.assert_called_once_with("https://img.example.org/photo.png", self.device)
+            fetch.assert_called_once_with("https://img.example.org/photo.png", self.device, allowed=ANY)
             self.call("disconnect", accountId=args["accountId"])
             reply = self.bridge.reply(json.dumps(dict(id=1, method="mailImage", data=dict(photo, manual=True))))
             self.assertNotIn("data:image", reply)
@@ -263,8 +263,9 @@ class AndroidTest(unittest.TestCase):
                 return [address("93.184.216.34")]
 
             def redirect(*args, **kwargs):
-                self.call("closeMailContent", view=photo["view"])
-                return server(status=302, headers="Location: https://cdn.example.org/next.png\r\n")
+                reply = server(status=302, headers="Location: https://cdn.example.org/next.png\r\n")
+                reply.sendall.side_effect = lambda _: self.call("closeMailContent", view=photo["view"])
+                return reply
 
             with self.subTest(stage=stage), patch("socket.getaddrinfo", side_effect=lookup) as dns, \
                     patch("socket.socket") as tcp, patch("ssl.SSLContext.wrap_socket", side_effect=redirect):
@@ -350,7 +351,7 @@ class AndroidTest(unittest.TestCase):
         args, _ = self.rich_gmail()
         key = args["accountId"]
         rich = self.call("mailContent", **args)
-        def switch(_, device):
+        def switch(_, device, *, allowed):
             self.call("mailContent", **args)
             return base64.b64decode(self.png), ""
         with patch("mail_images.download", side_effect=switch):

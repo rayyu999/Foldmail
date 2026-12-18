@@ -261,27 +261,43 @@ def _resolve(host, vpn):
     return [(socket.AF_INET if ip.version == 4 else socket.AF_INET6, _public_ip(ip)) for ip in ips]
 
 
-def _addresses(host, deadline, vpn):
-    timeout = _remaining(deadline)
-    lookup = _DNS.submit(_resolve, host, vpn)
-    try:
-        return lookup.result(timeout=timeout)
-    finally:
-        lookup.cancel()
+class _Route:
+    """Keep the network selected at the start, but recheck reading permission at each step."""
+
+    def __init__(self, device, allowed):
+        self.device = device
+        self.vpn = device.imageVpn() if device is not None else None
+        self.allowed = allowed
+
+    def check(self):
+        if self.allowed is not None and not self.allowed():
+            raise OSError
+
+    def addresses(self, host, deadline):
+        self.check()
+        timeout = _remaining(deadline)
+        lookup = _DNS.submit(_resolve, host, self.vpn)
+        try:
+            return lookup.result(timeout=timeout)
+        finally:
+            lookup.cancel()
+
+    def bind(self, tcp):
+        self.check()
+        if self.vpn is not None and not self.device.bindImageVpn(self.vpn, tcp.fileno()):
+            raise OSError
 
 
 class _ImageConnection(http.client.HTTPSConnection):
-    def __init__(self, host, deadline, device, vpn):
+    def __init__(self, host, deadline, route):
         super().__init__(host, 443, timeout=_remaining(deadline), context=ssl.create_default_context())
         self.deadline = deadline
-        self.device = device
-        self.vpn = vpn
+        self.route = route
 
     def connect(self):
-        for family, ip in _addresses(self.host, self.deadline, self.vpn):
+        for family, ip in self.route.addresses(self.host, self.deadline):
             with socket.socket(family, socket.SOCK_STREAM) as tcp:
-                if self.vpn is not None and not self.device.bindImageVpn(self.vpn, tcp.fileno()):
-                    raise OSError
+                self.route.bind(tcp)
                 tcp.settimeout(min(4, _remaining(self.deadline)))
                 try:
                     tcp.connect((ip, 443))
@@ -321,9 +337,10 @@ def _expire(sock):
 
 
 @contextmanager
-def _request(host, target, deadline, device, vpn):
-    with closing(_ImageConnection(host, deadline, device, vpn)) as connection:
+def _request(host, target, deadline, route):
+    with closing(_ImageConnection(host, deadline, route)) as connection:
         connection.connect()
+        route.check()
         timer = threading.Timer(_remaining(deadline), _expire, (connection.sock,))
         timer.daemon = True
         timer.start()
@@ -335,14 +352,14 @@ def _request(host, target, deadline, device, vpn):
             timer.cancel()
 
 
-def download(url, device=None):
+def download(url, device=None, *, allowed=None):
     """Return bytes and a fixed status. Pin one VPN across DNS, sockets and redirects."""
     deadline = time.monotonic() + _TIMEOUT
     try:
-        vpn = device.imageVpn() if device is not None else None
+        route = _Route(device, allowed)
         for hop in range(_MAX_REDIRECTS + 1):
             host, target = _target(url)
-            with _request(host, target, deadline, device, vpn) as response:
+            with _request(host, target, deadline, route) as response:
                 if response.status == 200:
                     try:
                         raw = _body(response)

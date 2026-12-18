@@ -115,12 +115,18 @@ class Reader:
                 return empty
             src = view.refs[ref]
             remote = src[:6].lower() == "https:"
-            if remote and (not self.device.readerVisible() or not (manual or self.device.autoImages())):
-                return empty
+
+        def allowed():
+            with self.session.lock:
+                return self.valid(view) and (not remote or
+                                             (self.device.readerVisible() and (manual or self.device.autoImages())))
+
+        if not allowed():
+            return empty
         reason = ""
         try:
             if remote:
-                raw, reason = mail_images.download(src, self.device)
+                raw, reason = mail_images.download(src, self.device, allowed=allowed)
             elif src[:4].lower() == "cid:":
                 raw = self._inline(view, providers._content_id(unquote(src[4:])))
             else:
@@ -128,11 +134,9 @@ class Reader:
             url = mail_images.image_data(raw)
         except Exception:
             url, reason = "", "network"
-        with self.session.lock:
-            if not self.valid(view) or (remote and (not self.device.readerVisible()
-                                                   or not (manual or self.device.autoImages()))):
-                return empty
-            return {"dataUrl": url} if url else {"dataUrl": "", "reason": reason or "bitmap"}
+        if not allowed():
+            return empty
+        return {"dataUrl": url} if url else {"dataUrl": "", "reason": reason or "bitmap"}
 
 
 class View:
