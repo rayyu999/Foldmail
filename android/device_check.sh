@@ -54,7 +54,11 @@ cat > "$RUNNER_TEMP/AndroidManifest.xml" <<'EOF'
 EOF
 "$tools/aapt2" link -I "$ANDROID_HOME/platforms/android-36/android.jar" \
     --manifest "$RUNNER_TEMP/AndroidManifest.xml" -o "$RUNNER_TEMP/fixture.apk"
-"$tools/apksigner" sign --ks "$HOME/.android/debug.keystore" --ks-key-alias androiddebugkey \
+# AGP may use ANDROID_USER_HOME or the XDG config directory on Linux.
+gradle --console=plain -q :app:signingReport > "$RUNNER_TEMP/signing-report.txt"
+debug_store=$(awk '/^Variant: debug$/ {debug=1; next} debug && /^Store: / {sub(/^Store: /,""); print; exit}' "$RUNNER_TEMP/signing-report.txt")
+[[ -r "$debug_store" ]] || { echo "Missing debug keystore in Gradle signing report"; exit 1; }
+"$tools/apksigner" sign --ks "$debug_store" --ks-key-alias androiddebugkey \
     --ks-pass pass:android --key-pass pass:android --v4-signing-enabled false \
     --out app/src/androidTest/assets/update-fixture.apk "$RUNNER_TEMP/fixture.apk"
 if ! gradle --console=plain -Pandroid.testInstrumentationRunnerArguments.installFixture=true :app:connectedDebugAndroidTest; then

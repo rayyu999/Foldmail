@@ -225,7 +225,8 @@
       // 已验证的安装包就是这次检查到的版本时，不再重复下载。
       const same = ready && (ready.version === result.version || ready.name === result.filename);
       if (!same) add(android ? "下载并安装" : "下载更新", download, "primary");
-      if (ready) add("立即安装", install, same ? "primary" : "secondary");
+      if (ready) add(same ? "立即安装" : "立即安装已下载的 " + (ready.version || ready.name), install,
+                     same ? "primary" : "secondary");
       add("检查更新", check, "secondary");
     } else {
       if (ready) add("立即安装", install, "primary");

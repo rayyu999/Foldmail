@@ -621,7 +621,8 @@ public class PhoneTest {
                 String check = button + "'检查更新')";
                 String download = button + "'下载并安装')";
                 await(screen, check);
-                assertTrue(js(screen, "document.getElementById('updateSettings').innerText").contains("0.3.4-beta.4"));
+                String version = target.getPackageManager().getPackageInfo(target.getPackageName(), 0).versionName;
+                assertTrue(js(screen, "document.getElementById('updateSettings').innerText").contains(version));
                 js(screen, check + ".click()");
                 await(screen, download);
                 js(screen, download + ".click()");

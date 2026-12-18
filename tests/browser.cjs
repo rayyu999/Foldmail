@@ -790,7 +790,7 @@ function bridge(preset) {
 
       // An invalid package is gone: check again and download a new one.
       await setInstall({ status: 'invalid' });
-      await installNow.click();
+      await settings.getByRole('button', { name: '重试' }).click();
       await shown(phone, /安装包已失效/);
       assert.equal(await installNow.count(), 0);
       assert.equal(await github.count(), 1);
@@ -835,6 +835,7 @@ function bridge(preset) {
       await phone.evaluate(v => { window.__bridge.updates.check = v.check; }, androidUpdate('0.3.6'));
       await check.click();
       await shown(phone, /发现新版本 0\.3\.6/);
+      await phone.evaluate(v => { window.__bridge.updates.download = v.download; }, androidUpdate('0.3.6'));
       await holdReplies(phone);
       await download.click();
       await visibility('hidden');
