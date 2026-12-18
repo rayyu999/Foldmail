@@ -38,6 +38,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.FileDescriptor;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetAddress;
 import java.nio.ByteBuffer;
@@ -85,6 +86,14 @@ public class TransferTest {
         byte[] padded = java.util.Arrays.copyOf(png(INVITATION), 8 * 1024 * 1024 + 1);
         assertThrows(IOException.class, () -> TransferQr.image(new ByteArrayInputStream(padded)));
         assertThrows(IOException.class, () -> TransferQr.image(new ByteArrayInputStream(new byte[1])));
+    }
+
+    @Test public void readsDesktopWizardScreenshot() throws Exception {
+        // Unmodified synthetic invitation from the Chromium desktop wizard in tests/transfer-browser.cjs.
+        try (InputStream png = InstrumentationRegistry.getInstrumentation().getContext().getAssets()
+                .open("desktop-invitation.png")) {
+            assertEquals(INVITATION.replace("192.168.9.2:54321", "192.168.2.8:12345"), TransferQr.image(png));
+        }
     }
 
     @Test public void onlyPrivateUnicastInterfacesAreCandidates() throws Exception {

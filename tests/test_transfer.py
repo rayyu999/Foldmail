@@ -380,6 +380,111 @@ class TransferTest(unittest.TestCase):
         self.assertTrue(self.link.closed)
         self.assertIn("局域网", self.wait(self.source, "error")["message"])
 
+    def test_cancel_does_not_queue_behind_a_busy_mailbox_before_save(self):
+        self.account()
+        rows = self.offer(self.pair())
+        self.action(self.dest, "Accept", items=selected(rows), remember=True)
+        result = self.wait(self.dest, "results")
+        run = self.dest.transfer.current
+        start, resume, saving = threading.Event(), threading.Event(), threading.Event()
+        save = run._save
+
+        def delayed(*args):
+            start.set()
+            resume.wait(3)
+            with run.condition:
+                saving.set()
+                save(*args)
+
+        with patch.object(run, "_save", side_effect=delayed), ThreadPoolExecutor(max_workers=2) as pool:
+            login = pool.submit(self.action, self.dest, "Login", id=rows[0]["id"], password="new",
+                                attempt=result["attempt"])
+            self.assertTrue(start.wait(2))
+            with self.dest.session.lock:
+                resume.set()
+                self.assertTrue(saving.wait(2))
+                cancel = pool.submit(self.action, self.dest, "Cancel")
+                self.assertTrue(run.revoked.wait(2))
+            cancel.result(timeout=2)
+            with self.assertRaises(app.RequestError):
+                login.result(timeout=2)
+        self.assertFalse(self.dest.session.accounts)
+        self.assertFalse(self.dest.session.vault.files)
+
+    def test_screen_lock_does_not_queue_behind_account_check_before_send(self):
+        self.account()
+        rows = self.offer(self.pair(), "one@qq.com")
+        run = self.source.transfer.current
+        send = self.link.send
+        ready, release, checking = threading.Event(), threading.Event(), threading.Event()
+
+        def delayed(frame, **kwargs):
+            if frame["type"] == "data":
+                ready.set()
+                release.wait(3)
+                with run.condition:
+                    checking.set()
+                    return send(frame, **kwargs)
+            return send(frame, **kwargs)
+
+        self.link.send = delayed
+        self.action(self.dest, "Accept", items=selected(rows, "one@qq.com"), remember=True)
+        self.assertTrue(ready.wait(2))
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with self.source.session.lock:
+                release.set()
+                self.assertTrue(checking.wait(2))
+                lock = pool.submit(self.source.transfer.screen_locked, True)
+                self.assertTrue(run.revoked.wait(2))
+            lock.result(timeout=2)
+        run.worker.join(timeout=2)
+        self.assertFalse(run.worker.is_alive())
+        self.assertNotIn("fixture-code", str(self.link.frames))
+        self.password.assert_not_called()
+
+    def test_invalid_network_on_receipt_never_imports(self):
+        self.account()
+        rows = self.offer(self.pair(), "one@qq.com")
+        with patch.object(self.other, "send", side_effect=(
+                lambda frame: self.other._write(frame) if frame["type"] == "accept"
+                else self._raise_changed_network())):
+            self.action(self.dest, "Accept", items=selected(rows, "one@qq.com"), remember=True)
+            self.wait(self.dest, "error")
+        self.password.assert_not_called()
+        self.assertFalse(self.dest.session.vault.files)
+
+    @staticmethod
+    def _raise_changed_network():
+        from desktop.transfer_transport import TransportError
+        raise TransportError("局域网已变化，请重新扫码。")
+
+    def test_network_switch_during_import_drops_secrets_before_validation_returns(self):
+        self.account()
+        self.account("two@qq.com", "second")
+        emails = ("one@qq.com", "two@qq.com")
+        rows = self.offer(self.pair(), *emails)
+        run = self.dest.transfer.current
+        entered, resume = threading.Event(), threading.Event()
+        self.addCleanup(resume.set)
+
+        def delay(provider, email, password):
+            entered.set()
+            resume.wait(4)
+            return dict(provider=provider, email=email, password=password)
+
+        self.password.side_effect = delay
+        self.action(self.dest, "Accept", items=selected(rows, *emails), remember=True)
+        self.assertTrue(entered.wait(2))
+        self.other.check = self._raise_changed_network
+        self.wait(self.dest, "error")
+        self.assertFalse(run.pending)
+        resume.set()
+        run.worker.join(timeout=2)
+        self.assertFalse(run.worker.is_alive())
+        self.assertFalse(self.dest.session.accounts)
+        self.assertFalse(self.dest.session.vault.files)
+        self.password.assert_called_once()
+
     def test_untrusted_manifest_injected_host_or_oauth_credential_is_rejected(self):
         from desktop.transfer import _manifest
         item = dict(id="a" * 22, provider="gmail", email="one@gmail.com", method="oauth", credential=False)
