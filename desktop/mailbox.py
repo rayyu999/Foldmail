@@ -10,6 +10,10 @@ import providers
 if sys.platform == "win32":
     from desktop.windows_vault import VaultError
     STORAGE_ACCESS = "Windows 账户和目录权限"
+elif sys.platform == "android" or hasattr(sys, "getandroidapilevel"):
+    # The phone adapter translates Android Keystore and file failures to OSError.
+    VaultError = OSError
+    STORAGE_ACCESS = "Android 密钥库"
 else:
     from desktop.vault import VaultError
     STORAGE_ACCESS = "钥匙串权限"
