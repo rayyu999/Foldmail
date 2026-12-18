@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Run only on the disposable Linux CI runner. No credentials or external mail.
+set -euo pipefail
+export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+export JAVA_HOME="$JAVA_HOME_21_X64"
+image="system-images;android-35;google_apis;x86_64"
+sudo chmod 666 /dev/kvm
+sdkmanager "emulator" "$image" >/dev/null
+echo no | avdmanager create avd --name foldmail --package "$image" --device pixel_6 --force
+emulator -avd foldmail -gpu swiftshader_indirect -no-snapshot -no-window -no-audio -no-boot-anim \
+    -camera-back none -camera-front none -cores 2 -memory 2048 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+pid=$!
+trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
+for check in {1..150}; do
+    if ! kill -0 "$pid" 2>/dev/null; then tail -45 "$RUNNER_TEMP/emulator.log"; exit 1; fi
+    if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" == 1 ]]; then break; fi
+    sleep 2
+done
+[[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]] || { tail -45 "$RUNNER_TEMP/emulator.log"; exit 1; }
+adb shell input keyevent 82
+for name in window_animation_scale transition_animation_scale animator_duration_scale; do
+    adb shell settings put global "$name" 0
+done
+mkdir -p screenshots
+export JAVA_HOME="$JAVA_HOME_17_X64"
+if ! gradle --console=plain :app:connectedDebugAndroidTest; then
+    adb logcat -d -s AndroidRuntime:E TestRunner:E chromium:E | tail -90
+    exit 1
+fi
+# Smoke-check the unmodified release code with a throwaway, runner-only signature.
+"$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$HOME/.android/debug.keystore" \
+    --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android \
+    --out "$RUNNER_TEMP/phone.apk" app/build/outputs/apk/release/app-release-unsigned.apk
+adb install "$RUNNER_TEMP/phone.apk"
+adb shell am start -W -n com.foldmail.android/.MainActivity
+for check in {1..12}; do
+    adb shell uiautomator dump /sdcard/window.xml >/dev/null || true
+    if adb exec-out cat /sdcard/window.xml | grep '体验示例收件箱' >/dev/null; then
+        adb exec-out screencap -p > screenshots/welcome.png
+        echo "Release APK displayed account choices on Android."
+        exit 0
+    fi
+    sleep 1
+done
+adb exec-out screencap -p > screenshots/startup.png
+adb logcat -d -s AndroidRuntime:E chromium:E | tail -45
+exit 1

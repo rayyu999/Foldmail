@@ -65,6 +65,7 @@ function bridge(preset) {
   };
   const listeners = [];
   const receive = (id, result, error) => {
+    if (platform === 'android') return channel.onmessage({ data: JSON.stringify([id, result, error || null]) });
     if (platform !== 'windows') return window.foldmailReceive(id, result, error);
     const event = { data: JSON.stringify([id, result, error || null]) };
     for (const handler of listeners) handler(event);
@@ -77,7 +78,9 @@ function bridge(preset) {
       return methods[method](data);
     }).then(result => receive(id, result), error => receive(id, null, error.message));
   } };
-  if (platform === 'windows') {
+  if (platform === 'android') {
+    window.foldmailAndroid = channel;
+  } else if (platform === 'windows') {
     window.chrome = { webview: { postMessage: channel.postMessage, addEventListener(type, handler) {
       if (type === 'message') listeners.push(handler);
     } } };
@@ -131,6 +134,60 @@ function bridge(preset) {
     assert.ok(await rows.first().isVisible());
     assert.deepEqual(errors, []);
     await page.close();
+
+    // A phone uses an origin-restricted WebMessage channel, including the system Back action.
+    {
+      const phone = await browser.newPage({ viewport: { width: 360, height: 740 }, isMobile: true, hasTouch: true });
+      phone.setDefaultTimeout(8000);
+      const errors = [], outside = [];
+      phone.on('pageerror', e => errors.push(e.message));
+      await phone.route('**/*', route => {
+        const url = new URL(route.request().url());
+        if (url.origin !== 'https://appassets.androidplatform.net') {
+          outside.push(url.href);
+          return route.abort();
+        }
+        return route.fulfill({ path: path.join('public', url.pathname) });
+      });
+      await phone.addInitScript(bridge, { platform: 'android', session: {} });
+      await phone.goto('https://appassets.androidplatform.net/index.html');
+      const back = () => phone.evaluate(() => window.foldmailBack());
+      const dialog = phone.locator('.fm-dialog');
+      await phone.locator('#welcome').waitFor();
+      assert.doesNotMatch(await phone.locator('#welcome').innerText(), /Mac|Windows|电脑/);
+      await phone.locator('#welcome [data-provider="gmail"]').click();
+      assert.match(await dialog.innerText(), /应用专用密码/);
+      assert.doesNotMatch(await dialog.innerText(), /Google Cloud|localhost|配置文件|Mac|Windows/);
+      assert.equal(await dialog.locator('input[type=password]').count(), 1);
+      assert.equal(await back(), true);
+      await phone.locator('#welcome [data-provider="outlook"]').click();
+      assert.match(await dialog.innerText(), /Android Keystore/);
+      await dialog.getByRole('button', { name: '使用 Microsoft 继续' }).click();
+      await phone.locator('.row-main').first().click();
+      assert.ok(await phone.locator('.mail-body').isVisible());
+      assert.ok(await phone.locator('#mode').isHidden());
+      assert.equal(await back(), true);
+      assert.ok(await phone.locator('#rows').isVisible());
+      await phone.locator('#menuBtn').click();
+      assert.equal(await back(), true);
+      await phone.locator('#composeBtn2').click();
+      await phone.locator('#cTo').fill('test@example.org');
+      await phone.locator('#cSubject').fill('未发送');
+      await phone.locator('#cBody').fill('尚未发送的邮件');
+      await phone.locator('#cSend').click();
+      assert.ok(await phone.locator('#composeConfirm').isVisible());
+      assert.equal(await back(), true);
+      assert.equal(await back(), true);
+      await phone.getByRole('button', {name: '继续编辑'}).click();
+      assert.equal(await phone.locator('#cBody').inputValue(), '尚未发送的邮件');
+      assert.equal(await back(), true);
+      await phone.getByRole('button', {name: '放弃编辑'}).click();
+      assert.equal(await back(), false);
+      assert.ok(!await phone.evaluate(() => window.__bridge.calls.some(c => c.method === 'send')));
+      assert.deepEqual(outside, []);
+      assert.deepEqual(errors, []);
+      await phone.close();
+    }
 
     // Simulated desktop bridge: a fresh install shows the welcome page instead of a sample inbox.
     const openDesktop = async (preset) => {

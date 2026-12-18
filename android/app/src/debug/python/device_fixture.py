@@ -1,0 +1,62 @@
+"""Debug APK only. The release asset check rejects this module."""
+import hashlib
+import base64
+import threading
+import http.client
+import ssl
+from urllib.parse import urlsplit, parse_qs, urlencode
+
+import providers
+
+challenge = None
+
+
+def simulate_login(url):
+    global challenge
+    auth = urlsplit(url)
+    query = parse_qs(auth.query)
+    assert auth.hostname == "login.microsoftonline.com"
+    assert query["client_id"] == [providers.FOLDMAIL_MICROSOFT_CLIENT_ID]
+    assert query["redirect_uri"] == ["http://localhost:8765/oauth/callback"]
+    assert query["code_challenge_method"] == ["S256"]
+    challenge = query["code_challenge"][0]
+
+    def redirect():
+        conn = http.client.HTTPConnection("127.0.0.1", 8765, timeout=8)
+        params = urlencode({"code": "fake-code", "state": query["state"][0]})
+        conn.request("GET", "/oauth/callback?" + params, headers={"Host": "localhost:8765"})
+        assert conn.getresponse().status == 200
+        conn.close()
+    threading.Thread(target=redirect, daemon=True).start()
+
+
+def exchange(provider, redirect, code, verifier):
+    assert code == "fake-code"
+    assert base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().strip("=") == challenge
+    return dict(provider=provider, email="fixture@example.org", refresh_token="fixture-refresh-secret")
+
+
+def inbox(profile, limit, cursor=None, **kwargs):
+    assert limit == 30 and cursor in (None, "fixture-next")
+    item = {"id": "earlier" if cursor else "recent",
+            "receivedDateTime": "2026-12-01T09:00:00Z" if cursor else "2026-12-18T09:00:00Z",
+            "subject": "历史邮件" if cursor else "模拟来信",
+            "body": {"contentType": "html", "content": '<h1>设备上的邮件</h1><p>示例正文</p>'}}
+    message, _ = providers._parse_graph_message(item, profile["id"])
+    return providers.InboxPage([message], None if cursor else "fixture-next", source="outlook")
+
+
+def offline(*args, **kwargs):
+    raise providers.ProviderError("模拟离线")
+
+
+def install(bridge):
+    assert ssl.create_default_context().cert_store_stats()["x509_ca"] > 0
+    bridge.service.open_url = simulate_login
+    providers.exchange = exchange
+    providers.fetch_inbox = inbox
+    providers.send_mail = providers.urlopen = offline
+
+
+def disconnect_network():
+    providers.fetch_inbox = offline

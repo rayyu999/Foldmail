@@ -27,7 +27,9 @@ jobs:
           gradle-version: '8.13'
           cache-read-only: false
       - name: Prepare Android SDK
-        run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
+        run: |
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          JAVA_HOME="$JAVA_HOME_21_X64" "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;35.0.0"
       - name: Compile the application and device tests
         run: gradle --console=plain :app:assembleRelease :app:assembleDebug :app:assembleDebugAndroidTest
       - name: Check release contents and native library alignment
