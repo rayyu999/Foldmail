@@ -141,7 +141,14 @@ public final class MainActivity extends Activity {
                     String packet = message.getData();
                     if (packet == null || packet.length() > 512 * 1024) return;
                     try {
-                        String method = new JSONObject(packet).getString("method");
+                        JSONObject request = new JSONObject(packet);
+                        String method = request.getString("method");
+                        if ("cancelLogin".equals(method)) {
+                            // Signal the active login now. A queued cancellation could hit a later attempt.
+                            session.device.cancelled = true;
+                            reply.postMessage("[" + request.getLong("id") + ",{},null]");
+                            return;
+                        }
                         session.dispatch(method, () -> respond(packet, reply));
                     } catch (JSONException ignored) { /* Invalid requests have no reply channel. */ }
                 });

@@ -8,7 +8,7 @@ from desktop.service import DesktopService
 
 RECORD = re.compile(r"[A-Za-z0-9_-]{22}")
 METHODS = {"session", "cached", "connect", "inbox", "send", "patch", "disconnect",
-           "autoReceive", "external", "openMailLink", "oauth", "cancelLogin"}
+           "autoReceive", "external", "openMailLink", "oauth"}
 
 
 class PhoneStorage:

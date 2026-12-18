@@ -72,10 +72,6 @@ final class MailSession {
                     }
                 }, LOGIN);
                 break;
-            case "cancelLogin":
-                device.cancelled = true;
-                LOCAL.execute(request);
-                break;
             case "inbox":
             case "connect":
             case "send":

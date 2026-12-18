@@ -15,6 +15,7 @@ import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -43,6 +44,49 @@ public class PhoneTest {
                 + "window.Foldmail?.snapshot().starting,document.querySelectorAll('.row-main').length,"
                 + "document.querySelector('#bannerText')?.textContent,document.querySelector('.fm-error')?.textContent]");
         fail("Phone state not reached: " + check + ", debug fixture state: " + state);
+    }
+
+    @Test public void slowNetworkDoesNotBlockCancelOrReviveClosedStorage() throws Exception {
+        CountDownLatch started = new CountDownLatch(6);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicReference<MailSession> old = new AtomicReference<>();
+        AtomicReference<com.chaquo.python.PyObject> backend = new AtomicReference<>();
+        try {
+            try (ActivityScenario<MainActivity> screen = ActivityScenario.launch(MainActivity.class)) {
+                await(screen, "window.Foldmail?.snapshot().welcome");
+                screen.onActivity(activity -> {
+                    backend.set(activity.bridge);
+                    old.set(MailSession.attach(activity));
+                    for (int i = 0; i < 6; ++i) {
+                        old.get().dispatch("inbox", () -> {
+                            started.countDown();
+                            try {
+                                release.await(90, TimeUnit.SECONDS);
+                            } catch (InterruptedException ex) {
+                                Thread.currentThread().interrupt();
+                            }
+                        });
+                    }
+                });
+                assertTrue(started.await(10, TimeUnit.SECONDS));
+                Python.getInstance().getModule("device_fixture").callAttr("install", backend.get());
+                js(screen, "document.querySelector('#welcome [data-provider=outlook]').click()");
+                js(screen, "document.querySelector('.fm-dialog .fm-primary').click()");
+                Python.getInstance().getModule("device_fixture").callAttr("browser_opened");
+                js(screen, "document.querySelector('.fm-dialog .fm-secondary:not([hidden])').click()");
+                await(screen, "document.querySelector('.fm-error')?.textContent.includes('已取消')");
+                assertTrue(old.get().device.isLoginCancelled());
+            }
+            try (ActivityScenario<MainActivity> screen = ActivityScenario.launch(MainActivity.class)) {
+                await(screen, "window.Foldmail?.snapshot().welcome");
+                try {
+                    old.get().device.saveRecord("abcdefghijklmnopqrstuv", "{}");
+                    fail("Old session was able to write after a new session started");
+                } catch (java.io.IOException expected) { /* Retired device. */ }
+            }
+        } finally {
+            release.countDown();
+        }
     }
 
     @Test public void loginHistoryAndOfflineRelaunch() throws Exception {
@@ -74,6 +118,9 @@ public class PhoneTest {
             js(screen, "document.querySelectorAll('.row-main')[1].click()");
             await(screen, "document.querySelector('.mail-body h3')?.textContent === '设备上的邮件'");
             assertEquals("true", js(screen, "document.getElementById('mode').hidden"));
+            js(screen, "Foldmail.send({accountId:Foldmail.snapshot().accounts[0].id,to:'test@example.org',"
+                    + "subject:'测试发送',body:'模拟正文'})");
+            await(screen, "Foldmail.snapshot().messages.some(m => m.folder === 'sent' && m.subject === '测试发送')");
             Python.getInstance().getModule("device_fixture").callAttr("disconnect_network");
             js(screen, "Foldmail.patch(Foldmail.snapshot().accounts[0].id,'earlier',{starred:true})");
         }
@@ -85,7 +132,9 @@ public class PhoneTest {
         assertFalse(encrypted.contains("fixture@example.org"));
         assertFalse(encrypted.contains("设备上的邮件"));
         try (ActivityScenario<MainActivity> screen = ActivityScenario.launch(MainActivity.class)) {
-            await(screen, "window.Foldmail && !Foldmail.snapshot().busy && Foldmail.snapshot().messages.length===2 && Foldmail.snapshot().messages[1].starred && document.querySelector('#bannerText').textContent.includes('模拟离线')");
+            await(screen, "window.Foldmail && !Foldmail.snapshot().busy && Foldmail.snapshot().messages.length===3 "
+                    + "&& Foldmail.snapshot().messages.some(m => m.id === 'earlier' && m.starred) "
+                    + "&& document.querySelector('#bannerText').textContent.includes('模拟离线')");
             js(screen, "Foldmail.disconnect(Foldmail.snapshot().accounts[0].id)");
             await(screen, "Foldmail.snapshot().welcome");
             assertFalse(files[0].exists());

@@ -10,11 +10,11 @@ import providers
 
 challenge = None
 waiting = threading.Event()
-proceed = threading.Event()
+state = None
 
 
 def simulate_login(url):
-    global challenge
+    global challenge, state
     auth = urlsplit(url)
     query = parse_qs(auth.query)
     assert auth.hostname == "login.microsoftonline.com"
@@ -23,24 +23,26 @@ def simulate_login(url):
     assert query["code_challenge_method"] == ["S256"]
     challenge = query["code_challenge"][0]
 
-    def redirect():
-        waiting.set()
-        if not proceed.wait(60):
-            return
-        conn = http.client.HTTPConnection("127.0.0.1", 8765, timeout=8)
-        params = urlencode({"code": "fake-code", "state": query["state"][0]})
-        conn.request("GET", "/oauth/callback?" + params, headers={"Host": "localhost:8765"})
-        assert conn.getresponse().status == 200
-        conn.close()
-    threading.Thread(target=redirect, daemon=True).start()
+    state = query["state"][0]
+    waiting.set()
 
 
 def browser_opened():
     assert waiting.wait(10)
+    waiting.clear()
 
 
 def approve():
-    proceed.set()
+    conn = http.client.HTTPConnection("127.0.0.1", 8765, timeout=8)
+    params = urlencode({"code": "fake-code", "state": state})
+    conn.request("GET", "/oauth/callback?" + params, headers={"Host": "localhost:8765"})
+    assert conn.getresponse().status == 200
+    conn.close()
+
+
+def send(profile, to, subject, body):
+    assert profile["email"] == "fixture@example.org"
+    assert (to, subject, body) == ("test@example.org", "测试发送", "模拟正文")
 
 
 def exchange(provider, redirect, code, verifier):
@@ -66,11 +68,11 @@ def offline(*args, **kwargs):
 def install(bridge):
     assert ssl.create_default_context().cert_store_stats()["x509_ca"] > 0
     waiting.clear()
-    proceed.clear()
     bridge.service.open_url = simulate_login
     providers.exchange = exchange
     providers.fetch_inbox = inbox
-    providers.send_mail = providers.urlopen = offline
+    providers.send_mail = send
+    providers.urlopen = offline
 
 
 def disconnect_network():
