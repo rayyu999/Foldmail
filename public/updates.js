@@ -8,7 +8,7 @@
   const android = window.foldmailPlatform === "android";
   const PREFIX = {
     settings: "读取更新设置失败：", channel: "切换渠道失败：", check: "检查更新失败：",
-    download: "下载失败：", releases: "无法打开发布页：",
+    download: "下载失败：", releases: "无法打开发布页：", images: "无法保存图片设置：",
   };
   const STATUS = ["empty", "current", "available", "unavailable"];
   // installUpdate 的四种回答；failed 是桥调用本身出错。
@@ -23,9 +23,11 @@
   // 状态留在模块里：关闭窗口不会取消进行中的操作，重新打开时接着显示。
   // 同一时间只有一个请求在途（应用端同样如此），所以切换渠道时不会有旧渠道的检查结果可显示。
   // ready 是已验证、可安装的包；install 是最近一次安装请求的回答。
-  const state = { info: null, busy: "", result: null, done: null, error: null, pending: "stable", ready: "", install: null };
+  // images 是外部图片的自动加载开关，由原生端保存；读到之前按默认开启显示。
+  const state = { info: null, busy: "", result: null, done: null, error: null, pending: "stable", ready: "", install: null,
+    images: null, imageBusy: false, imageError: "" };
   let dialog = null;
-  let title, version, status, actions;
+  let title, version, status, actions, imageBox, imageError;
   const channels = [];
   let refreshPending = false;
 
@@ -148,6 +150,31 @@
     }
   }
 
+  // 页面只提交开关；当前打开的邮件随即按新设置读取图片。
+  async function chooseImages(enabled) {
+    if (state.imageBusy) return;
+    set({ imageBusy: true, imageError: "" });
+    try {
+      const result = await request("setImageSettings", { autoImages: enabled });
+      const value = !!(result && result.autoImages);
+      set({ imageBusy: false, images: value });
+      if (window.FoldmailRich) window.FoldmailRich.setAutoImages(value);
+    } catch (error) {
+      set({ imageBusy: false, imageError: PREFIX.images + ((error && error.message) || "操作未完成，请稍后重试。") });
+    }
+  }
+
+  async function loadImages() {
+    if (state.imageBusy) return;
+    set({ imageBusy: true, imageError: "" });
+    try {
+      const result = await request("imageSettings", {});
+      set({ imageBusy: false, images: !!(result && result.autoImages) });
+    } catch (error) {
+      set({ imageBusy: false, imageError: "读取图片设置失败：" + ((error && error.message) || "操作未完成，请稍后重试。") });
+    }
+  }
+
   function retry() {
     const scope = state.error ? state.error.scope : "check";
     if (scope === "settings") load();
@@ -266,11 +293,33 @@
       el.setAttribute("aria-pressed", String(!!state.info && state.info.channel === el.dataset.channel));
       el.disabled = !state.info || !!state.busy;
     }
+    if (imageBox) {
+      imageBox.checked = state.images !== false;
+      imageBox.disabled = state.imageBusy;
+      imageError.textContent = state.imageError;
+    }
     status.replaceChildren(...statusNodes());
     actions.replaceChildren(...actionNodes());
     if (inside && !dialog.contains(document.activeElement)) {
       (actions.querySelector("button:not(:disabled)") || status).focus();
     }
+  }
+
+  // 外部图片的隐私代价写在这里：发件人能知道 IP 地址和阅读时间。
+  function imagesGroup() {
+    const group = node("div", "update-images");
+    const label = node("label", "auto");
+    imageBox = node("input", "check");
+    imageBox.type = "checkbox";
+    imageBox.id = "fm-auto-images";
+    label.htmlFor = "fm-auto-images";
+    label.append(imageBox, "打开邮件时自动加载外部图片");
+    imageBox.addEventListener("change", () => chooseImages(imageBox.checked));
+    imageError = node("p", "error");
+    imageError.setAttribute("role", "alert");
+    group.append(node("h3", "group", "邮件图片"), label,
+      node("p", "note", "发件人可借此知道你的 IP 地址和阅读时间。关闭后仍可在单封邮件中点“显示图片”。"), imageError);
+    return group;
   }
 
   function open() {
@@ -320,7 +369,9 @@
     status.tabIndex = -1;
     actions = node("div", "update-actions");
     const panel = node("div", "panel");
-    panel.append(identity, group, status, actions);
+    panel.append(identity, group);
+    if (android) panel.append(imagesGroup());
+    panel.append(status, actions);
     dialog.append(head, panel);
     // 关闭即移除，保证页面上同时只有一个 .fm-dialog。
     dialog.addEventListener("close", () => {
@@ -333,6 +384,7 @@
     });
     const refresh = android && state.info && !state.busy && !state.ready;
     if (!state.info && !state.busy) load();
+    if (android && state.images === null && !state.imageBusy) loadImages();
     render();
     document.body.append(dialog);
     dialog.showModal();

@@ -128,5 +128,5 @@
     }
   }
 
-  window.FoldmailBody = { render, text };
+  window.FoldmailBody = { render, text, target, confirmLink };
 })();

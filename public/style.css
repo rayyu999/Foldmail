@@ -708,6 +708,10 @@ ul { list-style: none; }
 .link-target p { margin-top: 8px; max-height: 32vh; overflow: auto; color: var(--text-2); user-select: text; }
 #linkDialog .sheet-foot { justify-content: flex-end; }
 
+/* 原邮件正文：比屏幕宽的表格只在正文里横向滚动，不撑开阅读区。 */
+.mail-rich { display: block; max-width: 100%; overflow-x: auto; }
+.mail-rich[hidden] { display: none; }
+
 .mail-art { margin: 22px 0 26px; }
 
 .mail-art img {

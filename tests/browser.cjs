@@ -23,6 +23,8 @@ function bridge(preset) {
       gate: null,
       busy: false,
     }, preset.updates),
+    // Simulated Android rich mail: the page only learns image numbers, and the setting lives on the native side.
+    rich: Object.assign({ autoImages: true, view: 'v1', mails: {}, images: {}, error: '', saveError: '' }, preset.rich),
   };
   const mail = (account) => ({ id: 'm-' + account.id, accountId: account.id, fromName: '模拟桌面桥', fromEmail: 'sender@example.org',
     to: account.email, date: new Date().toISOString(), subject: '桥接邮件', body: '这封邮件由模拟桌面桥生成。',
@@ -61,6 +63,24 @@ function bridge(preset) {
     editConfiguration: () => ({}),
     cached: ({ accountId }) => { const account = find(accountId); return { messages: [mail(account)], lastSync: account.lastSync }; },
     openMailLink: () => ({}),
+    mailContent: ({ accountId, id }) => {
+      find(accountId);
+      if (state.rich.error) throw new Error(state.rich.error);
+      const mail = state.rich.mails[id];
+      return mail ? { rich: true, view: state.rich.view, autoImages: state.rich.autoImages, nodes: mail.nodes, css: mail.css } : { rich: false };
+    },
+    mailImage: ({ accountId, id, view, ref }) => {
+      find(accountId);
+      if (view !== state.rich.view) throw new Error('这次阅读已经失效');
+      return { dataUrl: state.rich.images[id + ':' + ref] || '' };
+    },
+    closeMailContent: () => ({}),
+    imageSettings: () => ({ autoImages: state.rich.autoImages }),
+    setImageSettings: ({ autoImages }) => {
+      if (state.rich.saveError) throw new Error(state.rich.saveError);
+      state.rich.autoImages = autoImages === true;
+      return { autoImages: state.rich.autoImages };
+    },
     inbox: ({ accountId, more }) => {
       const account = find(accountId);
       if (state.session.pages) {
@@ -898,6 +918,301 @@ function bridge(preset) {
       assert.deepEqual(outside, []);
       assert.deepEqual(errors, []);
       await phone.close();
+    }
+
+    // Android rich mail: a synthetic HTML letter is rebuilt from its node tree inside its own shadow root.
+    {
+      const account = { id: 'real', email: 'reader@example.org', provider: 'outlook', remembered: true, lastSync: '' };
+      const letter = { accountId: account.id, fromName: '海岸商店', fromEmail: 'shop@example.org', to: account.email,
+        folder: 'inbox', unread: false, starred: false };
+      const rich = { ...letter, id: 'rich', date: '2026-12-18T01:00:00Z', subject: '春季上新',
+        body: '春季上新\n本周有二十款新品上架。\n查看新品' };
+      const second = { ...letter, id: 'second', date: '2026-12-17T01:00:00Z', subject: '第二封', body: '第二封的纯文本' };
+      const plain = { ...letter, id: 'plain', date: '2026-12-16T01:00:00Z', subject: '纯文本', body: '只有文字' };
+      const row = (cells, tag = 'td', attrs = {}) => ({ tag: 'tr', attrs: {}, children: cells.map(text => ({ tag, attrs, children: [text] })) });
+      const mail = {
+        nodes: [
+          { tag: 'img', attrs: { ref: 3, remote: true, class: 'tracker', alt: '隐藏' } },
+          { tag: 'div', attrs: { class: 'wrap', style: 'background-color:#f4f7fb' }, children: [
+            { tag: 'img', attrs: { ref: 0, remote: true, alt: '春季上新横幅', width: '600', height: '200' } },
+            { tag: 'h1', attrs: {}, children: ['春季上新'] },
+            { tag: 'p', attrs: {}, children: ['本周有 ', { tag: 'strong', attrs: {}, children: ['二十款'] }, ' 新品上架。'] },
+            { tag: 'p', attrs: {}, children: [{ tag: 'a', attrs: { href: 'https://shop.example/new', class: 'btn' }, children: ['查看新品'] }] },
+            { tag: 'table', attrs: { class: 'grid', cellpadding: '8', cellspacing: '0' }, children: [
+              row(['款式', '价格'], 'th', { bgcolor: '#1f3a5f', style: 'color:#fff' }),
+              row(['亚麻衬衫', '¥ 299']),
+              row(['针织开衫', '¥ 399'])] },
+            { tag: 'img', attrs: { ref: 1, remote: false, alt: '内嵌商品图', width: '600', height: '120' } },
+            ...Array.from({ length: 14 }, (_, i) => ({ tag: 'p', attrs: {}, children: ['正文段落 ' + (i + 1) + '。'.repeat(30)] })),
+            { tag: 'img', attrs: { ref: 2, remote: true, alt: '页脚图', width: '600', height: '80' } },
+            { tag: 'p', attrs: { class: 'fixed', style: 'position:fixed;top:0;left:0;z-index:9;background-image:url(https://tracker.example/p.gif)' }, children: ['遮挡测试'] },
+            { tag: 'script', attrs: {}, children: ['alert(1)'] },
+            { tag: 'a', attrs: { href: 'javascript:alert(1)' }, children: ['不安全链接'] }] }],
+        css: `body { margin: 0 0 12px }
+          .tracker { width: 1px; height: 1px }
+          .wrap { padding: 16px }
+          h1 { color: #1f3a5f; font-size: 24px; margin: 16px 0 8px }
+          .btn { display: inline-block; padding: 12px 24px; background-color: #e2725b; color: #fff; border-radius: 8px; text-decoration: none; font-weight: bold }
+          .grid { width: 100% }
+          .grid td, .grid th { border-bottom: 1px solid #d8dee9; text-align: left }
+          .mail-subject { color: #ff0000 }
+          @import url(https://tracker.example/x.css);
+          .leak { background-image: url(https://tracker.example/p.gif) }
+          @font-face { font-family: Spy; src: url(https://tracker.example/font.woff2) }
+          @media (prefers-color-scheme: dark) { .wrap { background-color: #000 } }
+          @media only screen and (max-width: 480px) { .wrap { padding: 8px } }`,
+      };
+      const other = { nodes: [{ tag: 'h1', attrs: {}, children: ['第二封标题'] },
+        { tag: 'img', attrs: { ref: 0, remote: true, alt: '第二封图片' } }], css: '' };
+      const open = async (viewport) => {
+        const page = await browser.newPage(viewport);
+        page.setDefaultTimeout(8000);
+        const errors = [], outside = [];
+        page.on('pageerror', e => errors.push(e.message));
+        await page.route('**/*', route => {
+          const url = new URL(route.request().url());
+          if (url.origin !== 'https://appassets.androidplatform.net') {
+            outside.push(url.href);
+            return route.abort();
+          }
+          return route.fulfill({ path: path.join('public', url.pathname) });
+        });
+        await page.addInitScript(bridge, { platform: 'android',
+          session: { accounts: [account], pages: [{ messages: [rich, second, plain], hasMore: false }] },
+          rich: { mails: { rich: mail, second: other } } });
+        await page.goto('https://appassets.androidplatform.net/index.html');
+        await page.locator('#rows .row-main').first().waitFor();
+        return { page, errors, outside };
+      };
+
+      const { page: phone, errors, outside } = await open({ viewport: { width: 360, height: 740 }, isMobile: true, hasTouch: true });
+      const calls = (method) => phone.evaluate(name => window.__bridge.calls.filter(c => c.method === name).map(c => c.data), method);
+      const images = () => calls('mailImage');
+      const rowOf = (text) => phone.locator('.row-main').filter({ hasText: text });
+      const ready = () => phone.waitForFunction(() => {
+        const host = document.querySelector('.mail-rich');
+        return !!host && !host.hidden && !!host.shadowRoot;
+      });
+      await phone.evaluate(() => {
+        const picture = (w, h, from, to, label) => {
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const g = canvas.getContext('2d');
+          const gradient = g.createLinearGradient(0, 0, w, h);
+          gradient.addColorStop(0, from);
+          gradient.addColorStop(1, to);
+          g.fillStyle = gradient;
+          g.fillRect(0, 0, w, h);
+          g.fillStyle = 'rgba(255,255,255,.92)';
+          g.font = '600 ' + Math.round(h / 3) + 'px sans-serif';
+          g.textBaseline = 'middle';
+          g.fillText(label, w / 12, h / 2);
+          return canvas.toDataURL('image/png');
+        };
+        Object.assign(window.__bridge.rich.images, {
+          'rich:0': picture(600, 200, '#1f3a5f', '#e2725b', 'SPRING'),
+          'rich:1': picture(600, 120, '#3faa78', '#a977d9', 'NEW IN'),
+          'rich:2': picture(600, 80, '#5b8def', '#2fa3b5', 'FOOTER'),
+          // An SVG is not a bitmap: the page must not load it.
+          'second:0': 'data:image/svg+xml;base64,PHN2Zy8+',
+        });
+      });
+
+      // Auto-selection reads nothing. Opening shows the text body first, and the rich body replaces it when it arrives.
+      assert.deepEqual(await calls('mailContent'), []);
+      await holdReplies(phone);
+      await rowOf('春季上新').click();
+      assert.match(await phone.locator('.mail-body').innerText(), /本周有二十款新品上架/);
+      assert.ok(await phone.locator('.mail-rich').isHidden());
+      await releaseReplies(phone);
+      await ready();
+      assert.equal(await phone.locator('.mail-body > *').count(), 1);
+
+      // The sender's layout is restored: classes, colours, sizes, the button, the table and the phone media query.
+      const look = await phone.evaluate(() => {
+        const root = document.querySelector('.mail-rich').shadowRoot;
+        const style = (selector, property) => getComputedStyle(root.querySelector(selector)).getPropertyValue(property);
+        return {
+          title: root.querySelector('h1').textContent,
+          titleColor: style('h1', 'color'), titleSize: style('h1', 'font-size'), margin: style('.fm-rich', 'margin-bottom'),
+          wrapPadding: style('.wrap', 'padding-top'), wrapColor: style('.wrap', 'background-color'),
+          buttonColor: style('.btn', 'background-color'), buttonPadding: style('.btn', 'padding-top'), buttonDisplay: style('.btn', 'display'),
+          headColor: style('.grid th', 'background-color'), headText: style('.grid th', 'color'),
+          cellPadding: style('.grid td', 'padding-top'), cellBorder: style('.grid td', 'border-bottom-color'),
+          fixed: style('.fixed', 'position'), fixedZ: style('.fixed', 'z-index'), fixedImage: style('.fixed', 'background-image'),
+          links: root.querySelectorAll('[role="link"]').length,
+          foreign: root.querySelectorAll('script, iframe, object, embed, form, style, link').length,
+          text: root.textContent,
+          width: root.querySelector('.wrap img').getBoundingClientRect().width,
+          subject: getComputedStyle(document.querySelector('.mail-subject')).color,
+          markup: document.documentElement.outerHTML,
+        };
+      });
+      assert.equal(look.title, '春季上新');
+      assert.equal(look.titleColor, 'rgb(31, 58, 95)');
+      assert.equal(look.titleSize, '24px');
+      assert.equal(look.margin, '12px');
+      assert.equal(look.wrapPadding, '8px');
+      assert.equal(look.wrapColor, 'rgb(244, 247, 251)');
+      assert.equal(look.buttonColor, 'rgb(226, 114, 91)');
+      assert.equal(look.buttonPadding, '12px');
+      assert.equal(look.buttonDisplay, 'inline-block');
+      assert.equal(look.headColor, 'rgb(31, 58, 95)');
+      assert.equal(look.headText, 'rgb(255, 255, 255)');
+      assert.equal(look.cellPadding, '8px');
+      assert.equal(look.cellBorder, 'rgb(216, 222, 233)');
+      // Nothing may cover the app, load an address, run a script or reach the page outside the shadow root.
+      assert.equal(look.fixed, 'static');
+      assert.equal(look.fixedZ, 'auto');
+      assert.equal(look.fixedImage, 'none');
+      assert.equal(look.links, 1);
+      assert.equal(look.foreign, 0);
+      assert.doesNotMatch(look.text, /alert\(1\)/);
+      assert.doesNotMatch(look.markup, /tracker\.example|alert\(1\)/);
+      assert.notEqual(look.subject, 'rgb(255, 0, 0)');
+      assert.ok(look.width <= 324);
+      assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth &&
+        document.getElementById('reader').scrollWidth <= document.getElementById('reader').clientWidth));
+
+      // Only the images in view are read, by number, and nothing is read on the list page.
+      await phone.waitForFunction(() => [...document.querySelector('.mail-rich').shadowRoot.querySelectorAll('.wrap img')].slice(0, 2)
+        .every(img => img.complete && img.naturalWidth === 600));
+      assert.deepEqual(await images(), [
+        { accountId: 'real', id: 'rich', view: 'v1', ref: 0, manual: false },
+        { accountId: 'real', id: 'rich', view: 'v1', ref: 1, manual: false },
+      ]);
+      assert.deepEqual(await phone.evaluate(() => [...document.querySelector('.mail-rich').shadowRoot.querySelectorAll('.wrap img')]
+        .map(img => [img.alt, img.getAttribute('src')?.slice(0, 22) || null])),
+      [['春季上新横幅', 'data:image/png;base64,'], ['内嵌商品图', 'data:image/png;base64,'], ['页脚图', null]]);
+      if (process.env.CI) await phone.screenshot({ path: 'android-rich-mail-update.png' });
+
+      // A link is confirmed first; cancelling leaves nothing behind and the link can be tried again.
+      await phone.locator('.mail-rich .btn').click();
+      assert.match(await phone.locator('#linkDialog').innerText(), /shop\.example/);
+      await phone.locator('#linkDialog').getByText('取消').click();
+      assert.deepEqual(await calls('openMailLink'), []);
+      await phone.locator('.mail-rich .btn').click();
+      await phone.locator('#linkDialog').getByText('在浏览器中打开').click();
+      assert.deepEqual(await calls('openMailLink'), [{ id: 'rich', accountId: 'real', url: 'https://shop.example/new' }]);
+
+      // No request for the hidden pixel or for images below the fold before scrolling.
+      assert.equal((await images()).length, 2);
+      await phone.locator('#reader').evaluate(el => { el.scrollTop = el.scrollHeight; });
+      await phone.waitForFunction(() => window.__bridge.calls.filter(c => c.method === 'mailImage').length === 3);
+      assert.deepEqual((await images())[2], { accountId: 'real', id: 'rich', view: 'v1', ref: 2, manual: false });
+
+      // Returning to the list invalidates queued requests, including after a visibility change.
+      await phone.locator('#backBtn').click();
+      assert.deepEqual(await calls('closeMailContent'), [{ view: 'v1' }]);
+      await phone.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+      assert.equal((await images()).length, 3);
+      // A plain letter keeps its text body.
+      await rowOf('纯文本').click();
+      await phone.locator('.mail-rich').waitFor({ state: 'detached' });
+      assert.deepEqual((await calls('mailContent')).at(-1), { accountId: 'real', id: 'plain' });
+      assert.match(await phone.locator('.mail-body').innerText(), /只有文字/);
+
+      // An answer for a letter the user has left never enters the current body.
+      await phone.locator('#backBtn').click();
+      await holdReplies(phone);
+      await rowOf('春季上新').click();
+      await phone.locator('#backBtn').click();
+      await rowOf('第二封').click();
+      await releaseReplies(phone);
+      await phone.waitForFunction(() => document.querySelector('.mail-rich')?.shadowRoot?.textContent.includes('第二封标题'));
+      assert.doesNotMatch(await phone.evaluate(() => document.querySelector('.mail-rich').shadowRoot.textContent), /春季上新|二十款/);
+      await phone.waitForFunction(() => window.__bridge.calls.some(c => c.method === 'mailImage' && c.data.id === 'second'));
+      assert.equal(await phone.evaluate(() => document.querySelector('.mail-rich').shadowRoot.querySelector('img').getAttribute('src')), null);
+      assert.equal(await phone.evaluate(() => document.querySelector('.mail-rich').shadowRoot.querySelector('img').alt), '第二封图片');
+
+      // A failed read keeps the text body.
+      const seen = (await images()).length;
+      await phone.locator('#backBtn').click();
+      await phone.evaluate(() => { window.__bridge.rich.error = '模拟读取失败'; });
+      await rowOf('春季上新').click();
+      await phone.locator('.mail-rich').waitFor({ state: 'detached' });
+      assert.match(await phone.locator('.mail-body').innerText(), /本周有二十款新品上架/);
+      assert.equal((await images()).length, seen);
+      await phone.evaluate(() => { window.__bridge.rich.error = ''; });
+
+      // Settings: on by default, stored by the app, and explained where the cost is.
+      const settings = phone.locator('#updateSettings');
+      const toggle = settings.locator('#fm-auto-images');
+      const openSettings = async () => {
+        await phone.locator('#menuBtn').click();
+        await phone.locator('#settingsBtn').click();
+        await settings.waitFor({ state: 'visible' });
+      };
+      await phone.locator('#backBtn').click();
+      await openSettings();
+      assert.ok(await toggle.isChecked());
+      assert.match(await settings.innerText(), /IP 地址[\s\S]*阅读时间/);
+      assert.deepEqual(await calls('imageSettings'), [{}]);
+      const settled = (checked) => phone.waitForFunction(value => {
+        const box = document.querySelector('#fm-auto-images');
+        return !!box && box.checked === value && !box.disabled;
+      }, checked);
+      await toggle.click();
+      await settled(false);
+      assert.deepEqual(await calls('setImageSettings'), [{ autoImages: false }]);
+      assert.equal(await phone.evaluate(() => window.__bridge.rich.autoImages), false);
+      await settings.getByRole('button', { name: '关闭' }).click();
+      await openSettings();
+      assert.ok(!(await toggle.isChecked()));
+
+      // A setting that could not be saved changes nothing.
+      await phone.evaluate(() => { window.__bridge.rich.saveError = '模拟保存失败'; });
+      await toggle.click();
+      await phone.waitForFunction(() => /模拟保存失败/.test(document.querySelector('#updateSettings .fm-update-images .fm-error')?.textContent || ''));
+      assert.ok(!(await toggle.isChecked()));
+      await phone.evaluate(() => { window.__bridge.rich.saveError = ''; });
+      await settings.getByRole('button', { name: '关闭' }).click();
+
+      // With automatic loading off, the embedded image is still read and the external ones wait for this letter only.
+      const before = (await images()).length;
+      await rowOf('春季上新').click();
+      await phone.waitForFunction(n => window.__bridge.calls.filter(c => c.method === 'mailImage').length === n + 1, before);
+      const bar = phone.locator('.mail-rich .fm-bar');
+      await bar.waitFor({ state: 'visible' });
+      assert.match(await bar.innerText(), /2 张外部图片未显示/);
+      assert.deepEqual((await images()).at(-1), { accountId: 'real', id: 'rich', view: 'v1', ref: 1, manual: false });
+      await bar.getByRole('button', { name: '显示图片' }).click();
+      await phone.waitForFunction(n => window.__bridge.calls.filter(c => c.method === 'mailImage').length === n + 2, before);
+      assert.deepEqual((await images()).at(-1), { accountId: 'real', id: 'rich', view: 'v1', ref: 0, manual: true });
+      assert.ok(await bar.isHidden());
+
+      // Manual consent ends with this reading. Reopening still blocks external images.
+      await phone.locator('#backBtn').click();
+      await rowOf('春季上新').click();
+      await bar.waitFor({ state: 'visible' });
+      assert.equal((await images()).filter(i => i.manual).length, 1);
+      // Switching the setting back on takes effect for the next letter.
+      await phone.locator('#backBtn').click();
+      await openSettings();
+      await toggle.click();
+      await settled(true);
+      assert.equal(await phone.evaluate(() => window.__bridge.rich.autoImages), true);
+      await settings.getByRole('button', { name: '关闭' }).click();
+      await rowOf('第二封').click();
+      await phone.waitForFunction(() => window.__bridge.calls.some(c => c.method === 'mailImage' &&
+        c.data.id === 'second' && c.data.manual === false));
+      assert.deepEqual(outside, []);
+      assert.deepEqual(errors, []);
+      await phone.close();
+
+      // A wide window shows the auto-selected letter in the reader, but the user has not opened it.
+      const { page: wide, errors: wideErrors, outside: wideOutside } = await open({ viewport: { width: 1280, height: 800 } });
+      assert.ok(await wide.locator('#mail').isVisible());
+      assert.deepEqual(await wide.evaluate(() => window.__bridge.calls.filter(c => c.method === 'mailContent')), []);
+      await wide.locator('.row-main').filter({ hasText: '春季上新' }).click();
+      await wide.waitForFunction(() => document.querySelector('.mail-rich')?.shadowRoot);
+      const wideCalls = await wide.evaluate(() => window.__bridge.calls.filter(c => c.method === 'mailImage').map(c => c.data));
+      assert.ok(wideCalls.length >= 1);
+      assert.ok(wideCalls.every(c => c.id === 'rich' && c.manual === false));
+      assert.deepEqual(wideErrors, []);
+      assert.deepEqual(wideOutside, []);
+      await wide.close();
     }
 
     // Simulated WebView2 bridge at the app's own origin: no server, provider or real mailbox is contacted.

@@ -145,7 +145,13 @@ public class PhoneTest {
             js(screen, "document.getElementById('loadMore').click()");
             await(screen, "document.querySelectorAll('.row-main').length === 2 && !document.getElementById('loadMore')");
             js(screen, "document.querySelectorAll('.row-main')[1].click()");
-            await(screen, "document.querySelector('.mail-body h3')?.textContent === '设备上的邮件'");
+            String rich = "document.querySelector('.mail-rich')?.shadowRoot";
+            await(screen, rich + "?.querySelector('h1')?.textContent === '设备上的邮件'");
+            await(screen, rich + "?.querySelector('img')?.naturalWidth === 24");
+            assertEquals("true", js(screen, "getComputedStyle(" + rich
+                    + ".querySelector('td')).backgroundColor === 'rgb(20, 83, 45)'"));
+            js(screen, "foldmailRequest('setImageSettings',{autoImages:false}).then(r => window.savedImages = r.autoImages)");
+            await(screen, "window.savedImages === false");
             assertEquals("true", js(screen, "document.getElementById('mode').hidden"));
             js(screen, "Foldmail.send({accountId:Foldmail.snapshot().accounts[0].id,to:'test@example.org',"
                     + "subject:'测试发送',body:'模拟正文'})");
@@ -164,6 +170,11 @@ public class PhoneTest {
             await(screen, "window.Foldmail && !Foldmail.snapshot().busy && Foldmail.snapshot().messages.length===3 "
                     + "&& Foldmail.snapshot().messages.some(m => m.id === 'earlier' && m.starred) "
                     + "&& document.querySelector('#bannerText').textContent.includes('模拟离线')");
+            Device device = deviceOf(screen);
+            assertFalse(device.autoImages());
+            device.setAutoImages(true);
+            js(screen, "document.querySelectorAll('.row-main')[1].click()");
+            await(screen, "document.querySelector('.mail-rich')?.shadowRoot?.querySelector('img')?.naturalWidth === 24");
             js(screen, "Foldmail.disconnect(Foldmail.snapshot().accounts[0].id)");
             await(screen, "Foldmail.snapshot().welcome");
             assertFalse(files[0].exists());
@@ -341,6 +352,9 @@ public class PhoneTest {
                 assertEquals("false", js(screen, "JSON.stringify(Foldmail.snapshot()).includes('fixture-google-token')"));
                 assertEquals("false", js(screen, "Foldmail.snapshot().accounts[0].remembered"));
                 assertEquals(1, fake.accounts.size());
+                js(screen, "document.querySelector('.row-main').click()");
+                await(screen, "document.querySelector('.mail-rich')?.shadowRoot?.querySelector('img')?.naturalWidth === 24");
+                assertEquals("true", js(screen, "Foldmail.snapshot().messages[0].body === 'Hello'"));
                 js(screen, "Foldmail.disconnect(Foldmail.snapshot().accounts[0].id)");
                 await(screen, "Foldmail.snapshot().welcome");
             } finally {

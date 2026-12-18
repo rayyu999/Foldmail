@@ -31,6 +31,7 @@
     accountId: null,   // 账号筛选
     q: '',             // 搜索词（小写）
     selected: null,    // 选中邮件的键
+    opened: null,      // 用户主动打开的邮件键；只有它会读取原邮件正文
     keep: null,        // 在“未读”视图中额外保留的已读邮件（刚打开的那封）
     page: 'list',      // 窄屏当前页：list 或 read
     sideOpen: false,
@@ -169,6 +170,11 @@
 
   function applyView() {
     app.classList.toggle('view-read', state.page === 'read');
+    if (state.mobile && state.page === 'list' && state.opened && window.FoldmailRich) {
+      state.opened = null;
+      readerKey = null;
+      window.FoldmailRich.close();
+    }
   }
 
   function setSide(open) {
@@ -190,6 +196,11 @@
     if (mode !== viewMode) {
       // 启动、欢迎页和收件箱三选一：未恢复账号前不显示任何邮件。
       viewMode = mode;
+      if (mode !== 'app') {
+        state.opened = null;
+        readerKey = null;
+        window.FoldmailRich?.close();
+      }
       app.hidden = mode !== 'app';
       $('welcome').hidden = mode !== 'welcome';
       $('boot').hidden = mode !== 'boot';
@@ -211,6 +222,7 @@
       state.accountId = null;
       state.q = '';
       state.selected = null;
+      state.opened = null;
       state.keep = null;
       state.page = 'list';
       state.localError = '';
@@ -233,6 +245,7 @@
         state.page = 'list';
         applyView();
       }
+      state.opened = null;
       state.selected = shown.length ? keyOf(shown[0]) : null;
     }
 
@@ -395,6 +408,13 @@
 
   function bodyEl(m) {
     const el = h('div', { class: 'mail-body' });
+    // Android 上用户打开的邮件先显示文本正文，原邮件正文到达后替换它。
+    const rich = window.FoldmailRich;
+    const host = rich && !state.demo && state.opened === keyOf(m) ? rich.open(m) : null;
+    if (host && !host.hidden) {
+      el.append(host);
+      return el;
+    }
     body.render(el, m);
     const src = state.demo && localPath(m.art);
     if (src) {
@@ -404,15 +424,17 @@
       el.insertBefore(art, el.children[1] || null);
     }
     if (!el.childElementCount) el.append(h('p', { class: 'addr' }, '没有可显示的文本正文。请在原邮箱中查看完整内容。'));
+    if (host) el.append(host);
     return el;
   }
 
   function renderReader(snap) {
     const m = current();
-    const sig = m ? [state.selected, m.unread, m.starred, m.folder, snap.demo, m.date, m.subject, m.fromName, m.fromEmail, m.to, m.body, JSON.stringify(m.bodyBlocks)].join('\u0001') : '';
+    const sig = m ? [state.selected, android && state.opened, m.unread, m.starred, m.folder, snap.demo, m.date, m.subject, m.fromName, m.fromEmail, m.to, m.body, JSON.stringify(m.bodyBlocks)].join('\u0001') : '';
     if (sig === readerKey) return;
     const switched = !readerKey || !m || !readerKey.startsWith(state.selected + '\u0001');
     readerKey = sig;
+    if (switched || !state.opened) window.FoldmailRich?.close();
 
     $('readerEmpty').hidden = !!m;
     $('toolbar').hidden = !m;
@@ -476,6 +498,7 @@
     const m = byKey.get(key);
     if (!m) return;
     state.selected = key;
+    state.opened = key;
     // 打开未读邮件会把它标为已读；在“未读”视图中保留它，避免从眼前消失。
     state.keep = m.unread || state.keep === key ? key : null;
     if (m.unread) patch(m, { unread: false });
@@ -485,11 +508,13 @@
     }
     render();
     if (state.mobile) $('reader').focus({ preventScroll: true });
+    window.FoldmailRich?.scan();
   }
 
   function reselect() {
     // 视图或筛选改变后回到列表顶部，并回到列表页。
     state.keep = null;
+    state.opened = null;
     state.page = 'list';
     applyView();
     render();
@@ -517,6 +542,7 @@
       const i = shown.findIndex((x) => keyOf(x) === state.selected);
       const next = shown[i + 1] || shown[i - 1];
       state.selected = next ? keyOf(next) : null;
+      state.opened = null;
     }
     patch(m, { folder: toInbox ? 'inbox' : 'archive' });
     if (state.mobile) {
@@ -758,6 +784,7 @@
     undoTarget = null;
     if (!target) return;
     state.selected = keyOf(target);
+    state.opened = null;
     try { F.patch(target.accountId, target.id, { folder: 'inbox' }); } catch (err) { fail(err); }
     render();
   });

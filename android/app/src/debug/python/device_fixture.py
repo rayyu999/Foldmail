@@ -9,6 +9,12 @@ from urllib.parse import urlsplit, parse_qs, urlencode
 
 import providers
 
+IMAGE = ("iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAIAAABvFaqvAAAAH0lEQVR4nGNQbrxLFcQwatCoQaMGjRo0atCoQQNvEABE"
+         "9WJut8E4qgAAAABJRU5ErkJggg==")
+HTML = ('<style>td { background-color: #14532d; color: white; }</style>'
+        '<table><tr><td><h1>设备上的邮件</h1><img alt="测试图片" width="24" height="24" '
+        'src="data:image/png;base64,' + IMAGE + '"><p>示例正文</p></td></tr></table>')
+
 challenge = None
 waiting = threading.Event()
 state = None
@@ -57,8 +63,8 @@ def inbox(profile, limit, cursor=None, **kwargs):
     item = {"id": "earlier" if cursor else "recent",
             "receivedDateTime": "2026-12-01T09:00:00Z" if cursor else "2026-12-18T09:00:00Z",
             "subject": "历史邮件" if cursor else "模拟来信",
-            "body": {"contentType": "html", "content": '<h1>设备上的邮件</h1><p>示例正文</p>'}}
-    message, _ = providers._parse_graph_message(item, profile["id"])
+            "body": {"contentType": "html", "content": HTML}}
+    message, _ = providers._parse_graph_message(item, profile["id"], profile.get("_reader_sources"))
     return providers.InboxPage([message], None if cursor else "fixture-next", source="outlook")
 
 
@@ -129,7 +135,9 @@ def install_google():
             failures -= 1
             raise ConnectionResetError("fixture-private")
         message = {"id": mid, "labelIds": ["INBOX"], "internalDate": "1797573600000",
-                   "payload": {"mimeType": "text/plain", "body": {"data": "SGVsbG8"},
+                   "payload": {"mimeType": "multipart/alternative", "parts": [
+                       {"mimeType": "text/plain", "body": {"data": "SGVsbG8"}},
+                       {"mimeType": "text/html", "body": {"data": base64.urlsafe_b64encode(HTML.encode()).decode()}}],
                                "headers": [{"name": "Subject", "value": "Gmail 模拟来信"}]}}
         return json.dumps(message).encode()
 
