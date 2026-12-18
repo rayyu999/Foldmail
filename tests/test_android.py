@@ -16,6 +16,10 @@ class Device:
         self.records = {}
         self.paused = False
         self.urls = []
+        self.cancelled = False
+
+    def isLoginCancelled(self):
+        return self.cancelled
 
     def listRecords(self):
         return list(self.records)
@@ -92,6 +96,18 @@ class AndroidTest(unittest.TestCase):
         self.assertTrue(session["storageWarning"])
         self.assertEqual([a["id"] for a in session["accounts"]], [key])
         self.assertIn(wrong, self.device.records)
+
+    def test_cancel_during_authorization_cannot_commit_a_login(self):
+        def exchange(provider):
+            self.device.cancelled = True
+            return dict(provider=provider, email="fake@example.org", refresh_token="test-token")
+
+        with patch.object(self.bridge.service, "login", side_effect=exchange):
+            response = self.bridge.reply(json.dumps(dict(id=9, method="oauth",
+                data={"provider": "outlook", "remember": True})))
+        self.assertIn("已取消", json.loads(response)[2])
+        self.assertEqual(self.call("session")["accounts"], [])
+        self.assertFalse(self.device.records)
 
     def test_rejects_forbidden_methods_and_redacts_exception_details(self):
         for method in ("editConfiguration", "reloadConfiguration", "external", "openMailLink", "oauth"):

@@ -55,17 +55,23 @@ public class PhoneTest {
             await(screen, "document.querySelector('#app').classList.contains('view-read')");
             screen.onActivity(MainActivity::goBack);
             await(screen, "!document.querySelector('#app').classList.contains('view-read')");
-            js(screen, "Foldmail.showDemo(false);document.querySelector('#welcome [data-provider=outlook]').click()");
+            screen.onActivity(MainActivity::goBack);
+            await(screen, "Foldmail.snapshot().welcome");
+            assertEquals("false", js(screen, "window.foldmailBack()"));
+            js(screen, "document.querySelector('#welcome [data-provider=outlook]').click()");
             js(screen, "document.querySelector('.fm-dialog .fm-primary').click()");
-            await(screen, "!Foldmail.snapshot().busy && Foldmail.snapshot().accounts[0]?.remembered && document.getElementById('loadMore')");
+            Python.getInstance().getModule("device_fixture").callAttr("browser_opened");
+            // Android can destroy the screen while its browser is in front.
+            screen.recreate();
+            Python.getInstance().getModule("device_fixture").callAttr("approve");
+            await(screen, "window.Foldmail && !Foldmail.snapshot().busy && Foldmail.snapshot().accounts[0]?.remembered && document.getElementById('loadMore')");
             js(screen, "document.getElementById('loadMore').click()");
             await(screen, "document.querySelectorAll('.row-main').length === 2 && !document.getElementById('loadMore')");
             js(screen, "document.querySelectorAll('.row-main')[1].click()");
             await(screen, "document.querySelector('.mail-body h3')?.textContent === '设备上的邮件'");
-            js(screen, "window.patched=false;foldmailRequest('patch',{accountId:Foldmail.snapshot().accounts[0].id,id:'earlier',fields:{starred:true}}).then(()=>window.patched=true)");
-            await(screen, "window.patched");
             assertEquals("true", js(screen, "document.getElementById('mode').hidden"));
             Python.getInstance().getModule("device_fixture").callAttr("disconnect_network");
+            js(screen, "Foldmail.patch(Foldmail.snapshot().accounts[0].id,'earlier',{starred:true})");
         }
         File[] files = directory.listFiles((dir, name) -> name.endsWith(".vault"));
         assertNotNull(files);

@@ -7,6 +7,11 @@ image="system-images;android-35;google_apis;x86_64"
 # Recent command-line tools and the emulator can default to different AVD roots.
 export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
 mkdir -p "$ANDROID_AVD_HOME"
+# Some system images enforce a 7.2 GiB minimum regardless of the AVD setting.
+if [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]; then
+    sudo rm -rf /usr/share/dotnet /usr/local/lib/ghcup /opt/ghc
+    df -h "$RUNNER_TEMP"
+fi
 sudo chmod 666 /dev/kvm
 sdkmanager "emulator" "$image" >/dev/null
 echo no | avdmanager create avd --name foldmail --package "$image" --device pixel_6 --force

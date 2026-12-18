@@ -9,6 +9,8 @@ from urllib.parse import urlsplit, parse_qs, urlencode
 import providers
 
 challenge = None
+waiting = threading.Event()
+proceed = threading.Event()
 
 
 def simulate_login(url):
@@ -22,12 +24,23 @@ def simulate_login(url):
     challenge = query["code_challenge"][0]
 
     def redirect():
+        waiting.set()
+        if not proceed.wait(60):
+            return
         conn = http.client.HTTPConnection("127.0.0.1", 8765, timeout=8)
         params = urlencode({"code": "fake-code", "state": query["state"][0]})
         conn.request("GET", "/oauth/callback?" + params, headers={"Host": "localhost:8765"})
         assert conn.getresponse().status == 200
         conn.close()
     threading.Thread(target=redirect, daemon=True).start()
+
+
+def browser_opened():
+    assert waiting.wait(10)
+
+
+def approve():
+    proceed.set()
 
 
 def exchange(provider, redirect, code, verifier):
@@ -52,6 +65,8 @@ def offline(*args, **kwargs):
 
 def install(bridge):
     assert ssl.create_default_context().cert_store_stats()["x509_ca"] > 0
+    waiting.clear()
+    proceed.clear()
     bridge.service.open_url = simulate_login
     providers.exchange = exchange
     providers.fetch_inbox = inbox
