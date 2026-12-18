@@ -116,6 +116,31 @@ class AndroidTest(unittest.TestCase):
         self.bridge = AndroidBridge(self.device)
         return self.call("session")
 
+    def test_google_native_login_and_silent_restore(self):
+        self.assertTrue(self.call("session")["oauth"]["gmail"])
+        calls = []
+
+        def google_token(email, stale, interactive):
+            calls.append((email, stale, interactive))
+            return json.dumps({"email": "me@example.org", "token": "private-access"})
+
+        self.device.googleToken = google_token
+        with patch.object(providers, "_http_json", return_value={"emailAddress": "me@example.org"}):
+            result = self.call("oauth", provider="gmail", remember=True)
+            key = result["account"]["id"]
+            self.assertNotIn("private-access", json.dumps(result))
+            stored = json.loads(self.device.records[key])["profile"]
+            self.assertEqual(stored, dict(id=key, provider="gmail", email="me@example.org", google_auth="android"))
+            self.assertEqual(self.reopen()["accounts"][0]["id"], key)
+            with patch.object(providers, "fetch_inbox") as fetch:
+                def inbox(profile, *args, **kwargs):
+                    self.assertEqual(providers._get_access_token(profile), "private-access")
+                    return providers.InboxPage([], source="gmail")
+                fetch.side_effect = inbox
+                self.call("inbox", accountId=key)
+        self.assertEqual(calls, [("", "", True), ("me@example.org", "", False)])
+        self.assertEqual(self.device.urls, [])
+
     def test_offline_paging_flags_and_disconnect(self):
         self.assertTrue(self.call("session")["oauth"]["outlook"])
         self.call("autoReceive", enabled=False)

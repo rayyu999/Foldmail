@@ -69,6 +69,53 @@ class DesktopTest(unittest.TestCase):
         exchange.assert_called_once()
         self.assertEqual(len(self.service.request("session", {})["accounts"]), 1)
 
+    @patch.dict("os.environ", {"GOOGLE_CLIENT_SECRET": "orphan"}, clear=True)
+    @patch.object(app.providers, "exchange", return_value={
+        "provider": "gmail", "email": "demo@example.org", "access_token": "private",
+        "google_auth": "desktop", "refresh_token": "refresh",
+    })
+    def test_builtin_google_requires_exact_loopback_and_state(self, exchange):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        from http.client import HTTPConnection
+        from urllib.parse import parse_qs, urlsplit
+
+        self.assertTrue(self.service.request("session", {})["oauth"]["gmail"])
+        opened = threading.Event()
+        self.service.open_url = lambda url: (self.opened.append(url), opened.set())
+        with ThreadPoolExecutor(1) as pool:
+            pending = pool.submit(self.service.request, "oauth", {"provider": "gmail"})
+            try:
+                self.assertTrue(opened.wait(3))
+                query = parse_qs(urlsplit(self.opened[0]).query)
+                self.assertEqual(query["client_id"], [app.providers.FOLDMAIL_GOOGLE_CLIENT_ID])
+                self.assertNotIn("orphan", self.opened[0])
+                redirect = urlsplit(query["redirect_uri"][0])
+                self.assertEqual(redirect.hostname, "127.0.0.1")
+                self.assertTrue(redirect.port)
+                self.assertIn(redirect.path, ("", "/"))
+                state = query["state"][0]
+                for host, path, nonce, status in (
+                        ("localhost:" + str(redirect.port), "/", state, 400),
+                        (redirect.netloc, "/oauth/callback", state, 400),
+                        (redirect.netloc, "/", "wrong", 400),
+                        (redirect.netloc, "/", state, 200)):
+                    conn = HTTPConnection(redirect.hostname, redirect.port, timeout=3)
+                    try:
+                        conn.request("GET", f"{path}?state={nonce}&code=code", headers={"Host": host})
+                        response = conn.getresponse()
+                        self.assertEqual(response.status, status)
+                        self.assertNotIn(b"private", response.read())
+                        if status != 200:
+                            exchange.assert_not_called()
+                    finally:
+                        conn.close()
+                result = pending.result(timeout=3)
+                self.assertNotIn("private", json.dumps(result))
+                self.assertTrue(exchange.call_args.kwargs["google_desktop"])
+            finally:
+                self.service.cancel_login.set()
+
     def test_no_browser_or_mailbox_required_to_start(self):
         self.assertEqual(self.service.request("session", {})["accounts"], [])
         self.assertEqual(self.opened, [])
