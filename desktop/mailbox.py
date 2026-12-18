@@ -1,7 +1,9 @@
 """Desktop account lifecycle. No credentials or provider objects cross the UI bridge."""
+import json
 import secrets
 import sys
 import threading
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 
@@ -19,6 +21,7 @@ else:
     STORAGE_ACCESS = "钥匙串权限"
 
 LOCAL_LIMIT = 100
+READER_BYTES = 5 * 1024 * 1024
 STORAGE_ERROR = f"无法保存本机数据，请检查{STORAGE_ACCESS}和磁盘空间。也可取消勾选记住账号后临时连接。"
 REMOVED = "该账号已断开或已重新连接。"
 
@@ -48,6 +51,23 @@ class Mailbox:
     sent: list = field(default_factory=list)
     progress: app.InboxProgress = field(default_factory=app.InboxProgress)
     network: threading.Lock = field(default_factory=threading.Lock)
+    reader_sources: dict = field(default_factory=dict)
+    reader_sizes: dict = field(default_factory=dict)
+
+    def cache_reader(self, mid, source):
+        # Separate from public messages. This data is covered by the existing vault encryption.
+        if mid not in self.remote or not isinstance(source, dict) or not isinstance(source.get("html"), str):
+            return
+        size = len(json.dumps(source, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "replace"))
+        self.reader_sources.pop(mid, None)
+        self.reader_sizes.pop(mid, None)
+        if size > READER_BYTES:
+            return
+        self.reader_sources[mid] = source
+        self.reader_sizes[mid] = size
+        while len(self.reader_sources) > LOCAL_LIMIT or sum(self.reader_sizes.values()) > READER_BYTES:
+            first = next(iter(self.reader_sources))
+            del self.reader_sources[first], self.reader_sizes[first]
 
     @property
     def id(self):
@@ -72,6 +92,7 @@ class Mailbox:
             if name in self.profile:
                 identity[name] = self.profile[name]
         return {"version": 1, "id": self.id, "profile": identity, "lastSync": self.last_sync,
+                **({"readerSources": self.reader_sources} if self.reader_sources else {}),
                 "remote": self.remote, "changes": self.changes, "sent": self.sent, "progress": self.progress.record()}
 
     @classmethod
@@ -98,10 +119,14 @@ class Mailbox:
                 progress.source = "imap:" + (key.partition(":")[0] if ":" in key else "")
             else:
                 progress.source = profile["provider"]
-        return cls(profile, True, record["lastSync"], record["remote"], record["changes"], record["sent"],
-                   progress)
+        box = cls(profile, True, record["lastSync"], record["remote"], record["changes"], record["sent"], progress)
+        sources = record.get("readerSources")
+        if isinstance(sources, dict):
+            for mid, source in sources.items():
+                box.cache_reader(mid, source)
+        return box
 
-    def merge(self, incoming, more):
+    def merge(self, incoming, more, sources=None):
         latest = {}
         for msg in incoming:
             item = app.public_message(msg, self.id)
@@ -117,6 +142,10 @@ class Mailbox:
                            if self.changes.get(k, {}).get("folder") == "archive"}
         self.remote.update(latest)
         removed = self.trim()
+        if sources:
+            for mid in reversed(latest):
+                if mid in sources:
+                    self.cache_reader(mid, sources[mid])
         if not more and not warning:
             self.last_sync = now()
         result = self.snapshot(latest if partial else None)
@@ -131,6 +160,9 @@ class Mailbox:
         removed = sorted(archived, key=lambda k: self.remote[k]["date"], reverse=True)[LOCAL_LIMIT:]
         for key in removed:
             del self.remote[key]
+        for mid in self.reader_sources.keys() - self.remote.keys():
+            del self.reader_sources[mid]
+            self.reader_sizes.pop(mid, None)
         self.changes = {key: flags for key, flags in self.changes.items() if key in self.remote}
         return removed
 
@@ -155,7 +187,8 @@ class Mailbox:
 class Mailboxes:
     """Serialize provider access per account. Service state is locked only for local work."""
 
-    def __init__(self, vault, closed, google_token=None):
+    def __init__(self, vault, closed, google_token=None, *, rich_mail=False):
+        self.rich_mail = rich_mail
         self.vault = vault
         self.closed = closed
         self.google_token = google_token
@@ -223,6 +256,27 @@ class Mailboxes:
             self.accounts[box.id] = box
             return {"account": box.public()}
 
+    @contextmanager
+    def provider(self, box):
+        """Hold the account network lock. Never keep callbacks or captured mail in its profile."""
+        with box.network:
+            with self.lock:
+                app.require(self.accounts.get(box.id) is box and not self.closed.is_set(), REMOVED, 404)
+                profile = box.profile.copy()
+                if profile.get("google_auth") == "android":
+                    profile["_google_token"] = self.google_token
+            try:
+                yield profile
+            finally:
+                profile.pop("_google_token", None)
+                profile.pop("_reader_sources", None)
+                with self.lock:
+                    if self.accounts.get(box.id) is box and not self.closed.is_set():
+                        rotated = profile.get("refresh_token") != box.profile.get("refresh_token")
+                        box.profile = profile
+                        if rotated:
+                            self.persist(box)
+
     def request(self, method, data):
         key = app.text(data, "accountId", 128)
         with self.lock:
@@ -249,6 +303,9 @@ class Mailboxes:
                 profile = box.profile.copy()
                 if profile.get("google_auth") == "android":
                     profile["_google_token"] = self.google_token
+                sources = {}
+                if method == "inbox" and self.rich_mail:
+                    profile["_reader_sources"] = sources
                 more = data.get("more", False)
                 cached = list(box.remote.values()) if method == "inbox" else None
             try:
@@ -267,6 +324,7 @@ class Mailboxes:
                 raise
             finally:
                 profile.pop("_google_token", None)
+                profile.pop("_reader_sources", None)
             with self.lock:
                 if self.accounts.get(key) is not box or self.closed.is_set():
                     if method == "send":
@@ -274,7 +332,7 @@ class Mailboxes:
                     raise app.RequestError(REMOVED, 404)
                 box.profile = profile
                 if method == "inbox":
-                    result = box.merge(incoming, more)
+                    result = box.merge(incoming, more, sources)
                 else:
                     message = {"id": "sent-" + secrets.token_urlsafe(16), "accountId": key, "folder": "sent",
                                "date": now(), "fromName": "我", "fromEmail": profile["email"], "to": to,

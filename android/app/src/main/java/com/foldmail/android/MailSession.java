@@ -17,6 +17,7 @@ final class MailSession {
     // No network call can delay it or write back after a new session has loaded.
     private static final ExecutorService LOCAL = Executors.newSingleThreadExecutor();
     private static final ExecutorService NETWORK = Executors.newFixedThreadPool(6);
+    private static final ExecutorService IMAGES = Executors.newFixedThreadPool(3);
     private static final ExecutorService LOGIN = Executors.newSingleThreadExecutor();
     private static MailSession current;
 
@@ -72,6 +73,10 @@ final class MailSession {
                     }
                 }, LOGIN);
                 break;
+            case "mailImage":
+                IMAGES.execute(request);
+                break;
+            case "mailContent":
             case "inbox":
             case "connect":
             case "send":

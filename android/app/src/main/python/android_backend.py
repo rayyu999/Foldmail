@@ -7,6 +7,7 @@ import app
 import providers
 from desktop import updates
 from desktop.service import DesktopService
+from mail_reader import Reader
 
 RECORD = re.compile(r"[A-Za-z0-9_-]{22}")
 METHODS = {"session", "cached", "connect", "inbox", "send", "patch", "disconnect",
@@ -110,6 +111,8 @@ class AndroidBridge:
                                       cancelled=device.isLoginCancelled, platform="android",
                                       save_update=self.save_update, android_google=AndroidGoogle(device))
 
+        self.reader = Reader(self.service, device)
+
     def save_update(self, asset, cancelled):
         path = None
         try:
@@ -171,11 +174,30 @@ class AndroidBridge:
         try:
             if method == "badge":
                 result = {}
+            elif method == "mailContent":
+                result = self.reader.open(data)
+            elif method == "mailImage":
+                result = self.reader.image(data)
+            elif method == "closeMailContent":
+                self.reader.close(app.text(data, "view", 128))
+                result = {}
+            elif method in ("imageSettings", "setImageSettings"):
+                if method == "setImageSettings":
+                    app.require(type(data.get("autoImages")) is bool)
+                    self.device.setAutoImages(data["autoImages"])
+                result = {"autoImages": self.device.autoImages()}
+            elif method == "openMailLink" and self.reader.allows_link(data):
+                self.service.open_url(data["url"])
+                result = {}
             elif method == "installUpdate":
                 result = self.install_update(data)
             else:
                 app.require(method in METHODS)
                 result = self.service.request(method, data)
+                if method in ("connect", "oauth", "disconnect"):
+                    with self.service.session.lock:
+                        if self.reader.active and not self.reader.valid(self.reader.active):
+                            self.reader.close()
                 if method in ("updateSettings", "setUpdateChannel"):
                     name = self.device.pendingUpdate()
                     if name:
@@ -187,4 +209,5 @@ class AndroidBridge:
         return json.dumps([key, result, error], ensure_ascii=False, separators=(",", ":"))
 
     def close(self):
+        self.reader.close()
         self.service.close()

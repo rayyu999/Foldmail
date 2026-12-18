@@ -985,7 +985,11 @@ def _header_text(msg, name):
     return _clean_header(_decode_rfc2047(text))
 
 
-def _parse_raw_message(raw, msg_id, account_id, flags):
+def _content_id(value):
+    return value.strip().strip("<>").casefold() if isinstance(value, str) else ""
+
+
+def _parse_raw_message(raw, msg_id, account_id, flags, sources=None):
     msg = None
     for pol in (policy.default, policy.compat32):
         try:
@@ -1004,6 +1008,7 @@ def _parse_raw_message(raw, msg_id, account_id, flags):
     dt = _parse_date_header(_header_text(msg, "Date")) or datetime.now(timezone.utc)
     plain_parts = []
     html_parts = []
+    inline = {}
     try:
         parts = list(msg.walk())
     except Exception:
@@ -1020,6 +1025,10 @@ def _parse_raw_message(raw, msg_id, account_id, flags):
                 filename = part.get_filename()
             except Exception:
                 filename = None
+            if sources is not None and part.get_content_maintype() == "image" and len(inline) < 64:
+                cid = _content_id(_header_text(part, "Content-ID"))
+                if cid:
+                    inline[cid] = base64.b64encode(_part_bytes(part)).decode("ascii")
             if disp == "attachment" or filename:
                 continue
             try:
@@ -1033,6 +1042,8 @@ def _parse_raw_message(raw, msg_id, account_id, flags):
         except Exception:
             continue
     body, blocks = _pick_body(plain_parts, html_parts)
+    if sources is not None:
+        sources[msg_id] = {"html": "\n<br>\n".join(html_parts), "inline": inline}
     unread = b"\\seen" not in flags
     starred = b"\\flagged" in flags
     return _message_record(
@@ -1083,9 +1094,9 @@ def _imap_uidvalidity(imap):
     return None
 
 
-def _imap_fetch_one(imap, uid, with_body=True):
+def _imap_fetch_one(imap, uid, with_body=True, limit=MAX_FETCH_BYTES):
     if with_body:
-        spec = "(FLAGS BODY.PEEK[]<0.%d>)" % MAX_FETCH_BYTES
+        spec = "(FLAGS BODY.PEEK[]<0.%d>)" % limit
     else:
         spec = "(FLAGS)"
     typ, data = imap.uid("FETCH", uid, spec)
@@ -1175,7 +1186,10 @@ def _fetch_imap(account, limit, provider, cached=None, cursor=None):
                 )
             else:
                 raw, flags = _imap_fetch_one(imap, uid, with_body=True)
-                record = _parse_raw_message(raw, msg_id, account_id, flags)
+                sources = account.get("_reader_sources")
+                record = _parse_raw_message(raw, msg_id, account_id, flags, sources)
+                if sources is not None and len(raw) >= MAX_FETCH_BYTES and msg_id in sources:
+                    sources[msg_id]["partial"] = True
             dt = _parse_iso_datetime(record["date"]) or datetime.now(timezone.utc)
             try:
                 uid_num = int(uid)
@@ -1242,19 +1256,31 @@ def _part_charset_from_headers(part):
     return None
 
 
-def _gmail_walk(part, plain_parts, html_parts):
+def _gmail_walk(part, plain_parts, html_parts, source=None):
     if not isinstance(part, dict):
         return
+    mime = str(part.get("mimeType") or "").lower()
+    body = part.get("body") if isinstance(part.get("body"), dict) else {}
+    attachment = body.get("attachmentId")
+    if source is not None and mime.startswith("image/"):
+        cid = _content_id(_gmail_headers(part).get("content-id"))
+        if cid and len(source["inline"]) + len(source["attachments"]) < 64:
+            if isinstance(attachment, str) and attachment:
+                source["attachments"][cid] = attachment
+            elif isinstance(body.get("data"), str):
+                source["inline"][cid] = body["data"]
     if part.get("filename"):
         return
-    body = part.get("body")
-    if isinstance(body, dict) and body.get("attachmentId"):
+    if attachment:
+        if (source is not None and mime == "text/html" and isinstance(attachment, str)
+                and not _gmail_headers(part).get("content-disposition", "").lower().startswith("attachment")):
+            source["htmlAttachment"] = attachment
+            source["charset"] = _part_charset_from_headers(part)
         return
-    mime = str(part.get("mimeType") or "").lower()
     children = part.get("parts")
     if isinstance(children, list) and children:
         for child in children:
-            _gmail_walk(child, plain_parts, html_parts)
+            _gmail_walk(child, plain_parts, html_parts, source)
         return
     if mime not in ("text/plain", "text/html"):
         return
@@ -1268,7 +1294,7 @@ def _gmail_walk(part, plain_parts, html_parts):
         html_parts.append(text)
 
 
-def _parse_gmail_message(data, account_id, fallback_id):
+def _parse_gmail_message(data, account_id, fallback_id, sources=None):
     payload = data.get("payload") if isinstance(data.get("payload"), dict) else {}
     headers = _gmail_headers(payload)
     from_name, from_email = _parse_from_value(_gmail_header(headers, "from"))
@@ -1282,7 +1308,8 @@ def _parse_gmail_message(data, account_id, fallback_id):
             dt = datetime.now(timezone.utc)
     plain_parts = []
     html_parts = []
-    _gmail_walk(payload, plain_parts, html_parts)
+    source = {"inline": {}, "attachments": {}} if sources is not None else None
+    _gmail_walk(payload, plain_parts, html_parts, source)
     body, blocks = _pick_body(plain_parts, html_parts)
     labels = data.get("labelIds") if isinstance(data.get("labelIds"), list) else []
     unread = "UNREAD" in labels
@@ -1292,6 +1319,9 @@ def _parse_gmail_message(data, account_id, fallback_id):
         account_id, msg_id, from_name, from_email, to_text, subject, body,
         dt, unread, starred, blocks,
     )
+    if source is not None:
+        source["html"] = "\n<br>\n".join(html_parts)
+        sources[msg_id] = source
     return record, dt
 
 
@@ -1434,7 +1464,7 @@ def _gmail_page(account, limit, cached, cursor, reader):
             record = _reuse_cached_record(cached_record, "UNREAD" in labels, "STARRED" in labels)
             dt = _parse_iso_datetime(record["date"]) or datetime.now(timezone.utc)
         else:
-            record, dt = _parse_gmail_message(data, account_id, mid)
+            record, dt = _parse_gmail_message(data, account_id, mid, account.get("_reader_sources"))
         entries.append((dt, record))
     if failures and not entries:
         raise _GmailInterrupted(failures[0])
@@ -1464,7 +1494,7 @@ def _graph_recipient_display(recipient):
     return _format_address_list([(name, addr)])
 
 
-def _parse_graph_message(item, account_id):
+def _parse_graph_message(item, account_id, sources=None):
     msg_id = item.get("id")
     if not isinstance(msg_id, str) or not msg_id:
         return None, None
@@ -1486,6 +1516,8 @@ def _parse_graph_message(item, account_id):
     body_obj = item.get("body") if isinstance(item.get("body"), dict) else {}
     content = body_obj.get("content") if isinstance(body_obj.get("content"), str) else ""
     ctype = body_obj.get("contentType") if isinstance(body_obj.get("contentType"), str) else ""
+    if sources is not None and "content" in body_obj:
+        sources[msg_id] = {"html": content if ctype.strip().lower() == "html" else ""}
     if not content and isinstance(item.get("bodyPreview"), str):
         content = item["bodyPreview"]
         ctype = "text"
@@ -1566,7 +1598,7 @@ def _fetch_graph(account, limit, cursor=None):
     for item in value:
         if not isinstance(item, dict):
             raise ProviderError("邮件服务返回了无法解析的数据")
-        record, dt = _parse_graph_message(item, account_id)
+        record, dt = _parse_graph_message(item, account_id, account.get("_reader_sources"))
         if record is None:
             raise ProviderError("邮件服务返回了无法解析的数据")
         entries.append((dt, record))
@@ -1613,6 +1645,51 @@ def fetch_inbox(account, limit=30, cached=None, *, cursor=None):
     if provider == "outlook":
         return _fetch_graph(account, limit, cursor)
     return _fetch_imap(account, limit, provider, cached, cursor)
+
+
+def gmail_attachment(account, mid, attachment):
+    url = GMAIL_API_BASE + "/messages/" + quote(mid, safe="") + "/attachments/" + quote(attachment, safe="")
+    data = _api(account, "GET", url, max_bytes=5 * 1024 * 1024)
+    return _b64url_decode(data.get("data"))
+
+
+def graph_inline(account, mid):
+    # Never follow attachment URLs supplied by the message.
+    url = GRAPH_BASE + "/me/messages/" + quote(mid, safe="") + "/attachments"
+    items = _api(account, "GET", url).get("value", [])
+    return {_content_id(part["contentId"]): part["contentBytes"] for part in items
+            if isinstance(part, dict) and part.get("isInline") is True and _content_id(part.get("contentId"))
+            and str(part.get("contentType")).lower().startswith("image/")
+            and isinstance(part.get("contentBytes"), str)}
+
+
+def fetch_reader_source(account, mid):
+    """Upgrade just the selected message. Do not advance the inbox or change read flags."""
+    provider = _account_provider(account)
+    sources = {}
+    if "password" in account:
+        match = re.fullmatch(r"([0-9]{1,10}):([0-9]{1,10})", mid)
+        if not match:
+            return None
+        imap = _imap_login(provider, *_password_credentials(account))
+        try:
+            if imap.select("INBOX", readonly=True)[0] != "OK" or _imap_uidvalidity(imap) != match[1]:
+                return None
+            raw, flags = _imap_fetch_one(imap, match[2].encode("ascii"), limit=5 * 1024 * 1024)
+            _parse_raw_message(raw, mid, account["id"], flags, sources)
+        finally:
+            _imap_close(imap)
+    elif provider == "gmail":
+        url = GMAIL_API_BASE + "/messages/" + quote(mid, safe="") + "?format=full"
+        data = _api(account, "GET", url, max_bytes=MAX_MESSAGE_HTTP_BYTES)
+        _validate_gmail_message(data, mid, True)
+        _parse_gmail_message(data, account["id"], mid, sources)
+    elif provider == "outlook":
+        url = GRAPH_BASE + "/me/messages/" + quote(mid, safe="") + "?$select=id,body"
+        data = _api(account, "GET", url, headers={"Prefer": 'outlook.body-content-type="html"'})
+        if data.get("id") == mid:
+            _parse_graph_message(data, account["id"], sources)
+    return sources.get(mid)
 
 
 def _validate_recipient(to):

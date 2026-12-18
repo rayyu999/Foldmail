@@ -99,6 +99,18 @@ public final class Device {
         if (retired || (cancelled && Thread.currentThread() == loginThread)) throw new IOException();
     }
 
+    public boolean readerVisible() {
+        return visible;
+    }
+
+    public boolean autoImages() {
+        return preferences.getBoolean("autoImages", true);
+    }
+
+    public void setAutoImages(boolean enabled) {
+        preferences.edit().putBoolean("autoImages", enabled).apply();
+    }
+
     public boolean autoReceive() {
         return preferences.getBoolean("autoReceive", true);
     }

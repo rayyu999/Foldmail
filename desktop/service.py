@@ -76,7 +76,7 @@ class DesktopService:
         self.android = platform == "android"
         self.android_google = android_google if self.android else None
         self.session = Mailboxes(vault, self.closed,
-                                 self.android_google.refresh if self.android_google else None)
+                                 self.android_google.refresh if self.android_google else None, rich_mail=self.android)
         self.preferences = preferences
         self.config = config
         self.config_keys = set()
