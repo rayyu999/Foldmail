@@ -39,12 +39,15 @@ GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 MICROSOFT_AUTH_URL = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize"
 MICROSOFT_TOKEN_URL = "https://login.microsoftonline.com/common/oauth2/v2.0/token"
 FOLDMAIL_MICROSOFT_CLIENT_ID = "932cd398-ea7a-4a1d-aac4-fa1d9491e903"
+FOLDMAIL_GOOGLE_CLIENT_ID = (
+    "729164748811-d0cjkgcdfdgjpegtjqfa2sf549kla9gq.apps.googleusercontent.com"
+)
 
-GOOGLE_SCOPES = (
-    "openid email "
+GMAIL_SCOPES = (
     "https://www.googleapis.com/auth/gmail.readonly "
     "https://www.googleapis.com/auth/gmail.send"
 )
+GOOGLE_SCOPES = "openid email " + GMAIL_SCOPES
 MICROSOFT_SCOPES = (
     "offline_access openid email "
     "https://graph.microsoft.com/Mail.Read "
@@ -423,9 +426,13 @@ def _http_json(url, *, data=None, headers=None, method=None, max_bytes=MAX_HTTP_
     return parsed
 
 
-def _oauth_client(provider):
+def _oauth_client(provider, google_desktop=False):
     if provider not in OAUTH_PROVIDERS:
         raise ProviderError("该邮箱服务不支持 OAuth 登录")
+    if google_desktop:
+        if provider != "gmail":
+            raise ProviderError("该邮箱服务不支持内置登录")
+        return FOLDMAIL_GOOGLE_CLIENT_ID, ""
     prefix = "GOOGLE" if provider == "gmail" else "MICROSOFT"
     # A background refresh must see the ID and secret from the same revision.
     with OAUTH_CONFIG_LOCK:
@@ -434,6 +441,9 @@ def _oauth_client(provider):
     # Foldmail is a public PKCE client. Never attach a leftover Web client secret.
     if provider == "outlook" and (not client_id or client_id.lower() == FOLDMAIL_MICROSOFT_CLIENT_ID):
         return FOLDMAIL_MICROSOFT_CLIENT_ID, ""
+    # The built-in desktop ID is not a Web client; never pair it with an env secret.
+    if provider == "gmail" and client_id.lower() == FOLDMAIL_GOOGLE_CLIENT_ID:
+        raise ProviderError("尚未配置 OAuth 应用")
     if not client_id or (provider == "gmail" and not client_secret):
         raise ProviderError("尚未配置 OAuth 应用")
     return client_id, client_secret
@@ -486,10 +496,10 @@ def _pkce_challenge(verifier):
     return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
 
 
-def auth_url(provider, redirect_uri, state, verifier):
+def auth_url(provider, redirect_uri, state, verifier, google_desktop=False):
     if provider not in OAUTH_PROVIDERS:
         raise ProviderError("该邮箱服务不支持 OAuth 登录")
-    client_id, _ = _oauth_client(provider)
+    client_id, _ = _oauth_client(provider, google_desktop)
     _validate_redirect_uri(redirect_uri)
     _validate_state(state)
     _validate_verifier(verifier)
@@ -497,7 +507,7 @@ def auth_url(provider, redirect_uri, state, verifier):
         "client_id": client_id,
         "redirect_uri": redirect_uri,
         "response_type": "code",
-        "scope": SCOPES[provider],
+        "scope": GMAIL_SCOPES if google_desktop else SCOPES[provider],
         "state": state,
         "code_challenge": _pkce_challenge(verifier),
         "code_challenge_method": "S256",
@@ -581,10 +591,10 @@ def _to_int(value, default):
         return default
 
 
-def exchange(provider, redirect_uri, code, verifier):
+def exchange(provider, redirect_uri, code, verifier, google_desktop=False):
     if provider not in OAUTH_PROVIDERS:
         raise ProviderError("该邮箱服务不支持 OAuth 登录")
-    client_id, client_secret = _oauth_client(provider)
+    client_id, client_secret = _oauth_client(provider, google_desktop)
     _validate_redirect_uri(redirect_uri)
     _validate_verifier(verifier)
     if not isinstance(code, str) or not code or len(code) > 4096:
@@ -607,14 +617,23 @@ def exchange(provider, redirect_uri, code, verifier):
     refresh_token = payload.get("refresh_token")
     if not isinstance(refresh_token, str):
         refresh_token = ""
-    id_token = payload.get("id_token")
-    email = _id_token_email(id_token if isinstance(id_token, str) else "")
-    if not email:
-        email = _fetch_userinfo_email(provider, access_token)
+    if google_desktop:
+        # An omitted scope denotes the originally requested grant (RFC 6749 §5.1).
+        granted = payload.get("scope", GMAIL_SCOPES)
+        if not isinstance(granted, str) or not set(GMAIL_SCOPES.split()).issubset(granted.split()):
+            raise ProviderError("请在 Google 授权页允许读取和发送邮件，然后重试。")
+        try:
+            email = _gmail_profile_email(access_token)
+        except _Unauthorized:
+            raise ProviderError("授权已过期，请重新连接邮箱") from None
+    else:
+        email = _id_token_email(payload.get("id_token"))
+        if not email:
+            email = _fetch_userinfo_email(provider, access_token)
     if not _is_valid_email(email):
         raise ProviderError("无法获取邮箱地址，请重新连接邮箱")
     token_type = payload.get("token_type")
-    return {
+    profile = {
         "provider": provider,
         "email": email,
         "access_token": access_token,
@@ -622,12 +641,117 @@ def exchange(provider, redirect_uri, code, verifier):
         "expires_at": time.time() + max(_to_int(payload.get("expires_in"), 3600), 0),
         "token_type": token_type if isinstance(token_type, str) and token_type else "Bearer",
     }
+    if google_desktop:
+        profile["google_auth"] = "desktop"
+    return profile
+
+
+def _google_token_valid(token):
+    return (
+        isinstance(token, str)
+        and 0 < len(token) <= 8192
+        and all(33 <= ord(c) <= 126 for c in token)
+    )
+
+
+def _gmail_profile_email(token):
+    if not _google_token_valid(token):
+        raise ProviderError("登录授权失败，请重新连接邮箱")
+    try:
+        data = _http_json(
+            GMAIL_API_BASE + "/profile",
+            headers={"Authorization": "Bearer " + token},
+            method="GET",
+            max_bytes=TOKEN_MAX_BYTES,
+        )
+    except _TooLarge:
+        raise ProviderError("邮件服务返回了无法解析的数据") from None
+    email = data.get("emailAddress")
+    if not isinstance(email, str) or not _is_valid_email(email.strip()):
+        raise ProviderError("邮件服务返回了无法解析的数据")
+    return email.strip()
+
+
+def _verified_android_profile(token, expected_email):
+    if not isinstance(expected_email, str) or not _is_valid_email(expected_email.strip()):
+        raise ProviderError("邮箱地址格式不正确")
+    email = _gmail_profile_email(token)
+    if email.lower() != expected_email.strip().lower():
+        raise ProviderError("Google 账号与当前邮箱不一致，请重新连接邮箱")
+    return {
+        "provider": "gmail",
+        "email": email,
+        "access_token": token,
+        "expires_at": time.time() + 3600,
+        "token_type": "Bearer",
+        "google_auth": "android",
+    }
+
+
+def google_android_profile(token, expected_email):
+    try:
+        return _verified_android_profile(token, expected_email)
+    except _Unauthorized:
+        raise ProviderError("授权已过期，请重新连接邮箱") from None
+
+
+def _android_request_token(account, email, stale):
+    callback = account.get("_google_token")
+    if not callable(callback):
+        raise ProviderError("授权已过期，请重新连接邮箱")
+    try:
+        token = callback(email, stale)
+    except ProviderError:
+        raise
+    except Exception:
+        raise ProviderError("授权已过期，请重新连接邮箱") from None
+    if not _google_token_valid(token):
+        raise ProviderError("授权已过期，请重新连接邮箱")
+    return token
+
+
+def _android_access_token(account, force):
+    email = account.get("email")
+    if not isinstance(email, str) or not _is_valid_email(email):
+        raise ProviderError("账号凭据不完整，请重新连接邮箱")
+    token = account.get("access_token")
+    if not force and isinstance(token, str) and token:
+        expires_at = account.get("expires_at")
+        try:
+            exp = float(expires_at)
+        except (TypeError, ValueError):
+            exp = 0.0
+        if exp > 0 and time.time() < exp - 60:
+            return token
+    stale = token if force and isinstance(token, str) and token else ""
+    if force:
+        account.pop("access_token", None)
+        account["expires_at"] = 0
+    retry = not force
+    while True:
+        new_token = _android_request_token(account, email, stale)
+        try:
+            profile = _verified_android_profile(new_token, email)
+        except _Unauthorized:
+            if not retry:
+                raise ProviderError("授权已过期，请重新连接邮箱") from None
+            retry = False
+            # Clear this exact rejected token from the Play services cache.
+            stale = new_token
+            account.pop("access_token", None)
+            account["expires_at"] = 0
+            continue
+        account["access_token"] = new_token
+        account["expires_at"] = profile["expires_at"]
+        return new_token
 
 
 def _get_access_token(account, force=False):
     provider = account.get("provider")
     if provider not in OAUTH_PROVIDERS:
         raise ProviderError("不支持的邮箱服务")
+    if provider == "gmail" and account.get("google_auth") == "android":
+        return _android_access_token(account, force)
     token = account.get("access_token")
     if not force and isinstance(token, str) and token:
         expires_at = account.get("expires_at")
@@ -640,7 +764,8 @@ def _get_access_token(account, force=False):
     refresh_token = account.get("refresh_token")
     if not isinstance(refresh_token, str) or not refresh_token:
         raise ProviderError("授权已过期，请重新连接邮箱")
-    client_id, client_secret = _oauth_client(provider)
+    google_desktop = provider == "gmail" and account.get("google_auth") == "desktop"
+    client_id, client_secret = _oauth_client(provider, google_desktop)
     form = {
         "grant_type": "refresh_token",
         "refresh_token": refresh_token,

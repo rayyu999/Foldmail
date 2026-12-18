@@ -1,7 +1,7 @@
 name: Windows installer
 on:
   push:
-    branches: [main, 'feat/check-updates', 'feat/windows-desktop', 'release/*']
+    branches: [main, 'feat/gmail-sign-in', 'feat/check-updates', 'feat/windows-desktop', 'release/*']
   pull_request:
   workflow_dispatch:
 permissions:
@@ -46,7 +46,7 @@ jobs:
             }
             Write-Host "$($binary.Name) version $version"
           }
-      - name: Install, check Outlook sign-in in WebView2, restore offline, uninstall
+      - name: Install, check Gmail and Outlook sign-in in WebView2, restore offline, uninstall
         run: python tests/windows_smoke.py
       - uses: actions/upload-artifact@v4
         with:

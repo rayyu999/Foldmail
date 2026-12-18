@@ -1,0 +1,5 @@
+<resources>
+    <!-- Public Android OAuth client for com.foldmail.android; Google verifies package + signing certificate.
+         Never pass this to AuthorizationRequest as a server/Web client ID. -->
+    <string name="google_oauth_android_client_id" translatable="false">729164748811-388hvi18n77cfudhphnei7pol2u9ncd6.apps.googleusercontent.com</string>
+</resources>

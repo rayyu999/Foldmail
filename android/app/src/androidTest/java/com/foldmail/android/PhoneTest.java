@@ -1,9 +1,15 @@
 package com.foldmail.android;
 
 import android.annotation.TargetApi;
+import android.accounts.Account;
+import android.accounts.AccountManager;
+import android.app.Activity;
 import android.app.Instrumentation;
+import android.app.PendingIntent;
 import android.content.ContentResolver;
 import android.content.ContentUris;
+import android.content.Context;
+import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
@@ -16,6 +22,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import com.chaquo.python.Python;
 
+import org.json.JSONObject;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import java.io.File;
@@ -23,9 +30,18 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.Assert.*;
@@ -192,6 +208,307 @@ public class PhoneTest {
                         .delete(item, null, null);
             }
             new File(temp).delete();
+        }
+    }
+
+    private static final class FakeGoogleGateway implements GoogleAuth.Gateway {
+        final ArrayBlockingQueue<Integer> chooserRequests = new ArrayBlockingQueue<>(8);
+        final ArrayBlockingQueue<Integer> authRequests = new ArrayBlockingQueue<>(8);
+        final List<String> cleared = Collections.synchronizedList(new ArrayList<>());
+        final List<Account> accounts = Collections.synchronizedList(new ArrayList<>());
+        final List<List<String>> scopesSeen = Collections.synchronizedList(new ArrayList<>());
+        final List<String> log = Collections.synchronizedList(new ArrayList<>());
+        final AtomicInteger intentCalls = new AtomicInteger();
+        volatile boolean available = true;
+        volatile boolean echoAccount;
+        volatile String clearError;
+        volatile String launchError;
+        volatile GoogleAuth.Result authorizeResult = GoogleAuth.Result.error("failed");
+        volatile GoogleAuth.Result intentResult = GoogleAuth.Result.error("failed");
+        volatile CyclicBarrier authorizeBarrier;
+
+        @Override public boolean available(Context context) {
+            log.add("available");
+            return available;
+        }
+
+        @Override public String clearToken(Context context, String token, long timeoutMs) {
+            log.add("clear");
+            cleared.add(token);
+            return clearError;
+        }
+
+        @Override public GoogleAuth.Result authorize(Context context, Account account, List<String> scopes,
+                                                    long timeoutMs) {
+            log.add("authorize");
+            accounts.add(account);
+            scopesSeen.add(new ArrayList<>(scopes));
+            CyclicBarrier barrier = authorizeBarrier;
+            if (barrier != null) {
+                try {
+                    barrier.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException failure) {
+                    Thread.currentThread().interrupt();
+                } catch (Exception failure) {
+                    // Keep going so a concurrency regression still fails an assertion.
+                }
+            }
+            if (echoAccount) {
+                return GoogleAuth.Result.token("token-" + account.name,
+                        Arrays.asList(GoogleAuth.SCOPE_READ, GoogleAuth.SCOPE_SEND), account.name);
+            }
+            return authorizeResult;
+        }
+
+        @Override public GoogleAuth.Result fromIntent(Context context, Intent data) {
+            log.add("fromIntent");
+            intentCalls.incrementAndGet();
+            return intentResult;
+        }
+
+        @Override public Intent chooserIntent() {
+            log.add("chooserIntent");
+            return new Intent("com.foldmail.test.CHOOSER");
+        }
+
+        @Override public String startChooser(Activity activity, Intent intent, int requestCode) {
+            log.add("startChooser");
+            chooserRequests.offer(requestCode);
+            return launchError;
+        }
+
+        @Override public String startAuthorization(Activity activity, PendingIntent pending, int requestCode) {
+            log.add("startAuthorization");
+            authRequests.offer(requestCode);
+            return launchError;
+        }
+    }
+
+    private static Device deviceOf(ActivityScenario<MainActivity> screen) {
+        AtomicReference<Device> device = new AtomicReference<>();
+        screen.onActivity(activity -> device.set(MailSession.attach(activity).device));
+        return device.get();
+    }
+
+    private static Intent accountIntent(String email) {
+        Intent data = new Intent();
+        data.putExtra(AccountManager.KEY_ACCOUNT_NAME, email);
+        data.putExtra(AccountManager.KEY_ACCOUNT_TYPE, "com.google");
+        return data;
+    }
+
+    private static PendingIntent pendingIntent(Activity activity) {
+        return PendingIntent.getActivity(activity, 0, new Intent(activity, MainActivity.class),
+                PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    private static void deliver(ActivityScenario<MainActivity> screen, int requestCode, int resultCode,
+                                Intent data) {
+        screen.onActivity(activity -> activity.onActivityResult(requestCode, resultCode, data));
+    }
+
+    @Test public void googleTokenSilentRenewalPinsAccountAndNeverOpensUi() throws Exception {
+        try (ActivityScenario<MainActivity> screen = ActivityScenario.launch(MainActivity.class)) {
+            await(screen, "window.Foldmail?.snapshot().welcome");
+            assertEquals("729164748811-388hvi18n77cfudhphnei7pol2u9ncd6.apps.googleusercontent.com",
+                    InstrumentationRegistry.getInstrumentation().getTargetContext()
+                            .getString(R.string.google_oauth_android_client_id));
+            Device device = deviceOf(screen);
+            AtomicReference<Activity> current = new AtomicReference<>();
+            screen.onActivity(current::set);
+            FakeGoogleGateway fake = new FakeGoogleGateway();
+            GoogleAuth.Gateway previousGateway = device.googleAuth.gateway;
+            long previousTimeout = device.googleAuth.timeoutMs;
+            try {
+                device.googleAuth.gateway = fake;
+                device.googleAuth.timeoutMs = 5000;
+                fake.authorizeResult = GoogleAuth.Result.token("fresh-token",
+                        Arrays.asList(GoogleAuth.SCOPE_READ, GoogleAuth.SCOPE_SEND), "pinned@example.org");
+                JSONObject ok = new JSONObject(device.googleToken("pinned@example.org", "stale-token", false));
+                assertEquals("pinned@example.org", ok.getString("email"));
+                assertEquals("fresh-token", ok.getString("token"));
+                assertEquals(1, fake.cleared.size());
+                assertEquals("stale-token", fake.cleared.get(0));
+                assertEquals(1, fake.accounts.size());
+                assertEquals("pinned@example.org", fake.accounts.get(0).name);
+                assertEquals("com.google", fake.accounts.get(0).type);
+                assertEquals(Arrays.asList(GoogleAuth.SCOPE_READ, GoogleAuth.SCOPE_SEND),
+                        fake.scopesSeen.get(0));
+                assertTrue(fake.log.indexOf("clear") < fake.log.indexOf("authorize"));
+                assertTrue(fake.chooserRequests.isEmpty());
+                assertTrue(fake.authRequests.isEmpty());
+                assertFalse(fake.log.contains("chooserIntent"));
+                assertFalse(fake.log.contains("startChooser"));
+                assertFalse(fake.log.contains("startAuthorization"));
+
+                fake.authorizeResult = GoogleAuth.Result.resolution(pendingIntent(current.get()));
+                JSONObject resolution = new JSONObject(device.googleToken("pinned@example.org", "", false));
+                assertEquals("reauthorize", resolution.getString("error"));
+                assertFalse(resolution.has("token"));
+                assertTrue(fake.authRequests.isEmpty());
+                assertFalse(fake.log.contains("startAuthorization"));
+
+                fake.authorizeResult = GoogleAuth.Result.token("incomplete-token",
+                        Collections.singletonList(GoogleAuth.SCOPE_READ), "pinned@example.org");
+                JSONObject incomplete = new JSONObject(device.googleToken("pinned@example.org", "", false));
+                assertEquals("reauthorize", incomplete.getString("error"));
+                assertFalse(incomplete.has("token"));
+
+                fake.authorizeResult = GoogleAuth.Result.token("wrong-token",
+                        Arrays.asList(GoogleAuth.SCOPE_READ, GoogleAuth.SCOPE_SEND), "other@example.org");
+                JSONObject mismatch = new JSONObject(device.googleToken("pinned@example.org", "", false));
+                assertEquals("failed", mismatch.getString("error"));
+                assertFalse(mismatch.has("token"));
+
+                fake.available = false;
+                JSONObject unavailable = new JSONObject(device.googleToken("pinned@example.org", "", false));
+                assertEquals("unavailable", unavailable.getString("error"));
+                fake.available = true;
+
+                fake.clearError = "private-sdk-detail";
+                JSONObject sanitized = new JSONObject(device.googleToken("pinned@example.org", "stale", false));
+                assertEquals("failed", sanitized.getString("error"));
+                assertFalse(sanitized.toString().contains("private-sdk-detail"));
+            } finally {
+                device.googleAuth.gateway = previousGateway;
+                device.googleAuth.timeoutMs = previousTimeout;
+            }
+        }
+    }
+
+    @Test public void googleTokenInteractiveHandlesCancelTimeoutAndRecreation() throws Exception {
+        try (ActivityScenario<MainActivity> screen = ActivityScenario.launch(MainActivity.class)) {
+            await(screen, "window.Foldmail?.snapshot().welcome");
+            Device device = deviceOf(screen);
+            AtomicReference<Activity> current = new AtomicReference<>();
+            screen.onActivity(current::set);
+            FakeGoogleGateway fake = new FakeGoogleGateway();
+            GoogleAuth.Gateway previousGateway = device.googleAuth.gateway;
+            long previousTimeout = device.googleAuth.timeoutMs;
+            ExecutorService pool = Executors.newCachedThreadPool();
+            try {
+                device.googleAuth.gateway = fake;
+                device.googleAuth.timeoutMs = 10000;
+
+                Future<String> chooserCancel = pool.submit(() -> device.googleToken("", "", true));
+                Integer cancelCode = fake.chooserRequests.poll(5, TimeUnit.SECONDS);
+                assertNotNull(cancelCode);
+                deliver(screen, cancelCode, Activity.RESULT_CANCELED, null);
+                assertEquals("cancelled",
+                        new JSONObject(chooserCancel.get(5, TimeUnit.SECONDS)).getString("error"));
+                assertTrue(fake.accounts.isEmpty());
+                assertFalse(fake.log.contains("authorize"));
+
+                device.googleAuth.timeoutMs = 800;
+                Future<String> chooserTimeout = pool.submit(() -> device.googleToken("", "", true));
+                Integer timeoutCode = fake.chooserRequests.poll(5, TimeUnit.SECONDS);
+                assertNotNull(timeoutCode);
+                long started = SystemClock.elapsedRealtime();
+                assertEquals("timeout",
+                        new JSONObject(chooserTimeout.get(5, TimeUnit.SECONDS)).getString("error"));
+                assertTrue(SystemClock.elapsedRealtime() - started < 4000);
+                deliver(screen, timeoutCode, Activity.RESULT_OK, accountIntent("late@example.org"));
+                assertTrue(fake.accounts.isEmpty());
+
+                device.googleAuth.timeoutMs = 10000;
+                fake.authorizeResult = GoogleAuth.Result.resolution(pendingIntent(current.get()));
+                fake.intentResult = GoogleAuth.Result.token("interactive-token",
+                        Arrays.asList(GoogleAuth.SCOPE_READ, GoogleAuth.SCOPE_SEND), "chosen@example.org");
+                Future<String> interactive = pool.submit(() -> device.googleToken("", "", true));
+                Integer pickCode = fake.chooserRequests.poll(5, TimeUnit.SECONDS);
+                assertNotNull(pickCode);
+                deliver(screen, pickCode, Activity.RESULT_OK, accountIntent("chosen@example.org"));
+                Integer authCode = fake.authRequests.poll(5, TimeUnit.SECONDS);
+                assertNotNull(authCode);
+                assertEquals(1, fake.accounts.size());
+                assertEquals("chosen@example.org", fake.accounts.get(0).name);
+                assertEquals("com.google", fake.accounts.get(0).type);
+                assertEquals(Arrays.asList(GoogleAuth.SCOPE_READ, GoogleAuth.SCOPE_SEND),
+                        fake.scopesSeen.get(0));
+                screen.recreate();
+                deliver(screen, authCode, Activity.RESULT_OK, new Intent("com.foldmail.test.RESULT"));
+                JSONObject success = new JSONObject(interactive.get(5, TimeUnit.SECONDS));
+                assertEquals("chosen@example.org", success.getString("email"));
+                assertEquals("interactive-token", success.getString("token"));
+                assertEquals(1, fake.intentCalls.get());
+
+                Future<String> cancelled = pool.submit(
+                        () -> device.googleToken("pinned@example.org", "", true));
+                Integer pinnedCode = fake.authRequests.poll(5, TimeUnit.SECONDS);
+                assertNotNull(pinnedCode);
+                assertEquals("pinned@example.org", fake.accounts.get(fake.accounts.size() - 1).name);
+                device.cancelled = true;
+                assertEquals("cancelled",
+                        new JSONObject(cancelled.get(5, TimeUnit.SECONDS)).getString("error"));
+                assertEquals(1, fake.intentCalls.get());
+            } finally {
+                device.cancelled = false;
+                device.googleAuth.gateway = previousGateway;
+                device.googleAuth.timeoutMs = previousTimeout;
+                pool.shutdownNow();
+            }
+        }
+    }
+
+    @Test public void googleTokenConcurrentAccountsAndActivityExitStayIsolated() throws Exception {
+        ActivityScenario<MainActivity> screen = ActivityScenario.launch(MainActivity.class);
+        FakeGoogleGateway fake = new FakeGoogleGateway();
+        ExecutorService pool = Executors.newCachedThreadPool();
+        GoogleAuth.Gateway previousGateway = null;
+        long previousTimeout = 0;
+        AtomicReference<Device> deviceRef = new AtomicReference<>();
+        boolean closed = false;
+        try {
+            await(screen, "window.Foldmail?.snapshot().welcome");
+            Device device = deviceOf(screen);
+            deviceRef.set(device);
+            AtomicReference<Activity> current = new AtomicReference<>();
+            screen.onActivity(current::set);
+            previousGateway = device.googleAuth.gateway;
+            previousTimeout = device.googleAuth.timeoutMs;
+            device.googleAuth.gateway = fake;
+            device.googleAuth.timeoutMs = 15000;
+
+            fake.echoAccount = true;
+            fake.authorizeBarrier = new CyclicBarrier(2);
+            Future<String> first = pool.submit(
+                    () -> device.googleToken("a@example.org", "stale-a", false));
+            Future<String> second = pool.submit(
+                    () -> device.googleToken("b@example.org", "stale-b", false));
+            JSONObject one = new JSONObject(first.get(5, TimeUnit.SECONDS));
+            JSONObject two = new JSONObject(second.get(5, TimeUnit.SECONDS));
+            assertEquals("a@example.org", one.getString("email"));
+            assertEquals("token-a@example.org", one.getString("token"));
+            assertEquals("b@example.org", two.getString("email"));
+            assertEquals("token-b@example.org", two.getString("token"));
+            assertTrue(fake.cleared.contains("stale-a"));
+            assertTrue(fake.cleared.contains("stale-b"));
+            assertFalse(fake.log.contains("startChooser"));
+            assertFalse(fake.log.contains("startAuthorization"));
+
+            fake.echoAccount = false;
+            fake.authorizeBarrier = null;
+            fake.authorizeResult = GoogleAuth.Result.resolution(pendingIntent(current.get()));
+            Future<String> exiting = pool.submit(
+                    () -> device.googleToken("pinned@example.org", "", true));
+            assertNotNull(fake.authRequests.poll(5, TimeUnit.SECONDS));
+            screen.close();
+            closed = true;
+            assertEquals("cancelled",
+                    new JSONObject(exiting.get(5, TimeUnit.SECONDS)).getString("error"));
+        } finally {
+            if (!closed) {
+                try {
+                    screen.close();
+                } catch (RuntimeException ignored) { /* Scenario already finished. */ }
+            }
+            pool.shutdownNow();
+            Device device = deviceRef.get();
+            if (device != null) {
+                device.cancelled = false;
+                device.googleAuth.gateway = previousGateway;
+                device.googleAuth.timeoutMs = previousTimeout;
+            }
         }
     }
 

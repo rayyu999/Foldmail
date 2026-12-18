@@ -183,6 +183,38 @@ class MailboxTest(unittest.TestCase):
         self.assertFalse(result["account"]["remembered"])
         self.assertEqual(self.vault.files, {})
 
+    def test_builtin_and_previous_web_google_profiles_keep_their_own_refresh_identity(self):
+        accounts = []
+        for mode in ("desktop", "web"):
+            profile = dict(provider="gmail", email=mode + "@example.org",
+                           refresh_token=mode + "-refresh", access_token="private-access")
+            if mode == "desktop":
+                profile["google_auth"] = "desktop"
+            with patch.object(self.service, "login", return_value=profile):
+                public = self.request("oauth", {"provider": "gmail", "remember": True})["account"]
+            self.assertNotIn("google_auth", public)
+            accounts.append(public["id"])
+        self.assertNotIn("private-access", json.dumps(self.vault.files))
+        self.start()
+        with patch.dict("os.environ", GOOGLE_CLIENT_ID="own-web", GOOGLE_CLIENT_SECRET="own-secret"), patch.object(
+                providers, "_token_request", return_value={"access_token": "new-access"}) as refresh:
+            for key in accounts:
+                providers._get_access_token(self.service.session.accounts[key].profile)
+        desktop, web = [call.args[1] for call in refresh.call_args_list]
+        self.assertEqual(desktop["client_id"], providers.FOLDMAIL_GOOGLE_CLIENT_ID)
+        self.assertNotIn("client_secret", desktop)
+        self.assertEqual(web["client_id"], "own-web")
+        self.assertEqual(web["client_secret"], "own-secret")
+
+    def test_desktop_does_not_accept_android_grant_without_system_broker(self):
+        key = self.connect()
+        profile = self.vault.files[key]["profile"]
+        profile.update(provider="gmail", google_auth="android")
+        profile.pop("password")
+        session = self.start()
+        self.assertEqual(session["accounts"], [])
+        self.assertTrue(session["storageWarning"])
+
     def test_no_stale_sync_after_removal(self):
         key = self.connect()
         req = {"accountId": key}

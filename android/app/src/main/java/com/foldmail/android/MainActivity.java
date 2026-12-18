@@ -1,6 +1,7 @@
 package com.foldmail.android;
 
 import android.app.Activity;
+import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.net.Uri;
@@ -209,6 +210,11 @@ public final class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() { goBack(); }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (session != null) session.device.googleAuth.onResult(requestCode, resultCode, data);
+    }
 
     @Override protected void onPause() {
         if (web != null) web.onPause();

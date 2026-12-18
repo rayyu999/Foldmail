@@ -100,7 +100,7 @@
   }
 
   function subtitle(id, provider) {
-    if (id === "gmail") return android ? "使用 Google 应用专用密码" : "Google 登录或应用专用密码";
+    if (id === "gmail") return android ? "使用系统 Google 账号登录" : "Google 登录或应用专用密码";
     if (provider.type) return "使用 " + provider.type + " 登录";
     return id === "icloud" ? "使用 App 专用密码" : "使用邮箱授权码";
   }
@@ -165,8 +165,19 @@
     return wrap;
   }
 
+  // Guide for a self-provided Web client; the built-in client needs none of it.
+  function clientHelp(provider, settings) {
+    const help = node("ol", "steps");
+    help.append(node("li", "", provider.guide), node("li", "", "将以下地址登记为重定向地址。"),
+      node("code", "code", callback),
+      node("li", "", settings.desktop
+        ? "打开配置文件，填写下列项目。保存后点击“重新读取配置”。"
+        : "将 .env.example 复制为 .env。填写下列配置，然后重启 Foldmail。"),
+      node("code", "code", "GOOGLE_CLIENT_ID\nGOOGLE_CLIENT_SECRET"));
+    return [help, link("打开 " + provider.type + " 控制台", provider.url)];
+  }
+
   function setup(id, appPassword = false, reconnect = null, rememberChoice = true) {
-    if (android && id === "gmail") appPassword = true;
     const provider = appPassword ? {
       title: "Gmail", placeholder: "name@gmail.com", url: "https://myaccount.google.com/apppasswords",
       guide: android ? "开启 Google 账号的两步验证，为 Foldmail 创建一个 16 位应用专用密码。部分组织账号无法使用此功能。"
@@ -174,11 +185,13 @@
     } : providers.get(id);
     const settings = box.settings();
     const googleLogin = id === "gmail" && !appPassword;
+    // Android authorizes through the system account; a desktop without the built-in client falls back to the setup guide.
+    const configured = id !== "gmail" || android || settings.oauth.gmail;
     // 浏览器入口始终是临时连接；重新授权沿用原来的保存选项。
     const saved = () => settings.desktop ? rememberBox(!!reconnect,
       reconnect ? !!reconnect.remembered : rememberChoice) : null;
     const body = screen((reconnect ? "重新授权 " : "添加 ") + provider.title,
-      reconnect ? manage : appPassword && !android ? () => setup(id, false, null, shouldSave()) : add);
+      reconnect ? manage : appPassword ? () => setup(id, false, null, shouldSave()) : add);
     const shouldSave = () => settings.desktop && (reconnect ? !!reconnect.remembered
       : (body.querySelector("#fm-remember")?.checked ?? rememberChoice));
     const error = node("p", "error");
@@ -193,15 +206,8 @@
         ? "现在无法连接真实邮箱。请关闭 Foldmail 后重新打开再试。"
         : "要连接真实邮箱，请在“应用程序”中打开 Foldmail.app。也可以使用已启动的本机服务。"));
       if (!win && !android) body.append(link("打开已启动的本机服务", "http://localhost:8765/"));
-    } else if (googleLogin && !settings.oauth.gmail) {
-      const help = node("ol", "steps");
-      help.append(node("li", "", provider.guide), node("li", "", "将以下地址登记为重定向地址。"),
-        node("code", "code", callback),
-        node("li", "", settings.desktop
-          ? "打开配置文件，填写下列项目。保存后点击“重新读取配置”。"
-          : "将 .env.example 复制为 .env。填写下列配置，然后重启 Foldmail。"),
-        node("code", "code", "GOOGLE_CLIENT_ID\nGOOGLE_CLIENT_SECRET"));
-      body.append(row(id, "配置官方 OAuth 登录", "仅需设置一次"), help, link("打开 " + provider.type + " 控制台", provider.url));
+    } else if (googleLogin && !configured) {
+      body.append(row(id, "配置官方 OAuth 登录", "仅需设置一次"), ...clientHelp(provider, settings));
     } else if (provider.type) {
       const action = button("使用 " + provider.type + " 继续", () => {
         submit(action, error, async () => {
@@ -227,10 +233,12 @@
       cancel.hidden = true;
       body.append(row(id, provider.title, "官方授权登录"),
         note("Foldmail 需要读取和发送邮件的权限。授权后会先显示最新邮件，向下滚动可加载更早的邮件。"),
-        note(android ? "将在系统浏览器中登录。授权成功后，请切回 Foldmail 查看收件箱。"
+        note(android && id === "gmail" ? "将打开系统的 Google 账号选择器，授权后直接回到收件箱，无需输入密码。"
+          : android ? "将在系统浏览器中登录。授权成功后，请切回 Foldmail 查看收件箱。"
           : settings.desktop ? "将在默认浏览器中登录。完成后，应用会自动回到收件箱。"
           : "登录跳转会重新加载页面。请先保存需要保留的本地内容。"));
-      if (reconnect) body.append(note("请在浏览器中登录同一个邮箱（" + reconnect.email + "）。已保存的邮件和本机标记会保留。"));
+      if (reconnect) body.append(note((android && id === "gmail" ? "请选择同一个 Google 账号（" : "请在浏览器中登录同一个邮箱（") +
+        reconnect.email + "）。已保存的邮件和本机标记会保留。"));
       const choice = saved();
       if (choice) body.append(choice);
       body.append(action, cancel);
@@ -268,12 +276,13 @@
       if (!reconnect) email.focus();
     }
     if (googleLogin && settings.available) {
+      if (android) body.append(note("这台设备没有 Google Play 服务时，可以改用应用专用密码。"));
       const alternate = button("使用 Google 应用专用密码", () => setup(id, true, reconnect, shouldSave()),
-        settings.oauth.gmail ? "secondary" : "primary");
-      if (settings.oauth.gmail) body.append(alternate);
+        configured ? "secondary" : "primary");
+      if (configured) body.append(alternate);
       else body.prepend(alternate, note("已开启两步验证且支持应用专用密码的账号可直接连接。也可以配置下方的 Google 登录。"));
     }
-    if (googleLogin && settings.available && settings.desktop) {
+    if (googleLogin && settings.available && settings.desktop && !android) {
       const controls = node("div", "config-actions");
       const reload = button("重新读取配置", () => {
         submit(reload, error, async () => {
@@ -290,7 +299,16 @@
       controls.append(button("打开配置文件", () => {
         window.foldmailRequest("editConfiguration").catch(e => { error.textContent = e.message; });
       }), reload);
-      body.append(controls);
+      if (!configured) {
+        body.append(controls);
+      } else {
+        // 普通用户无需看到开发者配置；自配 Web 客户端的入口折叠在这里。
+        const advanced = node("details", "advanced");
+        advanced.append(node("summary", "", "高级"),
+          note("Foldmail 默认使用内置客户端登录。如需改用自己的 Google Web 客户端，可在此配置。"),
+          ...clientHelp(provider, settings), controls);
+        body.append(advanced);
+      }
     }
     body.append(error);
     if (!settings.hosted) body.append(demo);

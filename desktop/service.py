@@ -38,12 +38,13 @@ class Callback(BaseHTTPRequestHandler):
     def do_GET(self):
         try:
             target = urlsplit(self.path)
-            params = parse_qs(target.query, max_num_fields=32)
+            params = parse_qs(target.query, keep_blank_values=True, max_num_fields=32)
         except ValueError:
             self.send_error(400)
             return
-        valid = (self.headers.get("Host") == f"localhost:{self.server.server_port}"
-                 and target.path == "/oauth/callback" and len(params.get("state", [])) == 1
+        valid = (self.headers.get_all("Host") == [self.server.callback.netloc]
+                 and not target.scheme and not target.netloc and not target.fragment
+                 and target.path == (self.server.callback.path or "/") and len(params.get("state", [])) == 1
                  and secrets.compare_digest(params["state"][0].encode(), self.server.state.encode())
                  and time.monotonic() <= self.server.deadline)
         if valid:
@@ -65,14 +66,17 @@ class Callback(BaseHTTPRequestHandler):
 
 class DesktopService:
     def __init__(self, open_url, port=8765, vault=None, preferences=None, config=None, cancelled=None,
-                 platform=None, save_update=None):
+                 platform=None, save_update=None, android_google=None):
         self.open_url = open_url
         self.port = port
         self.login_lock = threading.Lock()
         self.cancel_login = threading.Event()
         self.device_cancelled = cancelled
         self.closed = threading.Event()
-        self.session = Mailboxes(vault, self.closed)
+        self.android = platform == "android"
+        self.android_google = android_google if self.android else None
+        self.session = Mailboxes(vault, self.closed,
+                                 self.android_google.refresh if self.android_google else None)
         self.preferences = preferences
         self.config = config
         self.config_keys = set()
@@ -82,12 +86,17 @@ class DesktopService:
         return (self.closed.is_set() or self.cancel_login.is_set()
                 or (self.device_cancelled is not None and self.device_cancelled()))
 
+    def oauth_options(self):
+        # The browser-only server still requires an explicitly configured Web client.
+        return {"gmail": not self.android or self.android_google is not None,
+                "outlook": providers.configured("outlook")}
+
     def reload_configuration(self):
         app.require(self.config is not None)
         app.require(self.login_lock.acquire(blocking=False), "请先完成或取消当前登录。")
         try:
             app.load_config(self.config, managed=self.config_keys)
-            return {"oauth": {p: providers.configured(p) for p in app.OAUTH}}
+            return {"oauth": self.oauth_options()}
         except (OSError, ValueError):
             raise app.RequestError("无法读取配置。请确认已保存 UTF-8 纯文本文件。") from None
         finally:
@@ -106,7 +115,7 @@ class DesktopService:
         if method == "session":
             with self.session.lock:
                 accounts = [box.public() for box in self.session.accounts.values()]
-            return {"accounts": accounts, "oauth": {p: providers.configured(p) for p in app.OAUTH},
+            return {"accounts": accounts, "oauth": self.oauth_options(),
                     "storageWarning": self.session.warning,
                     "autoReceive": self.preferences is None or not self.preferences.boolForKey_("PauseAutoReceive")}
         if method == "autoReceive":
@@ -132,12 +141,21 @@ class DesktopService:
             return {}
         if method == "oauth":
             provider = app.text(data, "provider", 20)
-            app.require(provider in app.OAUTH and providers.configured(provider), "请先配置官方登录。")
+            app.require(self.oauth_options().get(provider), "此邮箱的官方登录不可用。")
             app.require(self.login_lock.acquire(blocking=False), "请先完成或取消上一次登录。")
             try:
                 self.cancel_login.clear()
                 app.require(not self.login_cancelled(), "已取消授权。")
-                profile = self.login(provider)
+                if provider == "gmail" and self.android:
+                    email = ""
+                    if data.get("reconnectId"):
+                        with self.session.lock:
+                            old = self.session.accounts.get(app.text(data, "reconnectId", 128))
+                            app.require(old and old.profile["provider"] == "gmail", "原邮箱已断开。")
+                            email = old.profile["email"]
+                    profile = self.android_google.login(email)
+                else:
+                    profile = self.login(provider)
                 with self.session.lock:
                     app.require(not self.login_cancelled(), "已取消授权。")
                     return self.session.connect(profile, data)
@@ -149,25 +167,31 @@ class DesktopService:
         return self.session.request(method, data)
 
     def login(self, provider):
+        builtin = provider == "gmail" and not providers.configured("gmail")
+        options = {"google_desktop": True} if builtin else {}
         try:
-            listener = HTTPServer(("127.0.0.1", self.port), Callback)
+            listener = HTTPServer(("127.0.0.1", 0 if builtin else self.port), Callback)
         except OSError:
+            if builtin:
+                raise app.RequestError("无法打开 Google 登录回调端口，请稍后重试。") from None
             raise app.RequestError("登录回调端口 8765 正在使用。请关闭旧版 Foldmail 本机服务后重试。") from None
         with listener:
-            callback = f"http://localhost:{listener.server_port}/oauth/callback"
+            callback = (f"http://127.0.0.1:{listener.server_port}" if builtin
+                        else f"http://localhost:{listener.server_port}/oauth/callback")
+            listener.callback = urlsplit(callback)
             listener.timeout = 0.25
             listener.state = secrets.token_urlsafe(32)
             listener.deadline = time.monotonic() + app.OAUTH_TTL
             listener.code = None
             verifier = secrets.token_urlsafe(64)
-            self.open_url(providers.auth_url(provider, callback, listener.state, verifier))
+            self.open_url(providers.auth_url(provider, callback, listener.state, verifier, **options))
             while listener.code is None and time.monotonic() < listener.deadline:
                 app.require(not self.login_cancelled(), "已取消授权。")
                 listener.handle_request()
             code = listener.code
         app.require(code is not None, "登录超时。请重试。")
         app.require(code and not self.login_cancelled(), "已取消授权。")
-        profile = providers.exchange(provider, callback, code, verifier)
+        profile = providers.exchange(provider, callback, code, verifier, **options)
         app.require(not self.login_cancelled(), "已取消授权。")
         return profile
 

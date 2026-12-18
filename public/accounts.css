@@ -29,7 +29,7 @@ dialog.fm-dialog::backdrop { background: #182d4a52; backdrop-filter: blur(3px); 
 .fm-dialog .fm-name { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
 .fm-dialog .fm-caption { color: #6b778a; font-size: 12px; }
 .fm-dialog .fm-chevron { font-size: 24px; color: #8692a5; }
-.fm-dialog .fm-link, .fm-dialog .fm-guide summary { color: #225fcf; text-decoration: none; font-size: 13px; cursor: pointer; }
+.fm-dialog .fm-link, .fm-dialog .fm-guide summary, .fm-dialog .fm-advanced summary { color: #225fcf; text-decoration: none; font-size: 13px; cursor: pointer; }
 .fm-dialog .fm-link:hover { text-decoration: underline; }
 .fm-dialog .fm-primary, .fm-dialog .fm-secondary, .fm-dialog .fm-danger {
   display: flex; justify-content: center; align-items: center; width: 100%; border-radius: 9px; font-weight: 550; padding: 10px 14px;
@@ -61,6 +61,7 @@ dialog.fm-dialog::backdrop { background: #182d4a52; backdrop-filter: blur(3px); 
 .fm-dialog .fm-account { display: grid; gap: 6px; min-width: 0; }
 .fm-dialog .fm-remember { display: grid; gap: 6px; }
 .fm-dialog .fm-config-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.fm-dialog .fm-advanced > :not(summary) { margin-top: 12px; }
 .fm-dialog .fm-input[readonly] { background: #f3f6fa; color: #5d6b80; }
 .fm-dialog .fm-warn, .welcome-warn {
   margin: 0; padding: 9px 12px; border-radius: 9px; background: #fff4dc; color: #7a5200; font-size: 13px; line-height: 1.6;

@@ -43,6 +43,7 @@ public final class Device {
     private final File directory;
     private final File cacheDirectory;
     private final SharedPreferences preferences;
+    final GoogleAuth googleAuth;
     private volatile WeakReference<Activity> owner;
     volatile boolean cancelled;
     volatile Thread loginThread;
@@ -54,6 +55,19 @@ public final class Device {
         directory = new File(activity.getNoBackupFilesDir(), "mailboxes");
         cacheDirectory = new File(activity.getCacheDir(), "updates");
         preferences = activity.getSharedPreferences("foldmail", Context.MODE_PRIVATE);
+        googleAuth = new GoogleAuth(this, context, new GoogleAuth.PlayGateway(), GoogleAuth.TIMEOUT_MS);
+    }
+
+    Activity activity() {
+        return owner.get();
+    }
+
+    synchronized boolean stopped() {
+        return retired;
+    }
+
+    public String googleToken(String email, String staleToken, boolean interactive) {
+        return googleAuth.token(email, staleToken, interactive);
     }
 
     void attach(Activity activity) {

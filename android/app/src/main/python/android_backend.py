@@ -61,13 +61,54 @@ class PhoneStorage:
             self.device.setAutoReceive(not paused)
 
 
+class AndroidGoogle:
+    """Play services tokens stay on the native side of the WebView bridge."""
+
+    ERRORS = {
+        "cancelled": "已取消 Google 授权。",
+        "unavailable": "此设备无法使用 Google Play 服务。请更新服务或改用应用专用密码。",
+        "reauthorize": "Google 授权已失效，请在管理邮箱中重新授权。",
+        "timeout": "Google 授权超时，请重试。",
+    }
+    FAILED = "Google 授权未完成，请重试或改用应用专用密码。"
+
+    def __init__(self, device):
+        self.device = device
+
+    def _request(self, email, stale, interactive):
+        try:
+            reply = json.loads(self.device.googleToken(email, stale, interactive))
+        except Exception:
+            raise providers.ProviderError(self.FAILED) from None
+        if interactive and self.device.isLoginCancelled():
+            raise providers.ProviderError(self.ERRORS["cancelled"])
+        if not isinstance(reply, dict):
+            raise providers.ProviderError(self.FAILED)
+        if "error" in reply:
+            code = reply["error"]
+            raise providers.ProviderError(self.ERRORS.get(code, self.FAILED) if isinstance(code, str) else self.FAILED)
+        selected = reply.get("email")
+        if not isinstance(selected, str) or not selected or not isinstance(reply.get("token"), str):
+            raise providers.ProviderError(self.FAILED)
+        if email and email.casefold() != selected.casefold():
+            raise providers.ProviderError("请使用原来的 Google 邮箱重新授权。")
+        return selected, reply["token"]
+
+    def login(self, email):
+        selected, token = self._request(email, "", True)
+        return providers.google_android_profile(token, selected)
+
+    def refresh(self, email, stale):
+        return self._request(email, stale, False)[1]
+
+
 class AndroidBridge:
     def __init__(self, device):
         self.device = device
         storage = PhoneStorage(device)
         self.service = DesktopService(device.openUrl, vault=storage, preferences=storage,
                                       cancelled=device.isLoginCancelled, platform="android",
-                                      save_update=self.save_update)
+                                      save_update=self.save_update, android_google=AndroidGoogle(device))
 
     def save_update(self, asset, cancelled):
         if not self.device.downloadsSupported():
@@ -114,8 +155,6 @@ class AndroidBridge:
                 result = {}
             else:
                 app.require(method in METHODS)
-                if method == "oauth":
-                    app.require(data.get("provider") == "outlook")
                 result = self.service.request(method, data)
         except (app.RequestError, providers.ProviderError) as exc:
             error = str(exc)

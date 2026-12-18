@@ -54,7 +54,7 @@ def schedule():
             }
             if (!window.checkedOutlook) {
               const oauth = window.Foldmail.settings().oauth;
-              if (!oauth.outlook || oauth.gmail) return false;
+              if (!oauth.outlook || !oauth.gmail) return false;
               document.querySelector('#welcome [data-provider="outlook"]').click();
               const dialog = document.querySelector('.fm-dialog');
               if (!dialog.textContent.includes('使用 Microsoft 继续') ||
@@ -63,18 +63,12 @@ def schedule():
               dialog.close();
               return false;
             }
-            if (!window.requestedReload) {
-              document.querySelector('#welcome [data-provider="gmail"]').click();
-              const reload = [...document.querySelectorAll('.fm-dialog button')]
-                .find(el => el.textContent === '重新读取配置');
-              if (!reload) return false;
-              window.requestedReload = true;
-              reload.click();
-              return false;
-            }
-            if (!window.Foldmail.settings().oauth.outlook ||
-                !document.querySelector('.fm-dialog')?.textContent.includes('使用 Google 继续')) return false;
-            document.querySelector('.fm-dialog').close();
+            document.querySelector('#welcome [data-provider="gmail"]').click();
+            const gmail = document.querySelector('.fm-dialog[open]');
+            if (!gmail?.innerText.includes('使用 Google 继续') ||
+                !gmail.innerText.includes('应用专用密码') ||
+                /GOOGLE_CLIENT|打开配置文件|重新读取配置/.test(gmail.innerText)) return false;
+            gmail.close();
             window.sawWelcome = true;
             document.querySelector('#tryDemo').click();
           }
@@ -102,10 +96,6 @@ def schedule():
         if not getattr(delegate, "window", None) or not delegate.window.isVisible():
             AppHelper.callLater(0.25, check)
             return
-        # Start without a settings file. Only the subsequent Gmail reload sees these values.
-        if phase == "welcome" and not main.CONFIG.exists():
-            main.SUPPORT.mkdir(parents=True, exist_ok=True)
-            main.CONFIG.write_text("GOOGLE_CLIENT_ID=simulated-id\nGOOGLE_CLIENT_SECRET=simulated-secret\n")
         delegate.web.evaluateJavaScript_completionHandler_(ready, checked)
 
     def checked(ok, error):

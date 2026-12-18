@@ -11,7 +11,8 @@ function bridge(preset) {
   const state = window.__bridge = {
     calls: [],
     serial: 0,
-    session: Object.assign({ accounts: [], oauth: { outlook: true, gmail: false }, storageWarning: '', autoReceive: true }, preset.session),
+    // The native session offers Google sign-in without configuration; preset.session overrides it.
+    session: Object.assign({ accounts: [], oauth: { outlook: true, gmail: true }, storageWarning: '', autoReceive: true }, preset.session),
     // Simulated update service; `gate` holds every reply until the test releases it. As in the app, only one update request runs at a time.
     updates: Object.assign({
       version: '0.3.4-beta.2', channel: 'stable', prerelease: true,
@@ -45,13 +46,17 @@ function bridge(preset) {
       if (preset.session?.failStartup) throw new Error('模拟会话失败');
       return state.session;
     },
-    reloadConfiguration: () => {
-      state.session.oauth.gmail = !state.session.oauth.gmail;
-      return { oauth: { ...state.session.oauth } };
-    },
+    reloadConfiguration: () => ({ oauth: { ...state.session.oauth } }),
     autoReceive: ({ enabled }) => { state.session.autoReceive = enabled; return {}; },
     connect: data => connect(data, data.email),
-    oauth: data => connect(data, 'me@' + data.provider + '.example'),
+    // oauthError fails the authorization; holdLogin keeps it pending, as the native side does while the browser or the account chooser is open.
+    oauth: data => {
+      if (state.session.oauthError) throw new Error(state.session.oauthError);
+      if (state.session.holdLogin) return new Promise((resolve, reject) => { state.login = { resolve, reject }; });
+      return connect(data, 'me@' + data.provider + '.example');
+    },
+    cancelLogin: () => { state.login?.reject(new Error('已取消授权。')); state.login = null; return {}; },
+    editConfiguration: () => ({}),
     cached: ({ accountId }) => { const account = find(accountId); return { messages: [mail(account)], lastSync: account.lastSync }; },
     openMailLink: () => ({}),
     inbox: ({ accountId, more }) => {
@@ -172,6 +177,43 @@ function bridge(preset) {
     assert.deepEqual(errors, []);
     await page.close();
 
+    // Gmail on a native platform with its Google screen open: Google is the default entry, the app password stays
+    // available both ways, and a failure or a cancellation is reported in place. The save choice is left turned off.
+    const gmailEntry = async (page, dialog) => {
+      const google = dialog.getByRole('button', { name: '使用 Google 继续' });
+      const password = dialog.getByRole('button', { name: '使用 Google 应用专用密码' });
+      const remember = page.locator('#fm-remember');
+      const errorShown = async (pattern) => {
+        await page.waitForFunction(() => document.querySelector('.fm-dialog .fm-error')?.textContent);
+        assert.match(await page.locator('.fm-dialog .fm-error').innerText(), pattern);
+      };
+      assert.ok(await google.isVisible());
+      assert.equal(await dialog.locator('input[type="password"]').count(), 0);
+      assert.ok(!(await dialog.getByRole('button', { name: '打开配置文件' }).isVisible()));
+
+      await remember.uncheck();
+      await password.click();
+      assert.equal(await dialog.locator('input[type="password"]').count(), 1);
+      assert.ok(!(await remember.isChecked()));
+      await dialog.getByRole('button', { name: '返回' }).click();
+      assert.ok(await google.isVisible());
+      assert.ok(!(await remember.isChecked()));
+
+      await page.evaluate(() => { window.__bridge.session.oauthError = '模拟授权失败'; });
+      await google.click();
+      await errorShown(/模拟授权失败/);
+      assert.ok(await google.isEnabled());
+      await page.evaluate(() => { window.__bridge.session.oauthError = ''; window.__bridge.session.holdLogin = true; });
+      await google.click();
+      const cancel = dialog.getByRole('button', { name: '取消登录' });
+      assert.ok(await cancel.isVisible());
+      await cancel.click();
+      await errorShown(/已取消.*授权/);
+      assert.ok(!(await cancel.isVisible()));
+      assert.ok(await google.isEnabled());
+      await page.evaluate(() => { window.__bridge.session.holdLogin = false; });
+    };
+
     // A phone uses an origin-restricted WebMessage channel, including the system Back action.
     {
       const phone = await browser.newPage({ viewport: { width: 360, height: 740 }, isMobile: true, hasTouch: true });
@@ -198,9 +240,11 @@ function bridge(preset) {
       await phone.locator('#welcome').waitFor();
       assert.equal(await back(), false);
       await phone.locator('#welcome [data-provider="gmail"]').click();
-      assert.match(await dialog.innerText(), /应用专用密码/);
-      assert.doesNotMatch(await dialog.innerText(), /Google Cloud|localhost|配置文件|Mac|Windows/);
-      assert.equal(await dialog.locator('input[type=password]').count(), 1);
+      assert.match(await dialog.innerText(), /系统.*Google 账号/);
+      assert.match(await dialog.innerText(), /Google Play/);
+      assert.doesNotMatch(await dialog.innerText(), /Google Cloud|localhost|配置文件|重新读取配置|Mac|Windows/);
+      assert.equal(await dialog.locator('details').count(), 0);
+      await gmailEntry(phone, dialog);
       assert.equal(await back(), true);
       await phone.locator('#welcome [data-provider="outlook"]').click();
       assert.match(await dialog.innerText(), /Android Keystore/);
@@ -226,6 +270,26 @@ function bridge(preset) {
       await phone.getByRole('button', {name: '放弃编辑'}).click();
       assert.equal(await back(), false);
       assert.ok(!await phone.evaluate(() => window.__bridge.calls.some(c => c.method === 'send')));
+      // Gmail from the manage page: the Google entry first, then the app password as the fallback.
+      const openGmail = async () => {
+        await phone.locator('#menuBtn').click();
+        await phone.locator('#manageBtn').click();
+        await dialog.getByRole('button', { name: '添加邮箱' }).click();
+        await dialog.locator('.fm-choice').filter({ hasText: 'Gmail' }).click();
+      };
+      await openGmail();
+      await dialog.getByRole('button', { name: '使用 Google 继续' }).click();
+      await dialog.waitFor({ state: 'hidden' });
+      await openGmail();
+      await dialog.getByRole('button', { name: '使用 Google 应用专用密码' }).click();
+      await dialog.locator('input[type="email"]').fill('other@gmail.com');
+      await dialog.locator('input[type="password"]').fill('app-password');
+      await dialog.getByRole('button', { name: '连接邮箱', exact: true }).click();
+      await dialog.waitFor({ state: 'hidden' });
+      assert.deepEqual(await phone.evaluate(() => window.__bridge.calls.filter(c => c.method === 'oauth').at(-1).data),
+        { provider: 'gmail', remember: true });
+      assert.deepEqual(await phone.evaluate(() => window.__bridge.calls.filter(c => c.method === 'connect').map(c => c.data)),
+        [{ provider: 'gmail', email: 'other@gmail.com', password: 'app-password', remember: true }]);
       assert.deepEqual(outside, []);
       assert.deepEqual(errors, []);
       await phone.close();
@@ -346,20 +410,51 @@ function bridge(preset) {
       await app.close();
     }
 
-    // Google still supports reloading a custom configuration without losing the save choice.
+    // Gmail: the built-in client is the default entry, the custom Web client stays in a collapsed section, and
+    // reauthorizing keeps the mailbox.
     {
       const { page: app, dialog, pageErrors, calls } = await openDesktop();
+      const developerOptions = /GOOGLE_CLIENT_ID|Google Cloud|localhost:8765|打开配置文件|重新读取配置/;
+      const advanced = dialog.locator('details.fm-advanced');
       await app.locator('#welcome [data-provider="gmail"]').click();
+      assert.match(await dialog.innerText(), /默认浏览器/);
+      assert.doesNotMatch(await dialog.innerText(), developerOptions);
+      await gmailEntry(app, dialog);
+
+      // Opening the section keeps the custom Web client for developers; reloading the file keeps the save choice.
+      assert.equal(await advanced.evaluate(el => el.open), false);
+      await advanced.locator('summary').click();
       assert.match(await dialog.innerText(), /GOOGLE_CLIENT_ID/);
+      await dialog.getByRole('button', { name: '打开配置文件' }).click();
+      assert.ok((await calls()).some(c => c.method === 'editConfiguration'));
       await dialog.getByRole('button', { name: '重新读取配置' }).click();
-      await app.locator('#fm-remember').uncheck();
-      await dialog.getByRole('button', { name: '重新读取配置' }).click();
-      assert.equal(await app.locator('#fm-remember').count(), 0);
-      await dialog.getByRole('button', { name: '重新读取配置' }).click();
-      assert.equal(await app.locator('#fm-remember').isChecked(), false);
+      await app.waitForFunction(() => !document.querySelector('.fm-dialog details.fm-advanced').open);
+      assert.ok(!(await app.locator('#fm-remember').isChecked()));
+      assert.doesNotMatch(await dialog.innerText(), developerOptions);
+
       await dialog.getByRole('button', { name: '使用 Google 继续' }).click();
       await dialog.waitFor({ state: 'hidden' });
-      assert.equal((await calls()).find(c => c.method === 'oauth').data.remember, false);
+      assert.deepEqual((await calls()).filter(c => c.method === 'oauth').at(-1).data, { provider: 'gmail', remember: false });
+
+      // Reauthorizing keeps the address and the local ID, with Google or with an app password.
+      const id = await app.evaluate(() => window.__bridge.session.accounts[0].id);
+      await app.locator('#manageBtn').click();
+      await dialog.getByRole('button', { name: '重新授权', exact: true }).click();
+      assert.match(await dialog.innerText(), /me@gmail\.example/);
+      await dialog.getByRole('button', { name: '使用 Google 继续' }).click();
+      await dialog.waitFor({ state: 'hidden' });
+      assert.deepEqual((await calls()).filter(c => c.method === 'oauth').at(-1).data,
+        { provider: 'gmail', remember: false, reconnectId: id });
+      await app.locator('#manageBtn').click();
+      await dialog.getByRole('button', { name: '重新授权', exact: true }).click();
+      await dialog.getByRole('button', { name: '使用 Google 应用专用密码' }).click();
+      assert.equal(await dialog.locator('input[type="email"]').inputValue(), 'me@gmail.example');
+      await dialog.locator('input[type="password"]').fill('app-password');
+      await dialog.getByRole('button', { name: '重新授权', exact: true }).click();
+      await dialog.waitFor({ state: 'hidden' });
+      assert.deepEqual((await calls()).filter(c => c.method === 'connect').at(-1).data,
+        { provider: 'gmail', email: 'me@gmail.example', password: 'app-password', remember: false, reconnectId: id });
+      assert.deepEqual(await app.evaluate(() => window.__bridge.session.accounts.map(a => [a.id, a.email])), [[id, 'me@gmail.example']]);
       assert.deepEqual(pageErrors, []);
       await app.close();
     }
@@ -732,6 +827,33 @@ function bridge(preset) {
       await app.close();
     }
 
+    // Windows Gmail: the same default entry and fallback, in Windows wording only.
+    {
+      const { page: app, dialog, pageErrors, outside, calls } = await openWindows();
+      await app.locator('#welcome').waitFor({ state: 'visible' });
+      await app.locator('#welcome [data-provider="gmail"]').click();
+      assert.match(await dialog.innerText(), /默认浏览器/);
+      await noMacCopy(dialog);
+      await gmailEntry(app, dialog);
+      await noMacCopy(dialog);
+      await dialog.getByRole('button', { name: '使用 Google 继续' }).click();
+      await dialog.waitFor({ state: 'hidden' });
+      assert.deepEqual((await calls()).filter(c => c.method === 'oauth').at(-1).data, { provider: 'gmail', remember: false });
+
+      await app.locator('#addBtn').click();
+      await dialog.locator('.fm-choice').filter({ hasText: 'Gmail' }).click();
+      await dialog.getByRole('button', { name: '使用 Google 应用专用密码' }).click();
+      await dialog.locator('input[type="email"]').fill('other@gmail.com');
+      await dialog.locator('input[type="password"]').fill('app-password');
+      await dialog.getByRole('button', { name: '连接邮箱', exact: true }).click();
+      await dialog.waitFor({ state: 'hidden' });
+      assert.deepEqual((await calls()).filter(c => c.method === 'connect').map(c => c.data),
+        [{ provider: 'gmail', email: 'other@gmail.com', password: 'app-password', remember: true }]);
+      assert.deepEqual(pageErrors, []);
+      assert.deepEqual(outside, []);
+      await app.close();
+    }
+
     // Sample mode at 150% scaling on a 1366×768 laptop: welcome page, side panel and dialogs stay usable.
     {
       const { page: app, dialog, pageErrors, outside } = await openWindows();
@@ -838,8 +960,9 @@ function bridge(preset) {
           '/api/session': { accounts: [account], oauth: {}, storageWarning: '', autoReceive: true },
           '/api/inbox': { messages: [payload] },
           '/api/send': {},
+          '/api/connect': { account: { id: 'gmail-test', provider: 'gmail', email: 'me@gmail.com', remembered: false, lastSync: '' } },
         };
-        if (url.pathname === '/api/send') requests.push(request.postDataJSON());
+        if (url.pathname === '/api/send' || url.pathname === '/api/connect') requests.push(request.postDataJSON());
         return route.fulfill({ json: replies[url.pathname] });
       }
       return route.fulfill({ path: path.join('public', url.pathname === '/' ? 'index.html' : url.pathname) });
@@ -858,6 +981,17 @@ function bridge(preset) {
     await hosted.locator('#compose').waitFor({ state: 'hidden' });
     assert.equal(requests.length, 1);
     assert.equal(requests[0].to, payload.fromEmail);
+    // A development browser has no built-in client: the app password and the custom Web client setup stay as they were.
+    const setup = hosted.locator('.fm-dialog');
+    await hosted.locator('#addBtn').click();
+    await setup.locator('.fm-choice').filter({ hasText: 'Gmail' }).click();
+    assert.match(await setup.innerText(), /GOOGLE_CLIENT_ID/);
+    assert.equal(await setup.locator('input[type="password"]').count(), 1);
+    await setup.locator('input[type="email"]').fill('me@gmail.com');
+    await setup.locator('input[type="password"]').fill('app-password');
+    await setup.getByRole('button', { name: '连接邮箱', exact: true }).click();
+    await setup.waitFor({ state: 'hidden' });
+    assert.deepEqual(requests.at(-1), { provider: 'gmail', email: 'me@gmail.com', password: 'app-password', remember: false });
     assert.deepEqual(hostedErrors, []);
   } finally {
     await browser.close();

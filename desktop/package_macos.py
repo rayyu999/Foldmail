@@ -25,7 +25,7 @@ INFO = {
     "CFBundleDevelopmentRegion": "zh_CN",
     "CFBundleLocalizations": ["zh_CN", "en"],
     "CFBundleShortVersionString": "0.3.4",
-    "CFBundleVersion": "7",
+    "CFBundleVersion": "8",
     "NSHighResolutionCapable": True,
     "NSPrincipalClass": "NSApplication",
     "NSSupportsAutomaticGraphicsSwitching": True,

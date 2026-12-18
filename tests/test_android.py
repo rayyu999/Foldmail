@@ -141,6 +141,78 @@ class AndroidTest(unittest.TestCase):
         self.assertEqual(calls, [("", "", True), ("me@example.org", "", False)])
         self.assertEqual(self.device.urls, [])
 
+    def test_google_reconnect_pins_account_and_ignores_untrusted_bridge_fields(self):
+        calls = []
+        def token(email, stale, interactive):
+            calls.append((email, stale, interactive))
+            return json.dumps({"email": email or "first@example.org", "token": "first-token"})
+
+        self.device.googleToken = token
+        with patch.object(providers, "_http_json", return_value={"emailAddress": "first@example.org"}):
+            key = self.call("oauth", provider="gmail", email="other@example.org", remember=True,
+                            access_token="forged", google_auth="desktop")["account"]["id"]
+            account = self.call("oauth", provider="gmail", reconnectId=key, remember=False)["account"]
+            self.assertTrue(account["remembered"])
+            self.assertEqual(account["id"], key)
+        self.assertEqual(calls, [("", "", True), ("first@example.org", "", True)])
+        old = dict(self.device.records)
+        self.device.googleToken = lambda *args: json.dumps({"email":"other@example.org", "token":"other-token"})
+        packet = dict(id=9, method="oauth", data=dict(provider="gmail", reconnectId=key))
+        with patch.object(providers, "_http_json") as http:
+            result = json.loads(self.bridge.reply(json.dumps(packet)))
+            self.assertTrue(result[2])
+            http.assert_not_called()
+        self.assertEqual(old, self.device.records)
+        self.assertNotIn("other-token", str(result))
+
+    def test_google_native_failure_cancel_and_missing_play_services(self):
+        packet = json.dumps(dict(id=9, method="oauth", data=dict(provider="gmail", remember=True)))
+        for code, message in (("unavailable", "Google Play"), ("cancelled", "取消"),
+                              ("reauthorize", "重新授权"), ("timeout", "超时"), ("private", "授权")):
+            with self.subTest(code=code):
+                self.device.googleToken = lambda *args: json.dumps({"error": code, "token": "private"})
+                reply = self.bridge.reply(packet)
+                self.assertIn(message, json.loads(reply)[2])
+                self.assertNotIn("private", reply)
+        def cancelled(*args):
+            self.device.cancelled = True
+            return json.dumps({"email": "cancel@example.org", "token": "private"})
+        self.device.googleToken = cancelled
+        with patch.object(providers, "_http_json") as http:
+            self.assertIn("取消", json.loads(self.bridge.reply(packet))[2])
+            http.assert_not_called()
+        self.assertFalse(self.device.records)
+        self.assertEqual(self.device.urls, [])
+
+    def test_google_two_accounts_silent_reauth_does_not_prompt_or_mix_accounts(self):
+        responses = ["a@example.org", "b@example.org"]
+        def authorize(email, stale, interactive):
+            self.assertTrue(interactive)
+            return json.dumps({"email": responses.pop(0), "token": "ephemeral"})
+        self.device.googleToken = authorize
+        with patch.object(providers, "_http_json", side_effect=[
+                {"emailAddress": "a@example.org"}, {"emailAddress": "b@example.org"}]):
+            ids = [self.call("oauth", provider="gmail", remember=True)["account"]["id"] for i in range(2)]
+        self.reopen()
+        lookups = []
+        def renew(email, stale, interactive):
+            lookups.append((email, interactive))
+            if email == "a@example.org":
+                return json.dumps({"error": "reauthorize"})
+            return json.dumps({"email": email, "token": "second"})
+        self.device.googleToken = renew
+        def inbox(profile, **kwargs):
+            self.assertEqual(providers._get_access_token(profile), "second")
+            return providers.InboxPage([{"id": "message", "body": "second mail"}], source="gmail")
+        with patch.object(providers, "fetch_inbox", side_effect=inbox), patch.object(
+                providers, "_http_json", return_value={"emailAddress": "b@example.org"}):
+            pkt = dict(id=8, method="inbox", data=dict(accountId=ids[0]))
+            self.assertIn("重新授权", json.loads(self.bridge.reply(json.dumps(pkt)))[2])
+            self.assertEqual(self.call("inbox", accountId=ids[1])["messages"][0]["body"], "second mail")
+        self.assertEqual(lookups, [("a@example.org", False), ("b@example.org", False)])
+        self.assertEqual(self.call("cached", accountId=ids[0])["messages"], [])
+        self.assertEqual(self.device.urls, [])
+
     def test_offline_paging_flags_and_disconnect(self):
         self.assertTrue(self.call("session")["oauth"]["outlook"])
         self.call("autoReceive", enabled=False)
@@ -185,7 +257,7 @@ class AndroidTest(unittest.TestCase):
 
     def test_rejects_forbidden_methods_and_redacts_exception_details(self):
         for method in ("editConfiguration", "reloadConfiguration", "external", "openMailLink", "oauth"):
-            packet = dict(id=2, method=method, data={"url": "file:///data", "provider": "gmail"})
+            packet = dict(id=2, method=method, data={"url": "file:///data", "provider": "unknown"})
             self.assertTrue(json.loads(self.bridge.reply(json.dumps(packet)))[2])
         self.assertEqual(self.device.urls, [])
         with patch.object(providers, "connect_password", side_effect=RuntimeError("private info")):

@@ -27,6 +27,17 @@ def now():
     return datetime.now(timezone.utc).isoformat()
 
 
+def durable_credentials(profile, google_token):
+    mode = profile.get("google_auth")
+    if mode is None:
+        return bool(profile.get("password") or profile.get("refresh_token"))
+    if profile.get("provider") != "gmail" or "password" in profile:
+        return False
+    if mode == "android":
+        return callable(google_token) and "refresh_token" not in profile
+    return mode == "desktop" and bool(profile.get("refresh_token"))
+
+
 @dataclass
 class Mailbox:
     profile: dict
@@ -56,19 +67,21 @@ class Mailbox:
 
     def record(self):
         # A short-lived access token never needs to be written to disk.
-        auth = "password" if "password" in self.profile else "refresh_token"
         identity = app.public_account(self.profile)
-        identity[auth] = self.profile[auth]
+        for name in ("google_auth", "password", "refresh_token"):
+            if name in self.profile:
+                identity[name] = self.profile[name]
         return {"version": 1, "id": self.id, "profile": identity, "lastSync": self.last_sync,
                 "remote": self.remote, "changes": self.changes, "sent": self.sent, "progress": self.progress.record()}
 
     @classmethod
-    def restore(cls, record):
+    def restore(cls, record, google_token=None):
         profile = record["profile"]
         key = record["id"]
         if (record["version"] != 1 or profile["id"] != key or not isinstance(key, str)
                 or profile["provider"] not in providers.ALL_PROVIDERS or not isinstance(profile["email"], str)
-                or not (profile.get("password") or profile.get("refresh_token"))
+                or not durable_credentials(profile, google_token)
+                or "access_token" in profile or "_google_token" in profile
                 or not isinstance(record["lastSync"], str) or not isinstance(record["changes"], dict)
                 or not isinstance(record["remote"], dict) or not isinstance(record["sent"], list)):
             raise ValueError
@@ -137,9 +150,10 @@ class Mailbox:
 class Mailboxes:
     """Serialize provider access per account. Service state is locked only for local work."""
 
-    def __init__(self, vault, closed):
+    def __init__(self, vault, closed, google_token=None):
         self.vault = vault
         self.closed = closed
+        self.google_token = google_token
         self.lock = threading.RLock()
         self.accounts = {}
         self.loaded = False
@@ -160,7 +174,7 @@ class Mailboxes:
                 return
             for record in records:
                 try:
-                    box = Mailbox.restore(record)
+                    box = Mailbox.restore(record, self.google_token)
                     self.accounts[box.id] = box
                 except (KeyError, TypeError, ValueError, AttributeError):
                     damaged += 1
@@ -198,7 +212,7 @@ class Mailboxes:
             if box.remembered:
                 app.require(self.vault is not None and not self.storage_locked,
                             f"本机存储不可用，请检查{STORAGE_ACCESS}或使用临时连接。")
-                app.require(profile.get("password") or profile.get("refresh_token"),
+                app.require(durable_credentials(profile, self.google_token),
                             "未获得长期授权。请重新授权或取消勾选记住账号。")
                 self.persist(box)
             self.accounts[box.id] = box
@@ -228,6 +242,8 @@ class Mailboxes:
             with self.lock:
                 app.require(self.accounts.get(key) is box and not self.closed.is_set(), REMOVED, 404)
                 profile = box.profile.copy()
+                if profile.get("google_auth") == "android":
+                    profile["_google_token"] = self.google_token
                 more = data.get("more", False)
                 cached = list(box.remote.values()) if method == "inbox" else None
             try:
@@ -244,6 +260,8 @@ class Mailboxes:
                         box.profile = profile
                         self.persist(box)
                 raise
+            finally:
+                profile.pop("_google_token", None)
             with self.lock:
                 if self.accounts.get(key) is not box or self.closed.is_set():
                     if method == "send":

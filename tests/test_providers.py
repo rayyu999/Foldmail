@@ -300,6 +300,19 @@ class ProviderTestCase(unittest.TestCase):
             "expires_at": time.time() + expires_in,
         }
 
+    def _android_account(self, callback, token=None, expires_in=3600):
+        account = {
+            "id": "acct-a",
+            "provider": "gmail",
+            "email": "me@example.org",
+            "google_auth": "android",
+            "_google_token": callback,
+        }
+        if token is not None:
+            account["access_token"] = token
+            account["expires_at"] = time.time() + expires_in
+        return account
+
     # -- 配置与 OAuth 授权地址 ------------------------------------------------
 
     def test_outlook_public_desktop_client_uses_pkce_without_client_secret(self):
@@ -459,6 +472,485 @@ class ProviderTestCase(unittest.TestCase):
         self.assertEqual(account["refresh_token"], "rt-1")
         self.assertGreater(account["expires_at"], time.time())
         self.assertEqual(account["token_type"], "Bearer")
+        self.assertNotIn("google_auth", account)
+
+    def test_google_desktop_auth_url_and_exchange_ignore_web_env(self):
+        desktop_redirect = "http://127.0.0.1:54321/"
+        web_env = {"GOOGLE_CLIENT_ID": "web-id", "GOOGLE_CLIENT_SECRET": "web-secret"}
+        for env in (
+            {},
+            web_env,
+            {
+                "GOOGLE_CLIENT_ID": providers.FOLDMAIL_GOOGLE_CLIENT_ID,
+                "GOOGLE_CLIENT_SECRET": "orphan",
+            },
+        ):
+            with self.subTest(env=env), mock.patch.dict(os.environ, env, clear=True):
+                url = providers.auth_url(
+                    "gmail", desktop_redirect, "desk-state", VERIFIER, google_desktop=True
+                )
+                for provider in ("outlook", "qq"):
+                    with self.assertRaises(providers.ProviderError):
+                        providers.auth_url(
+                            provider, desktop_redirect, "desk-state", VERIFIER,
+                            google_desktop=True,
+                        )
+            parsed = urlsplit(url)
+            query = parse_qs(parsed.query)
+            self.assertEqual(parsed.netloc, "accounts.google.com")
+            self.assertEqual(query["client_id"], [providers.FOLDMAIL_GOOGLE_CLIENT_ID])
+            self.assertEqual(query["redirect_uri"], [desktop_redirect])
+            self.assertEqual(query["response_type"], ["code"])
+            self.assertEqual(query["state"], ["desk-state"])
+            self.assertEqual(query["code_challenge_method"], ["S256"])
+            self.assertEqual(query["access_type"], ["offline"])
+            self.assertEqual(query["prompt"], ["consent"])
+            expected = (
+                base64.urlsafe_b64encode(hashlib.sha256(VERIFIER.encode("ascii")).digest())
+                .rstrip(b"=")
+                .decode("ascii")
+            )
+            self.assertEqual(query["code_challenge"], [expected])
+            self.assertEqual(
+                set(query["scope"][0].split()),
+                {
+                    "https://www.googleapis.com/auth/gmail.readonly",
+                    "https://www.googleapis.com/auth/gmail.send",
+                },
+            )
+            self.assertNotIn("client_secret", query)
+            self.assertNotIn("web-id", url)
+            self.assertNotIn("web-secret", url)
+            self.assertNotIn("orphan", url)
+
+        calls = []
+
+        def router(req, timeout=None):
+            calls.append(req)
+            if req.full_url == providers.GMAIL_API_BASE + "/profile":
+                return FakeResponse({"emailAddress": "me@gmail.com"})
+            return FakeResponse(
+                {
+                    "access_token": "desk-at",
+                    "refresh_token": "desk-rt",
+                    "expires_in": 3600,
+                    "scope": providers.GMAIL_SCOPES,
+                }
+            )
+
+        for env in (
+            {},
+            web_env,
+            {
+                "GOOGLE_CLIENT_ID": providers.FOLDMAIL_GOOGLE_CLIENT_ID,
+                "GOOGLE_CLIENT_SECRET": "orphan",
+            },
+        ):
+            calls.clear()
+            with self.subTest(exchange_env=env), \
+                    mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch.object(providers, "urlopen", side_effect=router):
+                account = providers.exchange(
+                    "gmail", desktop_redirect, "desk-code", VERIFIER, google_desktop=True
+                )
+                for provider in ("outlook", "qq"):
+                    with self.assertRaises(providers.ProviderError):
+                        providers.exchange(
+                            provider, desktop_redirect, "desk-code", VERIFIER,
+                            google_desktop=True,
+                        )
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(calls[1].get_header("Authorization"), "Bearer desk-at")
+            req = calls[0]
+            self.assertEqual(req.full_url, providers.GOOGLE_TOKEN_URL)
+            form = parse_qs(req.data.decode("utf-8"))
+            self.assertEqual(form["grant_type"], ["authorization_code"])
+            self.assertEqual(form["code"], ["desk-code"])
+            self.assertEqual(form["redirect_uri"], [desktop_redirect])
+            self.assertEqual(form["code_verifier"], [VERIFIER])
+            self.assertEqual(form["client_id"], [providers.FOLDMAIL_GOOGLE_CLIENT_ID])
+            self.assertNotIn("client_secret", form)
+            self.assertNotIn(b"web-secret", req.data)
+            self.assertNotIn(b"orphan", req.data)
+            self.assertEqual(account["provider"], "gmail")
+            self.assertEqual(account["email"], "me@gmail.com")
+            self.assertEqual(account["access_token"], "desk-at")
+            self.assertEqual(account["refresh_token"], "desk-rt")
+            self.assertEqual(account["google_auth"], "desktop")
+            self.assertEqual(account["token_type"], "Bearer")
+
+    def test_builtin_google_rejects_incomplete_gmail_permissions(self):
+        for scope in ("openid email", "https://www.googleapis.com/auth/gmail.readonly", "", []):
+            with self.subTest(scope=scope), mock.patch.object(
+                    providers, "_token_request", return_value={"access_token": "private", "scope": scope}
+            ), mock.patch.object(providers, "_http_json") as http:
+                with self.assertRaisesRegex(providers.ProviderError, "读取和发送"):
+                    providers.exchange("gmail", "http://127.0.0.1:49152", "code", VERIFIER, google_desktop=True)
+                http.assert_not_called()
+
+    def test_configured_gmail_treats_builtin_id_as_unconfigured_web_client(self):
+        builtin = providers.FOLDMAIL_GOOGLE_CLIENT_ID
+        for env in (
+            {"GOOGLE_CLIENT_ID": builtin, "GOOGLE_CLIENT_SECRET": "web-secret"},
+            {"GOOGLE_CLIENT_ID": builtin.upper(), "GOOGLE_CLIENT_SECRET": "web-secret"},
+            {"GOOGLE_CLIENT_ID": "gid"},
+            {},
+        ):
+            with self.subTest(env=env), mock.patch.dict(os.environ, env, clear=True):
+                self.assertFalse(providers.configured("gmail"))
+                with self.assertRaises(providers.ProviderError):
+                    providers.auth_url("gmail", REDIRECT_URI, "st", VERIFIER)
+                with self.assertRaises(providers.ProviderError):
+                    providers.exchange("gmail", REDIRECT_URI, "code", VERIFIER)
+        with mock.patch.dict(
+            os.environ,
+            {"GOOGLE_CLIENT_ID": "web-id", "GOOGLE_CLIENT_SECRET": "web-secret"},
+            clear=True,
+        ):
+            self.assertTrue(providers.configured("gmail"))
+            url = providers.auth_url("gmail", REDIRECT_URI, "st", VERIFIER)
+            query = parse_qs(urlsplit(url).query)
+            self.assertEqual(query["client_id"], ["web-id"])
+            self.assertNotIn("client_secret", query)
+
+    def test_desktop_refresh_uses_builtin_client_and_legacy_web_stays_custom(self):
+        forms = []
+
+        def router(req, timeout=None):
+            forms.append(parse_qs(req.data.decode("utf-8")))
+            return FakeResponse({"access_token": "fresh", "expires_in": 3600})
+
+        desktop = {
+            "id": "acct-d",
+            "provider": "gmail",
+            "email": "me@gmail.com",
+            "access_token": "old",
+            "refresh_token": "rt-d",
+            "expires_at": time.time() - 100,
+            "google_auth": "desktop",
+        }
+        for env in (
+            {},
+            {"GOOGLE_CLIENT_ID": "web-id", "GOOGLE_CLIENT_SECRET": "web-secret"},
+            {
+                "GOOGLE_CLIENT_ID": providers.FOLDMAIL_GOOGLE_CLIENT_ID,
+                "GOOGLE_CLIENT_SECRET": "orphan",
+            },
+        ):
+            forms.clear()
+            desktop["access_token"] = "old"
+            desktop["expires_at"] = time.time() - 100
+            with self.subTest(env=env), mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch.object(providers, "urlopen", side_effect=router):
+                self.assertEqual(providers._get_access_token(desktop), "fresh")
+            self.assertEqual(forms[0]["grant_type"], ["refresh_token"])
+            self.assertEqual(forms[0]["refresh_token"], ["rt-d"])
+            self.assertEqual(forms[0]["client_id"], [providers.FOLDMAIL_GOOGLE_CLIENT_ID])
+            self.assertNotIn("client_secret", forms[0])
+        self.assertEqual(desktop["access_token"], "fresh")
+
+        legacy = self._gmail_account(token="old", expires_in=-100)
+        forms.clear()
+        with mock.patch.dict(
+            os.environ,
+            {"GOOGLE_CLIENT_ID": "web-id", "GOOGLE_CLIENT_SECRET": "web-secret"},
+            clear=True,
+        ), mock.patch.object(providers, "urlopen", side_effect=router):
+            self.assertEqual(providers._get_access_token(legacy), "fresh")
+        self.assertEqual(forms[0]["client_id"], ["web-id"])
+        self.assertEqual(forms[0]["client_secret"], ["web-secret"])
+
+    def test_google_android_profile_validates_email_and_omits_refresh_token(self):
+        profile_url = "https://gmail.googleapis.com/gmail/v1/users/me/profile"
+        self.assertEqual(providers.GMAIL_API_BASE + "/profile", profile_url)
+        with mock.patch.object(
+            providers, "_http_json", return_value={"emailAddress": "Me@Example.org"}
+        ) as request:
+            profile = providers.google_android_profile("tok-android", "me@example.org")
+        request.assert_called_once_with(
+            profile_url,
+            headers={"Authorization": "Bearer tok-android"},
+            method="GET",
+            max_bytes=providers.TOKEN_MAX_BYTES,
+        )
+        self.assertEqual(profile["provider"], "gmail")
+        self.assertEqual(profile["email"], "Me@Example.org")
+        self.assertEqual(profile["access_token"], "tok-android")
+        self.assertEqual(profile["google_auth"], "android")
+        self.assertGreater(profile["expires_at"], time.time())
+        self.assertNotIn("refresh_token", profile)
+
+        with mock.patch.object(
+            providers, "_http_json", return_value={"emailAddress": "other@example.org"}
+        ) as request:
+            with self.assertRaises(providers.ProviderError) as ctx:
+                providers.google_android_profile("tok-secret", "me@example.org")
+        request.assert_called_once()
+        message = str(ctx.exception)
+        self.assertNotIn("tok-secret", message)
+        self.assertNotIn("other@example.org", message)
+        self.assertNotIn("me@example.org", message)
+
+        for payload in (
+            {"emailAddress": ""},
+            {"emailAddress": "not-an-email"},
+            {"emailAddress": 123},
+            {},
+        ):
+            with self.subTest(payload=payload), mock.patch.object(
+                providers, "_http_json", return_value=payload
+            ):
+                with self.assertRaises(providers.ProviderError):
+                    providers.google_android_profile("tok-android", "me@example.org")
+
+        for token in ("", None, "tok-android\r\nX-Injected: 1", "tok android", 123):
+            with self.subTest(token=token):
+                with mock.patch.object(providers, "_http_json") as request:
+                    with self.assertRaises(providers.ProviderError):
+                        providers.google_android_profile(token, "me@example.org")
+                request.assert_not_called()
+        for expected in ("", None, "not-an-email", "a@b"):
+            with self.subTest(expected=expected):
+                with mock.patch.object(providers, "_http_json") as request:
+                    with self.assertRaises(providers.ProviderError):
+                        providers.google_android_profile("tok-android", expected)
+                request.assert_not_called()
+
+        with mock.patch.object(
+            providers, "_http_json", side_effect=providers._Unauthorized()
+        ):
+            with self.assertRaises(providers.ProviderError) as ctx:
+                providers.google_android_profile("tok-secret", "me@example.org")
+        self.assertEqual(str(ctx.exception), "授权已过期，请重新连接邮箱")
+
+        def failing(req, timeout=None):
+            raise HTTPError(
+                req.full_url, 500, "Server Error", None, io.BytesIO(b"tok-secret")
+            )
+
+        with mock.patch.object(providers, "urlopen", side_effect=failing):
+            with self.assertRaises(providers.ProviderError) as ctx:
+                providers.google_android_profile("tok-secret", "me@example.org")
+        self.assertNotIn("tok-secret", str(ctx.exception))
+        self.assertTrue(str(ctx.exception))
+
+    def test_android_token_renews_silently_caches_and_verifies_profile(self):
+        calls = []
+        tokens = iter(["short-1", "short-2", "short-3"])
+
+        def google_token(email, stale):
+            calls.append((email, stale))
+            return next(tokens)
+
+        account = self._android_account(google_token)
+        with mock.patch.object(
+            providers, "_http_json", return_value={"emailAddress": "ME@example.org"}
+        ) as request:
+            self.assertEqual(providers._get_access_token(account), "short-1")
+            self.assertEqual(providers._get_access_token(account), "short-1")
+            self.assertEqual(request.call_count, 1)
+            self.assertEqual(calls, [("me@example.org", "")])
+            request.assert_called_once_with(
+                providers.GMAIL_API_BASE + "/profile",
+                headers={"Authorization": "Bearer short-1"},
+                method="GET",
+                max_bytes=providers.TOKEN_MAX_BYTES,
+            )
+            self.assertEqual(account["access_token"], "short-1")
+            self.assertGreater(account["expires_at"], time.time())
+            self.assertNotIn("refresh_token", account)
+
+            account["expires_at"] = time.time() - 10
+            self.assertEqual(providers._get_access_token(account), "short-2")
+            self.assertEqual(calls[-1], ("me@example.org", ""))
+            self.assertEqual(account["access_token"], "short-2")
+
+            self.assertEqual(providers._get_access_token(account, force=True), "short-3")
+            self.assertEqual(calls[-1], ("me@example.org", "short-2"))
+            self.assertEqual(account["access_token"], "short-3")
+        self.assertEqual(len(calls), 3)
+
+        mismatched = self._android_account(lambda email, stale: "bad-token")
+        with mock.patch.object(
+            providers, "_http_json", return_value={"emailAddress": "other@example.org"}
+        ):
+            with self.assertRaises(providers.ProviderError) as ctx:
+                providers._get_access_token(mismatched)
+        self.assertNotIn("bad-token", str(ctx.exception))
+        self.assertNotIn("other@example.org", str(ctx.exception))
+        self.assertNotIn("access_token", mismatched)
+
+    def test_android_silent_token_profile_401_retries_once(self):
+        calls = []
+        tokens = iter(["silent-1", "silent-2"])
+
+        def google_token(email, stale):
+            calls.append((email, stale))
+            return next(tokens)
+
+        account = self._android_account(google_token)
+        with mock.patch.object(
+            providers,
+            "_http_json",
+            side_effect=[providers._Unauthorized(), {"emailAddress": "me@example.org"}],
+        ) as request:
+            self.assertEqual(providers._get_access_token(account), "silent-2")
+        self.assertEqual(calls, [("me@example.org", ""), ("me@example.org", "silent-1")])
+        self.assertEqual(request.call_count, 2)
+        self.assertEqual(
+            request.call_args_list[0].kwargs["headers"],
+            {"Authorization": "Bearer silent-1"},
+        )
+        self.assertEqual(
+            request.call_args_list[1].kwargs["headers"],
+            {"Authorization": "Bearer silent-2"},
+        )
+        self.assertEqual(account["access_token"], "silent-2")
+
+        repeated = []
+        repeated_tokens = iter(["try-1", "try-2"])
+
+        def google_token_again(email, stale):
+            repeated.append((email, stale))
+            return next(repeated_tokens)
+
+        account2 = self._android_account(google_token_again)
+        with mock.patch.object(
+            providers,
+            "_http_json",
+            side_effect=[providers._Unauthorized(), providers._Unauthorized()],
+        ) as request:
+            with self.assertRaises(providers.ProviderError) as ctx:
+                providers._get_access_token(account2)
+        self.assertEqual(str(ctx.exception), "授权已过期，请重新连接邮箱")
+        self.assertEqual(repeated, [("me@example.org", ""), ("me@example.org", "try-1")])
+        self.assertEqual(request.call_count, 2)
+        self.assertNotIn("access_token", account2)
+
+    def test_android_force_refresh_does_not_retry_profile_401_or_use_web(self):
+        calls = []
+        urls = []
+
+        def google_token(email, stale):
+            calls.append((email, stale))
+            return "forced-new"
+
+        def unauthorized(url, **kwargs):
+            urls.append(url)
+            raise providers._Unauthorized()
+
+        account = self._android_account(google_token, token="old-token")
+        with mock.patch.dict(
+            os.environ,
+            {"GOOGLE_CLIENT_ID": "gid", "GOOGLE_CLIENT_SECRET": "gsec"},
+            clear=True,
+        ), mock.patch.object(providers, "_http_json", side_effect=unauthorized):
+            with self.assertRaises(providers.ProviderError) as ctx:
+                providers._get_access_token(account, force=True)
+        self.assertEqual(str(ctx.exception), "授权已过期，请重新连接邮箱")
+        self.assertEqual(calls, [("me@example.org", "old-token")])
+        self.assertEqual(urls, [providers.GMAIL_API_BASE + "/profile"])
+        self.assertNotIn("access_token", account)
+        self.assertNotIn("forced-new", str(ctx.exception))
+        self.assertNotIn("old-token", str(ctx.exception))
+
+    def test_android_token_errors_are_sanitized_and_trusted_errors_kept(self):
+        no_callback = {
+            "id": "acct-a",
+            "provider": "gmail",
+            "email": "me@example.org",
+            "google_auth": "android",
+            "refresh_token": "web-rt",
+            "access_token": "expired",
+            "expires_at": time.time() - 10,
+        }
+        with mock.patch.dict(
+            os.environ,
+            {"GOOGLE_CLIENT_ID": "gid", "GOOGLE_CLIENT_SECRET": "gsec"},
+            clear=True,
+        ), mock.patch.object(providers, "_http_json") as request:
+            with self.assertRaises(providers.ProviderError):
+                providers._get_access_token(no_callback)
+        request.assert_not_called()
+
+        def failing(email, stale):
+            raise RuntimeError("native-sdk-secret-detail")
+
+        account = self._android_account(failing)
+        with mock.patch.object(providers, "_http_json") as request:
+            with self.assertRaises(providers.ProviderError) as ctx:
+                providers._get_access_token(account)
+        request.assert_not_called()
+        self.assertNotIn("native-sdk-secret-detail", str(ctx.exception))
+        self.assertIsNone(ctx.exception.__cause__)
+
+        def denied(email, stale):
+            raise providers.ProviderError("请先登录 Google 账号。")
+
+        account = self._android_account(denied)
+        with self.assertRaises(providers.ProviderError) as ctx:
+            providers._get_access_token(account)
+        self.assertEqual(str(ctx.exception), "请先登录 Google 账号。")
+
+        for bad_token in ("", None, "tok\ninjected", "tok with space", 123):
+            with self.subTest(token=bad_token), mock.patch.object(
+                providers, "_http_json"
+            ) as request:
+                account = self._android_account(lambda e, s, t=bad_token: t)
+                with self.assertRaises(providers.ProviderError):
+                    providers._get_access_token(account)
+                request.assert_not_called()
+
+    def test_android_gmail_api_verifies_new_token_and_401_passes_stale_once(self):
+        calls = []
+        tokens = iter(["tok-new"])
+        profile_auth = []
+        inbox_auth = []
+
+        def google_token(email, stale):
+            calls.append((email, stale))
+            return next(tokens)
+
+        def router(req, timeout=None):
+            auth = req.get_header("Authorization")
+            if req.full_url == providers.GMAIL_API_BASE + "/profile":
+                profile_auth.append(auth)
+                return FakeResponse({"emailAddress": "me@example.org"})
+            inbox_auth.append(auth)
+            if len(inbox_auth) == 1:
+                raise HTTPError(req.full_url, 401, "Unauthorized", None, io.BytesIO(b""))
+            return FakeResponse({"messages": []})
+
+        account = self._android_account(google_token, token="tok-old")
+        with mock.patch.object(providers, "urlopen", side_effect=router):
+            self.assertEqual(providers.fetch_inbox(account), [])
+        self.assertEqual(calls, [("me@example.org", "tok-old")])
+        self.assertEqual(profile_auth, ["Bearer tok-new"])
+        self.assertEqual(inbox_auth, ["Bearer tok-old", "Bearer tok-new"])
+        self.assertEqual(account["access_token"], "tok-new")
+
+        for action in (
+            lambda a: providers.fetch_inbox(a),
+            lambda a: providers.send_mail(a, "to@example.org", "主题", "正文"),
+        ):
+            urls = []
+
+            def mismatch_router(req, timeout=None):
+                urls.append((req.full_url, req.get_header("Authorization")))
+                if req.full_url == providers.GMAIL_API_BASE + "/profile":
+                    return FakeResponse({"emailAddress": "other@example.org"})
+                raise AssertionError("mail must not be accessed with a mismatched token")
+
+            mismatched = self._android_account(lambda e, s: "tok-bad", token="tok-expired",
+                                               expires_in=-10)
+            with mock.patch.object(providers, "urlopen", side_effect=mismatch_router):
+                with self.assertRaises(providers.ProviderError) as ctx:
+                    action(mismatched)
+            self.assertTrue(urls)
+            for url, auth in urls:
+                self.assertEqual(url, providers.GMAIL_API_BASE + "/profile")
+                self.assertEqual(auth, "Bearer tok-bad")
+            self.assertNotIn("tok-bad", str(ctx.exception))
 
     def test_exchange_microsoft_claim_and_userinfo_fallback(self):
         calls = []
