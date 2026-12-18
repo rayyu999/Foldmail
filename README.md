@@ -4,7 +4,7 @@ Foldmail 支持 Android、Windows 和 macOS。你可以在一个收件箱中收�
 
 ## Android 安装
 
-**[下载 Android 0.3.4-beta.5 APK](https://github.com/rayyu999/Foldmail/releases/download/v0.3.4-beta.5/Foldmail-0.3.4-beta.5-Android.apk)** · [发布说明](https://github.com/rayyu999/Foldmail/releases/tag/v0.3.4-beta.5) · [SHA-256 校验值](https://github.com/rayyu999/Foldmail/releases/download/v0.3.4-beta.5/SHA256SUMS.txt)
+**[下载 Android 0.3.4-beta.6 APK](https://github.com/rayyu999/Foldmail/releases/download/v0.3.4-beta.6/Foldmail-0.3.4-beta.6-Android.apk)** · [发布说明](https://github.com/rayyu999/Foldmail/releases/tag/v0.3.4-beta.6) · [SHA-256 校验值](https://github.com/rayyu999/Foldmail/releases/download/v0.3.4-beta.6/SHA256SUMS.txt)
 
 Android 预发布版适用于 Android 8.0 及以上的 64 位 ARM 手机和 x86_64 模拟器。请使用最新版 Android System WebView 或 Chrome。手机可以直接收发邮件，无需连接电脑。
 
@@ -12,6 +12,14 @@ Android 预发布版适用于 Android 8.0 及以上的 64 位 ARM 手机和 x86_
 2. 打开 Foldmail。选择 Outlook，点击“使用 Microsoft 继续”。完成浏览器授权后切回应用。在 0.3.4-beta.3 及以上版本中，选择 Gmail，点击“使用 Google 继续”，选择设备上的 Google 账号。没有 Google Play 服务时，可改用应用专用密码。QQ、网易 163 和 iCloud 的接入方式见下表。
 3. 点击左上角菜单切换账号。向下滚动加载更早的邮件。系统返回手势可退出阅读、关闭侧栏或返回编辑。发送前请核对收件人。应用仅在前台自动收信，暂不支持后台推送。
 4. 记住账号后，应用使用 Android Keystore 中的密钥加密凭据、邮件和本地标记。关闭临时会话或由系统结束进程后，临时账号需要重新连接。卸载会删除应用中的本机数据，不会删除服务商中的邮件。
+
+### 在 Android 上阅读图文邮件
+
+从 beta.6 起，打开 Gmail、Outlook 或 IMAP 来信时，阅读页会显示常用的配色、字号、按钮、表格和图片。邮件列表、搜索和回复仍使用文字。旧信没有图文缓存时，应用会在打开该信时补取正文。离线时可以阅读已保存的内容。纯文本邮件维持原样。
+
+打开邮件后，应用默认加载阅读区内的外部图片。收取邮件和浏览列表不会请求这些图片。应用会过滤隐藏图片和明显的追踪像素。普通图片仍可能让发件人得知 IP 地址和阅读时间。要关闭自动加载，请进入「设置 → 邮件图片」，取消勾选「打开邮件时自动加载外部图片」。需要时，可在单封邮件中点「显示图片」。
+
+仅加载公开 HTTPS 地址的外部位图。每封最多处理 64 张图片。每张最多 3 MiB 和 1600 万像素。应用阻止邮件脚本、表单和嵌入网页。应用不加载远程字体、SVG 或 CSS 背景图。复杂版面可能与原邮件有差异。打开链接前，请核对域名和完整地址。
 
 ## Windows 安装
 
@@ -127,7 +135,7 @@ Android 0.3.4-beta.5 起，使用 Google 登录的 Gmail 账号在收信中断�
 - 断开账号会移除应用中的连接和该账号的本机记录。临时账号在退出时清除。要撤销服务商授予的权限，请在该服务商的安全设置中撤销授权或删除应用专用密码。
 - 每个账号先读取最新一页，每页最多 30 封。向下滚动收件箱或点击“加载更早的邮件”可继续翻页。刷新时更新最新一页。搜索、未读和星标只检查已加载的数据。已读和星标跟随本机缓存。每个账号的本机归档和已发送记录分别最多保留 100 封。已发送列表只含由 Foldmail 发出的邮件。整理操作不会更改服务商中的邮件状态。
 - **真实发送会投递邮件。** 发送前请核对发件人、收件人和主题。服务商可能保留已发送邮件。若发送时网络中断，请先到原邮箱确认结果，再决定是否重试。
-- 每次可向一个收件人发送纯文本邮件。暂不支持附件和推送。HTML 来信保留标题、段落、列表、引用和网页链接。应用不加载远程图片或发件人提供的样式。打开链接前，请核对域名和完整地址。超大邮件可能只显示部分正文。IMAP 每封最多读取前 256 KiB，Gmail API 跳过大于 2 MiB 的单封响应，Microsoft Graph 单次响应上限为 8 MiB。超出时会自动减少每页封数。如果单封仍超出上限，只读取摘要。
+- 每次可向一个收件人发送纯文本邮件。暂不支持附件和推送。桌面版和浏览器版保留标题、段落、列表、引用和网页链接，不加载远程图片或发件人提供的样式。Android 的图片设置见上文。打开链接前，请核对域名和完整地址。超大邮件可能只显示部分正文。IMAP 收信时每封最多读取前 256 KiB。Android 打开截断的邮件时可按编号补取前 5 MiB。Gmail API 跳过大于 2 MiB 的单封响应，Microsoft Graph 单次响应上限为 8 MiB。超出时会自动减少每页封数。如果单封仍超出上限，只读取摘要。
 - 示例收件箱使用虚构邮件。头像使用保存在本地的 Unsplash 示例照片（[1](https://images.unsplash.com/photo-1534528741775-53994a69daeb)、[2](https://images.unsplash.com/photo-1500648767791-00dcc994a43e)、[3](https://images.unsplash.com/photo-1531123897727-8f129e1688ce)、[4](https://images.unsplash.com/photo-1506794778202-cad84cf45f1d)）。界面图标来自 [Lucide](public/assets/lucide-LICENSE.txt)。
 
 ## 开发与验证
