@@ -60,9 +60,12 @@ def bind(tcp, address, index):
     if not index or tunnel(address) != index:
         return False
     if sys.platform == "darwin":
-        tcp.setsockopt(socket.IPPROTO_IP, 25, index)  # IP_BOUND_IF
+        option = 25  # IP_BOUND_IF
+        value = index
     elif sys.platform == "win32":
-        tcp.setsockopt(socket.IPPROTO_IP, 31, struct.pack("!I", index))  # IP_UNICAST_IF
+        option = 31  # IP_UNICAST_IF takes network byte order, getsockopt returns a host integer.
+        value = struct.pack("!I", index)
     else:
         return False
-    return tunnel(address) == index
+    tcp.setsockopt(socket.IPPROTO_IP, option, value)
+    return tcp.getsockopt(socket.IPPROTO_IP, option) == index and tunnel(address) == index

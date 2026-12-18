@@ -11,6 +11,7 @@ from desktop import image_network
 class TunnelTests(unittest.TestCase):
     def test_mac_requires_a_tunnel_and_pins_the_index(self):
         tcp = Mock()
+        tcp.getsockopt.return_value = 8
         with patch.object(sys, "platform", "darwin"), patch.object(image_network, "_mac_route") as route:
             route.return_value = (8, "en0")
             self.assertIsNone(image_network.tunnel("198.18.0.7"))
@@ -24,6 +25,7 @@ class TunnelTests(unittest.TestCase):
 
     def test_windows_rejects_ordinary_interfaces_and_binds_in_network_byte_order(self):
         tcp = Mock()
+        tcp.getsockopt.return_value = 19
         with patch.object(sys, "platform", "win32"), patch.object(image_network, "_windows_route") as route:
             for kind, description in ((6, "Ethernet"), (53, "Virtual adapter"), (24, "Loopback")):
                 route.return_value = (19, kind, description)
@@ -31,6 +33,9 @@ class TunnelTests(unittest.TestCase):
             route.return_value = (19, 53, "Wintun Userspace Tunnel")
             self.assertTrue(image_network.bind(tcp, "198.18.0.7", 19))
             tcp.setsockopt.assert_called_once_with(socket.IPPROTO_IP, 31, struct.pack("!I", 19))
+            tcp.getsockopt.return_value = 0
+            self.assertFalse(image_network.bind(tcp, "198.18.0.7", 19))
+            tcp.getsockopt.return_value = 19
             route.side_effect = [(19, 131, "Tunnel"), (30, 131, "Tunnel")]
             self.assertFalse(image_network.bind(tcp, "198.18.0.7", 19))
 
@@ -43,6 +48,6 @@ class TunnelTests(unittest.TestCase):
         with socket.socket() as tcp, patch.object(image_network, "tunnel", return_value=index):
             self.assertTrue(image_network.bind(tcp, "198.18.0.7", index))
             if sys.platform == "win32":
-                self.assertEqual(tcp.getsockopt(socket.IPPROTO_IP, 31, 4), struct.pack("!I", index))
+                self.assertEqual(tcp.getsockopt(socket.IPPROTO_IP, 31), index)
             else:
                 self.assertEqual(tcp.getsockopt(socket.IPPROTO_IP, 25), index)
