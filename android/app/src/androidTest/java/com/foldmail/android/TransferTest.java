@@ -47,6 +47,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static com.foldmail.android.PhoneTest.await;
+import static com.foldmail.android.PhoneTest.clearLauncherDialog;
 import static com.foldmail.android.PhoneTest.js;
 import static org.junit.Assert.*;
 
@@ -151,6 +152,7 @@ public class TransferTest {
             await(screen, "document.getElementById('transferReceive')");
             js(screen, "document.getElementById('transferReceive').click()");
             await(screen, "document.getElementById('transferScan')");
+            clearLauncherDialog(inst.getUiAutomation());
             js(screen, "document.getElementById('transferScan').click()");
             denyCamera(inst.getUiAutomation());
             await(screen, "document.querySelector('#transferDialog [role=alert]')?.textContent.includes('图片')"
@@ -179,9 +181,12 @@ public class TransferTest {
 
     private void denyCamera(UiAutomation ui) {
         long deadline = SystemClock.elapsedRealtime() + 15000;
+        String active = "";
         while (SystemClock.elapsedRealtime() < deadline) {
+            clearLauncherDialog(ui);
             AccessibilityNodeInfo root = ui.getRootInActiveWindow();
-            if (root != null && String.valueOf(root.getPackageName()).endsWith(".permissioncontroller")) {
+            active = root == null ? "" : String.valueOf(root.getPackageName());
+            if (active.endsWith(".permissioncontroller")) {
                 for (AccessibilityNodeInfo button : root.findAccessibilityNodeInfosByViewId(
                         root.getPackageName() + ":id/permission_deny_button")) {
                     if (button.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return;
@@ -195,7 +200,7 @@ public class TransferTest {
             }
             SystemClock.sleep(100);
         }
-        fail("Did not see the camera denial action");
+        fail("Did not see the camera denial action, active package: " + active);
     }
 
     private void scanImage(ActivityScenario<MainActivity> screen, Instrumentation inst, String value,

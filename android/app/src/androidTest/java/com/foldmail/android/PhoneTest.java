@@ -656,7 +656,7 @@ public class PhoneTest {
 
     // A cold CI emulator can leave Pixel Launcher's ANR over every activity.
     // Never dismiss errors from Foldmail, the installer, or any other package.
-    private void clearLauncherDialog(UiAutomation automation) {
+    static void clearLauncherDialog(UiAutomation automation) {
         AccessibilityNodeInfo root = automation.getRootInActiveWindow();
         if (root == null || !"android".equals(String.valueOf(root.getPackageName()))) return;
         for (AccessibilityNodeInfo title : root.findAccessibilityNodeInfosByText("Pixel Launcher")) {
