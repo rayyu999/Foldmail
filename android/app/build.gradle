@@ -1,0 +1,57 @@
+plugins {
+    id 'com.android.application'
+    id 'com.chaquo.python'
+}
+
+android {
+    namespace 'com.foldmail.android'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'com.foldmail.android'
+        minSdk 26
+        targetSdk 36
+        versionCode 30401
+        versionName '0.3.4'
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+        ndk { abiFilters 'arm64-v8a', 'x86_64' }
+    }
+    buildTypes {
+        debug { applicationIdSuffix '.debug' }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    sourceSets.main.assets.srcDir 'build/generated/foldmail/assets'
+}
+
+chaquopy {
+    defaultConfig { version = '3.12' }
+    sourceSets {
+        getByName('main') { srcDir 'build/generated/foldmail/python' }
+    }
+}
+
+def stage = tasks.register('stageFoldmail', Sync) {
+    into layout.buildDirectory.dir('generated/foldmail')
+    from('../..') {
+        include 'providers.py', 'app.py', 'mail_content.py'
+        include 'desktop/__init__.py', 'desktop/mailbox.py', 'desktop/service.py'
+        into 'python'
+    }
+    from('../../public') {
+        include 'index.html', '*.css', '*.js', 'logo.svg', 'assets/*.svg', 'assets/*.jpg', 'assets/*.txt'
+        into 'assets'
+    }
+}
+tasks.configureEach {
+    if (name == 'preBuild' || (name.startsWith('merge') && name.endsWith('PythonSources'))) {
+        dependsOn stage
+    }
+}
+
+dependencies {
+    implementation 'androidx.webkit:webkit:1.12.1'
+    androidTestImplementation 'androidx.test:runner:1.6.2'
+    androidTestImplementation 'androidx.test.ext:junit:1.2.1'
+}

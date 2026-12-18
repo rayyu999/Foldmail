@@ -1,0 +1,61 @@
+name: Android APK
+on:
+  push:
+    branches: [main, 'feat/android', 'release/*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-read-only: false
+      - name: Prepare Android SDK
+        run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
+      - name: Compile the application and device tests
+        run: gradle --console=plain :app:assembleRelease :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Check release contents and native library alignment
+        run: |
+          apk=app/build/outputs/apk/release/app-release-unsigned.apk
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 "$apk"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" | grep -E '^(package:|sdkVersion:|targetSdkVersion:|native-code:|uses-permission:)'
+          python3 check_package.py "$apk"
+      - name: Install and exercise the app on a clean Android device
+        run: bash device_check.sh
+      - name: Collect test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Android-device-check
+          path: |
+            android/app/build/reports/androidTests/connected/
+            android/screenshots/*.png
+          if-no-files-found: ignore
+      - name: Prepare APK for offline signing
+        run: |
+          mkdir -p ../dist
+          cp app/build/outputs/apk/release/app-release-unsigned.apk ../dist/Foldmail-0.3.4-Android-unsigned.apk
+          cd ../dist
+          sha256sum *.apk > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Foldmail-Android-unsigned
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0

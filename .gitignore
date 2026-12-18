@@ -8,3 +8,13 @@ __pycache__/
 *.log
 
 /dist/
+
+/android/.gradle/
+/android/**/build/
+/android/local.properties
+/android/.idea/
+*.jks
+*.keystore
+*.p12
+*.apk
+*.idsig
