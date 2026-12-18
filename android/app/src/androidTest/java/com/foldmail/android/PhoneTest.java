@@ -14,6 +14,8 @@ import android.content.ContentUris;
 import android.content.Context;
 import android.content.Intent;
 import android.database.Cursor;
+import android.net.ConnectivityManager;
+import android.net.Network;
 import android.net.Uri;
 import android.os.Build;
 import android.os.SystemClock;
@@ -321,6 +323,43 @@ public class PhoneTest {
     private static void deliver(ActivityScenario<MainActivity> screen, int requestCode, int resultCode,
                                 Intent data) {
         screen.onActivity(activity -> activity.onActivityResult(requestCode, resultCode, data));
+    }
+
+    // Exercise the actual Android resolver and socket descriptor handoff on the CI
+    // network. Only the test adapter substitutes a regular Network for a VPN.
+    public static final class BoundImageDevice {
+        private final Network network;
+        volatile boolean bound;
+
+        BoundImageDevice(Network network) {
+            this.network = network;
+        }
+
+        public Network imageVpn() {
+            return network;
+        }
+
+        public boolean bindImageVpn(Network selected, int fd) throws Exception {
+            if (!network.equals(selected)) return false;
+            Device.bindSocket(selected, fd);
+            bound = true;
+            return true;
+        }
+    }
+
+    @Test public void imageSocketCanBeBoundWithoutAllowingAnOrdinaryNetworkAsVpn() throws Exception {
+        try (ActivityScenario<MainActivity> screen = ActivityScenario.launch(MainActivity.class)) {
+            await(screen, "window.Foldmail?.snapshot().welcome");
+            Device device = deviceOf(screen);
+            Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+            Network active = context.getSystemService(ConnectivityManager.class).getActiveNetwork();
+            assertNotNull(active);
+            assertNull(device.imageVpn());
+            assertFalse(device.bindImageVpn(active, -1));
+            BoundImageDevice adapter = new BoundImageDevice(active);
+            Python.getInstance().getModule("device_fixture").callAttr("check_bound_image", adapter);
+            assertTrue(adapter.bound);
+        }
     }
 
     @Test public void gmailFromWelcomeUsesNativeBridgeAndReceivesMail() throws Exception {

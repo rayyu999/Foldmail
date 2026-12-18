@@ -19,6 +19,9 @@ _MAX_PIXELS = 16_000_000
 _MAX_REDIRECTS = 3
 _TIMEOUT = 10
 _DNS = ThreadPoolExecutor(max_workers=4, thread_name_prefix="image-dns")
+_FAKE_IP = ipaddress.ip_network("198.18.0.0/15")
+_LOCAL_SUFFIXES = (".localhost", ".local", ".localdomain", ".internal", ".lan", ".home",
+                   ".corp", ".arpa", ".onion", ".test", ".invalid", ".example")
 _GLOBAL_V6 = ipaddress.ip_network("2000::/3")
 _PNG = b"\x89PNG\r\n\x1a\n"
 
@@ -199,6 +202,9 @@ def _target(url):
         _require("." in host and len(host) <= 253 and all(
             re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in host.split(".")
         ))
+        # Exclude special-use names and legacy numeric forms (e.g. 0177.1 or 0x7f.1).
+        _require(not host.endswith(_LOCAL_SUFFIXES) and re.search("[a-z]", host.rsplit(".", 1)[1])
+                 and not re.fullmatch(r"(?:0x[0-9a-f]+|[0-9]+)(?:[.](?:0x[0-9a-f]+|[0-9]+))*", host))
     else:
         _public_ip(literal)
     safe = "/%:@!$&'()*+,;="
@@ -215,32 +221,67 @@ def _remaining(deadline):
     return remaining
 
 
-def _addresses(host, deadline):
-    # getaddrinfo has no socket timeout. Limit both the wait and resolver concurrency.
-    timeout = _remaining(deadline)
-    lookup = _DNS.submit(socket.getaddrinfo, host, 443, type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP)
-    try:
-        answers = lookup.result(timeout=timeout)
-    finally:
-        lookup.cancel()
-    addresses = []
+def _lookup(host, vpn):
+    if vpn is not None:
+        return [ipaddress.ip_address(str(record.getHostAddress())) for record in vpn.getAllByName(host)]
+    answers = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP)
+    ips = []
     for family, _, _, _, address in answers:
         ip = ipaddress.ip_address(address[0])
         _require(family == (socket.AF_INET if ip.version == 4 else socket.AF_INET6))
         _require(len(address) == 2 or address[3] == 0)
-        addresses.append((family, _public_ip(ip)))
-    # Reject the whole set if even one result is unsafe. Never resolve the name again for this hop.
-    return addresses
+        ips.append(ip)
+    return ips
+
+
+def _synthetic(ips):
+    # Do not dial the subnet base, common gateway/DNS slots or broadcast address.
+    return (len(ips) == 1 and ips[0] in _FAKE_IP
+            and _FAKE_IP[3] < ips[0] < _FAKE_IP.broadcast_address)
+
+
+def _resolve(host, vpn):
+    ips = _lookup(host, vpn)
+    if not ips:
+        raise OSError
+    if vpn is not None and _synthetic(ips):
+        # A VPN alone is insufficient. Confirm distinct synthetic mappings on this
+        # very network, without sending the sender's host to any other resolver.
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            pass
+        else:
+            raise ValueError
+        probe = "github.com" if host != "github.com" else "raw.githubusercontent.com"
+        check = _lookup(probe, vpn)
+        _require(_synthetic(check) and check != ips)
+        return [(socket.AF_INET, str(ips[0]))]
+    # A single unsafe or mixed result rejects the entire set before any connect.
+    return [(socket.AF_INET if ip.version == 4 else socket.AF_INET6, _public_ip(ip)) for ip in ips]
+
+
+def _addresses(host, deadline, vpn):
+    timeout = _remaining(deadline)
+    lookup = _DNS.submit(_resolve, host, vpn)
+    try:
+        return lookup.result(timeout=timeout)
+    finally:
+        lookup.cancel()
 
 
 class _ImageConnection(http.client.HTTPSConnection):
-    def __init__(self, host, deadline):
+    def __init__(self, host, deadline, device, vpn):
         super().__init__(host, 443, timeout=_remaining(deadline), context=ssl.create_default_context())
         self.deadline = deadline
+        self.device = device
+        self.vpn = vpn
 
     def connect(self):
-        for family, ip in _addresses(self.host, self.deadline):
+        for family, ip in _addresses(self.host, self.deadline, self.vpn):
             with socket.socket(family, socket.SOCK_STREAM) as tcp:
+                if self.vpn is not None and not self.device.bindImageVpn(self.vpn, tcp.fileno()):
+                    raise OSError
                 tcp.settimeout(min(4, _remaining(self.deadline)))
                 try:
                     tcp.connect((ip, 443))
@@ -280,8 +321,8 @@ def _expire(sock):
 
 
 @contextmanager
-def _request(host, target, deadline):
-    with closing(_ImageConnection(host, deadline)) as connection:
+def _request(host, target, deadline, device, vpn):
+    with closing(_ImageConnection(host, deadline, device, vpn)) as connection:
         connection.connect()
         timer = threading.Timer(_remaining(deadline), _expire, (connection.sock,))
         timer.daemon = True
@@ -294,22 +335,35 @@ def _request(host, target, deadline):
             timer.cancel()
 
 
-def fetch_remote(url: str) -> bytes:
-    """Fetch one anonymous bitmap. Each redirect gets fresh DNS validation and TLS."""
+def download(url, device=None):
+    """Return bytes and a fixed status. Pin one VPN across DNS, sockets and redirects."""
     deadline = time.monotonic() + _TIMEOUT
     try:
+        vpn = device.imageVpn() if device is not None else None
         for hop in range(_MAX_REDIRECTS + 1):
             host, target = _target(url)
-            with _request(host, target, deadline) as response:
-                if response.status not in (301, 302, 303, 307, 308):
-                    raw = _body(response)
+            with _request(host, target, deadline, device, vpn) as response:
+                if response.status == 200:
+                    try:
+                        raw = _body(response)
+                    except (ValueError, IndexError, struct.error):
+                        return b"", "bitmap"
                     _remaining(deadline)
-                    return raw
-                _require(hop < _MAX_REDIRECTS)
+                    return raw, ""
+                if response.status not in (301, 302, 303, 307, 308) or hop >= _MAX_REDIRECTS:
+                    return b"", "server"
                 location = response.getheader("Location")
                 _check_url(location)
                 url = urljoin(url, location)
+    except ssl.SSLCertVerificationError:
+        return b"", "certificate"
+    except ValueError:
+        return b"", "address"
     except Exception:
         # Transport and parser errors can include private URLs or server-controlled text.
-        return b""
-    return b""
+        return b"", "network"
+
+
+def fetch_remote(url: str) -> bytes:
+    """Anonymous public HTTPS fetch without an Android VPN context."""
+    return download(url)[0]

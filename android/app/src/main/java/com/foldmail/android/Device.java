@@ -8,9 +8,13 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.database.Cursor;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
+import android.os.ParcelFileDescriptor;
 import android.provider.MediaStore;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
@@ -101,6 +105,27 @@ public final class Device {
 
     public boolean readerVisible() {
         return visible;
+    }
+
+    public Network imageVpn() {
+        ConnectivityManager manager = context.getSystemService(ConnectivityManager.class);
+        Network network = manager.getActiveNetwork();
+        if (network == null) return null;
+        NetworkCapabilities caps = manager.getNetworkCapabilities(network);
+        return caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ? network : null;
+    }
+
+    // Duplicate the Python socket's descriptor so closing our copy leaves its owner intact.
+    static void bindSocket(Network network, int fd) throws IOException {
+        try (ParcelFileDescriptor duplicate = ParcelFileDescriptor.fromFd(fd)) {
+            network.bindSocket(duplicate.getFileDescriptor());
+        }
+    }
+
+    public boolean bindImageVpn(Network network, int fd) throws IOException {
+        if (network == null || !network.equals(imageVpn())) return false;
+        bindSocket(network, fd);
+        return network.equals(imageVpn());
     }
 
     public boolean autoImages() {

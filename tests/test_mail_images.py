@@ -15,7 +15,7 @@ import mail_images
 
 
 LIMIT = 3 * 1024 * 1024
-URL = "https://images.example/path/banner.png"
+URL = "https://images.example.org/path/banner.png"
 PUBLIC = "93.184.216.34"
 
 
@@ -121,27 +121,27 @@ class RemoteImageTest(unittest.TestCase):
         tls = self.wrap.return_value = server(png())
         self.assertEqual(mail_images.fetch_remote(URL + "?v=1#local"), png())
         self.assertEqual(self.dns.call_count, 1)
-        self.assertEqual(self.dns.call_args.args[:2], ("images.example", 443))
+        self.assertEqual(self.dns.call_args.args[:2], ("images.example.org", 443))
         self.tcp.return_value.connect.assert_called_once_with((PUBLIC, 443))
         timeout = self.tcp.return_value.settimeout.call_args.args[0]
         self.assertTrue(0 < timeout <= 15)
         context = self.wrap.call_args.args[0]
         self.assertTrue(context.check_hostname)
         self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
-        self.assertEqual(self.wrap.call_args.kwargs["server_hostname"], "images.example")
+        self.assertEqual(self.wrap.call_args.kwargs["server_hostname"], "images.example.org")
         request = tls.sendall.call_args.args[0].decode("ascii").lower()
         self.assertTrue(request.startswith("get /path/banner.png?v=1 http/1.1\r\n"))
-        self.assertIn("\r\nhost: images.example\r\n", request)
+        self.assertIn("\r\nhost: images.example.org\r\n", request)
         for field in ("cookie:", "authorization:", "referer:", "origin:", "x-account", "user-agent:"):
             self.assertNotIn(field, request)
         tls.close.assert_called()
 
     def test_rejects_unsafe_urls_before_dialing(self):
-        for url in (None, "", "http://images.example/x", "file:///photo.png", "data:image/png,x",
-                    "https://name:password@images.example/x", "https://@images.example/x",
-                    "https://images.example:22/x", "https://images.example:99999/x",
-                    "https://images.example%00.evil.example/x", "https://[fe80::1%25wlan0]/",
-                    "https://images.example\\@public.example/", URL + "\r\nAuthorization: secret",
+        for url in (None, "", "http://images.example.org/x", "file:///photo.png", "data:image/png,x",
+                    "https://name:password@images.example.org/x", "https://@images.example.org/x",
+                    "https://images.example.org:22/x", "https://images.example.org:99999/x",
+                    "https://images.example.org%00.evil.example/x", "https://[fe80::1%25wlan0]/",
+                    "https://images.example.org\\@public.example/", URL + "\r\nAuthorization: secret",
                     "https://127.0.0.1/x", "https://[::1]/x", URL + "a" * 8192):
             with self.subTest(url=str(url)[:60]):
                 self.assertEqual(mail_images.fetch_remote(url), b"")
@@ -157,18 +157,79 @@ class RemoteImageTest(unittest.TestCase):
                 self.assertEqual(mail_images.fetch_remote(URL), b"")
         self.tcp.assert_not_called()
 
+    def vpn(self, *answers):
+        device = Mock()
+        device.bindImageVpn.return_value = True
+        def reply(ips):
+            records = []
+            for ip in ips:
+                record = Mock()
+                record.getHostAddress.return_value = ip
+                records.append(record)
+            return records
+        device.imageVpn.return_value.getAllByName.side_effect = [reply(ips) for ips in answers]
+        return device
+
+    def test_vpn_cannot_authorize_literals_private_hosts_or_ambiguous_dns(self):
+        fake, check = "198.18.0.42", "198.18.0.9"
+        for host in (fake, "127.0.0.1", "192.168.0.9", "0x7f.1", "printer.local", "router.lan",
+                     "service.internal", "x.localhost", "x.home.arpa", "intranet", "example.test"):
+            with self.subTest(host=host):
+                device = self.vpn([fake], [check])
+                self.assertFalse(mail_images.download("https://" + host + "/", device)[0])
+        for answers in (([fake], [PUBLIC]), ([fake], [fake]), ([fake], ["10.0.0.1"]),
+                        ([fake], [check, PUBLIC]), ([fake, PUBLIC], [check]), ([fake, "10.0.0.1"], [check]),
+                        (["192.168.1.1"], [check]), (["198.18.0.1"], [check]), (["203.0.113.9"], [check, fake])):
+            with self.subTest(answers=answers):
+                self.assertEqual(mail_images.download(URL, self.vpn(*answers)), (b"", "address"))
+        self.tcp.assert_not_called()
+        self.dns.assert_not_called()
+
+    def test_vpn_disconnection_and_certificate_failure_never_use_default_network(self):
+        device = self.vpn(["198.18.0.4"], ["198.18.0.8"])
+        device.bindImageVpn.return_value = False
+        self.assertEqual(mail_images.download(URL, device), (b"", "network"))
+        self.tcp.return_value.connect.assert_not_called()
+        device = self.vpn(["198.19.0.4"], ["198.18.0.8"])
+        self.wrap.side_effect = ssl.SSLCertVerificationError("private detail")
+        self.assertEqual(mail_images.download(URL, device), (b"", "certificate"))
+        self.tcp.return_value.connect.assert_called_once_with(("198.19.0.4", 443))
+        self.dns.assert_not_called()
+
+    def test_vpn_pins_each_hop_and_rejects_a_private_redirect(self):
+        device = self.vpn(["198.18.0.9"], ["198.18.1.19"], ["192.168.0.1"])
+        self.wrap.return_value = server(status=302, headers="Location: https://cdn.example.org/x\r\n")
+        self.assertEqual(mail_images.download(URL, device), (b"", "address"))
+        self.tcp.return_value.connect.assert_called_once_with(("198.18.0.9", 443))
+        device.imageVpn.assert_called_once_with()
+        self.dns.assert_not_called()
+
+    def test_real_public_answer_on_vpn_needs_no_probe_and_no_direct_fallback(self):
+        device = self.vpn([PUBLIC])
+        self.wrap.return_value = server(png())
+        self.assertEqual(mail_images.download(URL, device), (png(), ""))
+        device.imageVpn.return_value.getAllByName.assert_called_once_with("images.example.org")
+        device.bindImageVpn.assert_called_once()
+        self.dns.assert_not_called()
+
+    def test_download_reports_only_fixed_failure_codes(self):
+        for response, code in ((server(status=403), "server"), (server(b"bad content"), "bitmap"),
+                               (server(png(1, 1)), "bitmap")):
+            self.wrap.return_value = response
+            self.assertEqual(mail_images.download(URL), (b"", code))
+
     def test_valid_redirect_resolves_again_and_drops_cookie_and_referrer(self):
         ip = "2606:4700:4700::1111"
         self.dns.side_effect = [[address(PUBLIC)], [address(ip)]]
-        first = server(status=302, headers="Set-Cookie: secret=1\r\nLocation: //cdn.example/a\r\n")
+        first = server(status=302, headers="Set-Cookie: secret=1\r\nLocation: //cdn.example.org/a\r\n")
         second = server(png())
         self.wrap.side_effect = [first, second]
         self.assertEqual(mail_images.fetch_remote(URL), png())
         self.assertEqual(self.tcp.return_value.connect.call_args_list, [call((PUBLIC, 443)), call((ip, 443))])
-        self.assertEqual(self.wrap.call_args.kwargs["server_hostname"], "cdn.example")
+        self.assertEqual(self.wrap.call_args.kwargs["server_hostname"], "cdn.example.org")
         request = second.sendall.call_args.args[0].lower()
-        self.assertIn(b"host: cdn.example", request)
-        for secret in (b"secret", b"cookie:", b"authorization:", b"referer:", b"images.example"):
+        self.assertIn(b"host: cdn.example.org", request)
+        for secret in (b"secret", b"cookie:", b"authorization:", b"referer:", b"images.example.org"):
             self.assertNotIn(secret, request)
 
     def test_rechecks_same_host_after_relative_redirect(self):
@@ -179,7 +240,7 @@ class RemoteImageTest(unittest.TestCase):
         self.assertEqual(self.tcp.call_count, 1)
 
     def test_redirect_cannot_downgrade_add_credentials_or_loop_forever(self):
-        for target in ("http://images.example/x", "//127.0.0.1/x", "//secret@images.example/x"):
+        for target in ("http://images.example.org/x", "//127.0.0.1/x", "//secret@images.example.org/x"):
             self.tcp.reset_mock()
             self.wrap.return_value = server(status=301, headers=f"Location: {target}\r\n")
             self.assertEqual(mail_images.fetch_remote(URL), b"")

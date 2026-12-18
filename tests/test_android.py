@@ -209,7 +209,7 @@ class AndroidTest(unittest.TestCase):
         second = self.call("mailContent", **args)
         self.assertFalse(second["autoImages"])
         photo = dict(args, view=second["view"], ref=1, manual=False)
-        with patch("mail_images.fetch_remote", return_value=base64.urlsafe_b64decode(self.png)) as fetch:
+        with patch("mail_images.download", return_value=(base64.urlsafe_b64decode(self.png), "")) as fetch:
             self.assertFalse(self.call("mailImage", **photo)["dataUrl"])
             for extra in ({"ref": -1}, {"ref": True}, {"ref": 2}, {"url": "https://evil.example"},
                           {"id": "other"}, {"view": first["view"]}, {"accountId": "other"}):
@@ -223,7 +223,7 @@ class AndroidTest(unittest.TestCase):
             self.device.visible = True
             fetch.assert_not_called()
             self.assertTrue(self.call("mailImage", **dict(photo, manual=True))["dataUrl"])
-            fetch.assert_called_once_with("https://img.example.org/photo.png")
+            fetch.assert_called_once_with("https://img.example.org/photo.png", self.device)
             self.call("disconnect", accountId=args["accountId"])
             reply = self.bridge.reply(json.dumps(dict(id=1, method="mailImage", data=dict(photo, manual=True))))
             self.assertNotIn("data:image", reply)
@@ -328,10 +328,10 @@ class AndroidTest(unittest.TestCase):
         args, _ = self.rich_gmail()
         key = args["accountId"]
         rich = self.call("mailContent", **args)
-        def switch(_):
+        def switch(_, device):
             self.call("mailContent", **args)
-            return base64.b64decode(self.png)
-        with patch("mail_images.fetch_remote", side_effect=switch):
+            return base64.b64decode(self.png), ""
+        with patch("mail_images.download", side_effect=switch):
             self.assertFalse(self.call("mailImage", **args, view=rich["view"], ref=1, manual=False)["dataUrl"])
         box = self.bridge.service.session.accounts[key]
         self.assertIn("mail-a", box.reader_sources)
@@ -340,7 +340,7 @@ class AndroidTest(unittest.TestCase):
 
     def test_old_view_is_invalid_after_close_or_reauthorization(self):
         args, route = self.rich_gmail()
-        with patch("mail_images.fetch_remote") as fetch:
+        with patch("mail_images.download") as fetch:
             for action in ("close", "authorize"):
                 view = self.call("mailContent", **args)["view"]
                 if action == "close":

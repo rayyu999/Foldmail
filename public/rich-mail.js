@@ -42,7 +42,8 @@
     .fm-rich pre { white-space: pre-wrap; }
     .fm-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 0 14px; padding: 8px 8px 8px 12px;
       border-radius: 10px; background: #f1f4f9; color: #3c4a5e; font-size: 13.5px; line-height: 1.5; }
-    .fm-bar[hidden] { display: none; }
+    .fm-bar[hidden], .fm-bar button[hidden] { display: none; }
+    .fm-bar span { flex: 1 1 150px; }
     .fm-bar button { min-height: 44px; padding: 0 14px; border: 0; border-radius: 8px; background: #356ae6; color: #fff;
       font: inherit; font-weight: 600; }
   `;
@@ -175,26 +176,53 @@
     return el;
   }
 
+  const FAILURES = new Map([
+    ['address', '无法确认图片地址安全，请检查网络或代理设置。'],
+    ['certificate', '图片网站的证书验证失败。'],
+    ['network', '图片下载失败，请检查网络或代理连接。'],
+    ['server', '图片服务器未返回图片。'],
+    ['bitmap', '图片格式、大小或尺寸不受支持。'],
+    ['decode', '图片解码失败。'],
+  ]);
+
   function updateBar(session) {
-    const blocked = session.autoImages || session.manual ? 0 : session.images.filter(image => image.remote && image.state === 'idle').length;
-    session.bar.hidden = !blocked;
-    if (blocked) session.note.textContent = '此邮件有 ' + blocked + ' 张外部图片未显示';
+    const blocked = session.autoImages || session.manual ? 0 :
+      session.images.filter(image => image.remote && image.state === 'idle' && !image.collapsed).length;
+    const failed = session.images.filter(image => image.state === 'failed');
+    const notes = [];
+    if (blocked) notes.push('此邮件有 ' + blocked + ' 张外部图片未显示');
+    if (failed.length) notes.push(FAILURES.get(failed[0].reason) || '部分图片未能加载。');
+    session.bar.hidden = !notes.length;
+    session.show.hidden = !blocked;
+    session.retry.hidden = !failed.length;
+    const text = notes.join('。');
+    if (session.note.textContent !== text) session.note.textContent = text;
   }
 
   function load(session, image) {
     image.state = 'loading';
+    const allowed = () => !image.remote || session.autoImages || session.manual;
+    const finish = reason => {
+      image.el.onload = image.el.onerror = null;
+      if (active !== session) return;
+      image.reason = reason;
+      image.state = !allowed() ? 'idle' : reason ? 'failed' : 'done';
+      if (image.state !== 'done') image.el.removeAttribute('src');
+      requestAnimationFrame(scan);
+    };
     request('mailImage', { accountId: session.message.accountId, id: session.message.id, view: session.view,
       ref: image.ref, manual: image.remote && session.manual }).then(result => {
       if (active !== session) return;
+      if (!allowed()) return finish('blocked');
       const dataUrl = result && result.dataUrl;
-      // 只接受应用校验过的位图；失败时保留替代文字。
-      if (typeof dataUrl === 'string' && dataUrl.length <= 4 * 1024 * 1024 + 32 && BITMAP.test(dataUrl)) {
-        image.el.addEventListener('load', scan, { once: true });
-        image.el.src = dataUrl;
-        image.state = 'done';
-      } else image.state = 'failed';
-    }, () => { if (active === session) image.state = 'failed'; })
-      .finally(() => { if (active === session) requestAnimationFrame(scan); });
+      if (typeof dataUrl !== 'string' || dataUrl.length > 4 * 1024 * 1024 + 32 || !BITMAP.test(dataUrl)) {
+        return finish(result?.reason || 'unknown');
+      }
+      // 收到数据后仍要等待 WebView 解码。失败时恢复替代文字，允许重试。
+      image.el.onload = () => finish(image.el.naturalWidth && image.el.naturalHeight ? '' : 'decode');
+      image.el.onerror = () => finish('decode');
+      image.el.src = dataUrl;
+    }, () => finish('network'));
   }
 
   function hiddenImage(el, box) {
@@ -216,6 +244,9 @@
     for (const image of session.images) {
       if (image.state !== 'idle') continue;
       const box = image.el.getBoundingClientRect();
+      // 容器暂时折叠时先不请求。布局恢复后由 ResizeObserver 重新检查。
+      image.collapsed = !box.width || !box.height;
+      if (image.collapsed) continue;
       if (hiddenImage(image.el, box)) {
         image.el.style.setProperty('display', 'none', 'important');
         image.state = 'blocked';
@@ -251,7 +282,8 @@
     session.bar.className = 'fm-bar';
     session.bar.hidden = true;
     session.note = document.createElement('span');
-    const show = document.createElement('button');
+    session.note.setAttribute('role', 'status');
+    const show = session.show = document.createElement('button');
     show.type = 'button';
     show.textContent = '显示图片';
     show.addEventListener('click', () => {
@@ -259,7 +291,17 @@
       session.manual = true;
       scan();
     });
-    session.bar.append(session.note, show);
+    const retry = session.retry = document.createElement('button');
+    retry.type = 'button';
+    retry.textContent = '重试图片';
+    retry.addEventListener('click', () => {
+      if (active !== session) return;
+      for (const image of session.images) {
+        if (image.state === 'failed') image.state = 'idle';
+      }
+      scan();
+    });
+    session.bar.append(session.note, show, retry);
     const container = document.createElement('div');
     container.className = 'fm-content';
     container.append(scopeEl);
@@ -271,12 +313,15 @@
     session.host.hidden = false;
     const parent = session.host.parentNode;
     if (parent) for (const node of [...parent.childNodes]) if (node !== session.host) node.remove();
+    session.observer = new ResizeObserver(() => requestAnimationFrame(scan));
+    for (const image of session.images) session.observer.observe(image.el);
     scan();
   }
 
   function close() {
     if (!active) return;
     if (active.view) request('closeMailContent', { view: active.view }).catch(() => {});
+    active.observer?.disconnect();
     active.host.remove();
     active = null;
   }
@@ -305,6 +350,9 @@
     if (!active) return;
     active.autoImages = !!value;
     active.manual = false;
+    for (const image of active.images) {
+      if (image.remote && image.state === 'failed') image.state = 'idle';
+    }
     scan();
   }
 

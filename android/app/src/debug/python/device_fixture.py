@@ -8,6 +8,10 @@ import ssl
 from urllib.parse import urlsplit, parse_qs, urlencode
 
 import providers
+import mail_images
+
+SAMPLE = ("https://raw.githubusercontent.com/rayyu999/Foldmail/"
+          "1f0a0fb19c93b41b4e17cb56d6124b392936d461/public/assets/chen.jpg")
 
 IMAGE = ("iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAIAAABvFaqvAAAAH0lEQVR4nGNQbrxLFcQwatCoQaMGjRo0atCoQQNvEABE"
          "9WJut8E4qgAAAABJRU5ErkJggg==")
@@ -110,11 +114,14 @@ def install_update(path):
     return restore
 
 
+def check_bound_image(device):
+    raw, reason = mail_images.download(SAMPLE, device)
+    assert mail_images.image_data(raw).startswith("data:image/jpeg;base64,"), reason
+
+
 def install_google():
     """Gmail stays local. The only external resource is a fixed JPEG from this repository."""
-    sample = ("https://raw.githubusercontent.com/rayyu999/Foldmail/"
-              "1f0a0fb19c93b41b4e17cb56d6124b392936d461/public/assets/chen.jpg")
-    body = HTML + f'<img width="108" height="108" alt="远程示例" src="{sample}">'
+    body = HTML + f'<img width="108" height="108" alt="远程示例" src="{SAMPLE}">'
     previous_http, previous_fetch = providers._http_json, providers.fetch_inbox
     previous_read = providers._GmailReader._read_once
     failures = 2

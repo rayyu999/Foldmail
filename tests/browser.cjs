@@ -72,7 +72,8 @@ function bridge(preset) {
     mailImage: ({ accountId, id, view, ref }) => {
       find(accountId);
       if (view !== state.rich.view) throw new Error('这次阅读已经失效');
-      return { dataUrl: state.rich.images[id + ':' + ref] || '' };
+      const image = state.rich.images[id + ':' + ref];
+      return typeof image === 'object' ? image : { dataUrl: image || '' };
     },
     closeMailContent: () => ({}),
     imageSettings: () => ({ autoImages: state.rich.autoImages }),
@@ -1142,6 +1143,26 @@ function bridge(preset) {
       await retry.waitFor({ state: 'hidden' });
       assert.equal((await images()).filter(i => i.id === 'second').length, 3);
 
+      // A temporarily collapsed layout can become visible without a user scroll.
+      await phone.locator('#backBtn').click();
+      await phone.evaluate(() => {
+        const data = window.__bridge.rich;
+        data.mails.second.nodes.push({ tag: 'div', attrs: { class: 'collapsed', style: 'display:none' },
+          children: [{ tag: 'img', attrs: { ref: 1, remote: true, width: '90', height: '40' } }] });
+        data.images['second:1'] = { dataUrl: '', reason: 'address' };
+      });
+      await rowOf('第二封').click();
+      await phone.waitForFunction(() => document.querySelector('.mail-rich')?.shadowRoot?.querySelector('img')?.naturalWidth === 600);
+      assert.equal((await images()).filter(i => i.id === 'second' && i.ref === 1).length, 0);
+      await phone.locator('.mail-rich .collapsed').evaluate(el => { el.style.display = 'block'; });
+      await retry.waitFor({ state: 'visible' });
+      assert.match(await phone.locator('.mail-rich .fm-bar').innerText(), /代理/);
+      if (process.env.CI) await phone.screenshot({ path: 'android-image-retry-update.png' });
+      await phone.evaluate(() => { window.__bridge.rich.images['second:1'] = window.__bridge.rich.images['rich:1']; });
+      await retry.click();
+      await phone.waitForFunction(() => document.querySelector('.mail-rich')?.shadowRoot?.querySelector('.collapsed img')?.naturalWidth === 600);
+      assert.deepEqual((await images()).filter(i => i.id === 'second').map(i => i.ref), [0, 0, 0, 0, 1, 1]);
+
       // A failed read keeps the text body.
       const seen = (await images()).length;
       await phone.locator('#backBtn').click();
@@ -1193,8 +1214,14 @@ function bridge(preset) {
       await bar.waitFor({ state: 'visible' });
       assert.match(await bar.innerText(), /2 张外部图片未显示/);
       assert.deepEqual((await images()).at(-1), { accountId: 'real', id: 'rich', view: 'v1', ref: 1, manual: false });
+      await phone.evaluate(() => { window.__bridge.rich.images['rich:0'] = { dataUrl: '', reason: 'network' }; });
       await bar.getByRole('button', { name: '显示图片' }).click();
       await phone.waitForFunction(n => window.__bridge.calls.filter(c => c.method === 'mailImage').length === n + 2, before);
+      assert.deepEqual((await images()).at(-1), { accountId: 'real', id: 'rich', view: 'v1', ref: 0, manual: true });
+      await retry.waitFor({ state: 'visible' });
+      await phone.evaluate(() => { window.__bridge.rich.images['rich:0'] = window.__bridge.rich.images['rich:1']; });
+      await retry.click();
+      await retry.waitFor({ state: 'hidden' });
       assert.deepEqual((await images()).at(-1), { accountId: 'real', id: 'rich', view: 'v1', ref: 0, manual: true });
       assert.ok(await bar.isHidden());
 
@@ -1202,7 +1229,7 @@ function bridge(preset) {
       await phone.locator('#backBtn').click();
       await rowOf('春季上新').click();
       await bar.waitFor({ state: 'visible' });
-      assert.equal((await images()).filter(i => i.manual).length, 1);
+      assert.equal((await images()).filter(i => i.manual).length, 2);
       // Switching the setting back on takes effect for the next letter.
       await phone.locator('#backBtn').click();
       await openSettings();

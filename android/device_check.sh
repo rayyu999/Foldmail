@@ -95,18 +95,18 @@ if [[ "${GITHUB_REF_NAME:-}" == feat/android-rich-mail ]]; then
     # Exercise a real in-place upgrade using a disposable key for BOTH builds.
     # Release signing stays offline. Pin the old public APK to its published digest.
     curl --fail --location --retry 3 --max-time 90 --proto '=https' \
-        'https://github.com/rayyu999/Foldmail/releases/download/v0.3.4-beta.5/Foldmail-0.3.4-beta.5-Android.apk' \
-        -o "$RUNNER_TEMP/beta5.apk"
-    echo "acf5a5476e1a9a634dea405144d5d31b741a66dcfd3c2d774e57cc6551e13f6e  $RUNNER_TEMP/beta5.apk" | sha256sum -c -
+        'https://github.com/rayyu999/Foldmail/releases/download/v0.3.4-beta.6/Foldmail-0.3.4-beta.6-Android.apk' \
+        -o "$RUNNER_TEMP/beta6.apk"
+    echo "5191d3bc0ebdb308519e7cc1c99d0ece2f6d6c9caa4c066ed989d3beea7ba17d  $RUNNER_TEMP/beta6.apk" | sha256sum -c -
     "$tools/apksigner" sign --ks "$RUNNER_TEMP/smoke.p12" --ks-key-alias smoke \
         --ks-pass pass:android --key-pass pass:android --v4-signing-enabled false \
-        --out "$RUNNER_TEMP/previous.apk" "$RUNNER_TEMP/beta5.apk"
+        --out "$RUNNER_TEMP/previous.apk" "$RUNNER_TEMP/beta6.apk"
     adb install "$RUNNER_TEMP/previous.apk"
     adb shell dumpsys package com.foldmail.android > "$RUNNER_TEMP/before.txt"
-    grep -F 'versionCode=30405 ' "$RUNNER_TEMP/before.txt"
+    grep -F 'versionCode=30406 ' "$RUNNER_TEMP/before.txt"
     adb install -r "$RUNNER_TEMP/phone.apk"
     adb shell dumpsys package com.foldmail.android > "$RUNNER_TEMP/after.txt"
-    grep -F 'versionCode=30406 ' "$RUNNER_TEMP/after.txt"
+    grep -F 'versionCode=30407 ' "$RUNNER_TEMP/after.txt"
 else
     adb install "$RUNNER_TEMP/phone.apk"
 fi
