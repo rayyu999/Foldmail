@@ -1260,6 +1260,48 @@ function bridge(preset) {
       assert.deepEqual(wideOutside, []);
       await wide.close();
 
+      // A full-width middle column must leave both labels readable, even with tiny data cells.
+      for (const [platform, width] of [['windows', 1280], ['macos', 1366], ['android', 320]]) {
+        const { page, errors, outside } = await open({ viewport: { width, height: 800 } }, platform);
+        await page.evaluate(() => {
+          const cell = (tag, text, attrs = {}) => ({ tag, attrs, children: [text] });
+          const table = tag => ({ tag: 'table', attrs: { width: '100%', cellpadding: '4' }, children: [
+            { tag: 'tr', children: [cell(tag, 'Status'), cell(tag, 'Job', { width: '100%' }), cell(tag, 'Annotations')] },
+            { tag: 'tr', children: [cell('td', '!'), cell('td', 'Package / mobile'), cell('td', '3')] },
+          ] });
+          window.__bridge.rich.mails.rich = { css: 'td,th {font-size:14px;text-align:left}', nodes: [
+            table('th'), table('td'),
+            { tag: 'table', children: [{ tag: 'tr', children: [
+              cell('td', '3 notes', { nowrap: '' }), cell('td', 'X'.repeat(240))] }] },
+          ] };
+        });
+        await page.locator('#rows .row-main').first().click();
+        const body = page.locator('.mail-rich .fm-content');
+        await body.waitFor();
+        const layout = await body.evaluate(box => {
+          const lines = cell => {
+            const range = document.createRange();
+            range.selectNodeContents(cell);
+            return range.getClientRects().length;
+          };
+          const tables = [...box.querySelectorAll('table')];
+          return {
+            lines: tables.slice(0, 2).map(table => [...table.rows[0].cells].map(lines)),
+            nowrap: getComputedStyle(tables[2].rows[0].cells[0]).whiteSpace,
+            tokenLines: lines(tables[2].rows[0].cells[1]),
+            zoom: getComputedStyle(box.querySelector('.fm-rich')).zoom,
+            overflow: box.scrollWidth - box.clientWidth,
+          };
+        });
+        if (process.env.CI) await body.screenshot({ path: platform + '-columns-update.png' });
+        assert.deepEqual(layout.lines, [[1, 1, 1], [1, 1, 1]], platform + ' ' + JSON.stringify(layout));
+        assert.equal(layout.nowrap, 'nowrap');
+        assert.equal(layout.zoom, '1');
+        assert.ok(layout.tokenLines > 1 && layout.overflow <= 1);
+        assert.deepEqual([errors, outside], [[], []]);
+        await page.close();
+      }
+
       for (const platform of ['macos', 'windows']) {
         const { page: desktop, errors, outside } = await open({ viewport: { width: 1366, height: 860 } }, platform);
         const requests = () => desktop.evaluate(() => window.__bridge.calls.filter(c => c.method === 'mailImage').map(c => c.data));

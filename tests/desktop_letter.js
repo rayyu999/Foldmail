@@ -12,6 +12,15 @@ window.checkDesktopLetter = async function (offline) {
   if (content() || JSON.stringify(Foldmail.snapshot()).includes('githubusercontent')) throw Error('automatic preview');
   document.querySelector('.row-main').click();
   await wait(() => image('内嵌')?.naturalWidth === 24, 'cached inline image');
+  const headings = content().querySelectorAll('th');
+  if (headings.length !== 3) throw Error('missing notification columns');
+  for (const cell of headings) {
+    const range = document.createRange();
+    range.selectNodeContents(cell);
+    if (range.getClientRects().length !== 1) throw Error('wrapped notification heading ' + cell.textContent);
+  }
+  if (getComputedStyle(content().querySelector('td:last-child')).whiteSpace !== 'nowrap')
+    throw Error('lost nowrap attribute');
   if (getComputedStyle(content().querySelector('.headline')).color !== 'rgb(20, 83, 45)' ||
       content().querySelectorAll('img').length !== 2) throw Error('sender layout');
   if (offline) {

@@ -8,7 +8,9 @@ PNG = ("iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAIAAABvFaqvAAAAH0lEQVR4nGNQbrxLFcQwatCo
 HTML = ('<style>.headline { color: #14532d; }</style><h2 class="headline">图文来信</h2>'
         '<img width="24" height="24" alt="内嵌" src="cid:logo">'
         f'<img width="108" height="108" alt="公开样图" src="{SAMPLE}">'
-        '<img width="1" height="1" src="https://tracker.invalid/pixel">')
+        '<img width="1" height="1" src="https://tracker.invalid/pixel">'
+        '<table width="100%"><tr><th>Status</th><th width="100%">Job</th><th>Annotations</th></tr>'
+        '<tr><td>!</td><td>Package / mobile</td><td nowrap>3 notes</td></tr></table>')
 
 
 def capture(profile, mid):
