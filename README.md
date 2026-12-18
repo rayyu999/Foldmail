@@ -1,6 +1,15 @@
 # Foldmail
 
-Foldmail 是一款在 Windows 和 macOS 上运行的邮件应用。你可以在一个窗口中收取、搜索和回复多个账号的邮件。
+Foldmail 支持 Android、Windows 和 macOS。你可以在一个收件箱中收取、搜索和回复多个账号的邮件。
+
+## Android 安装
+
+Android 0.3.4 测试包适用于 Android 8.0 及以上的 64 位 ARM 手机和 x86_64 模拟器。请使用最新版 Android System WebView 或 Chrome。手机可以直接收发邮件，无需连接电脑。
+
+1. 核对来源和校验值。在手机上打开已签名的 `Foldmail-0.3.4-Android.apk`。按系统提示允许本次安装。更新时使用同一签名的安装包。
+2. 打开 Foldmail。选择 Outlook，点击“使用 Microsoft 继续”。完成浏览器授权后切回应用。Gmail 使用 Google 应用专用密码。QQ、网易 163 和 iCloud 的接入方式见下表。
+3. 点击左上角菜单切换账号。向下滚动加载更早的邮件。系统返回手势可退出阅读、关闭侧栏或返回编辑。发送前请核对收件人。应用仅在前台自动收信，暂不支持后台推送。
+4. 记住账号后，应用使用 Android Keystore 中的密钥加密凭据、邮件和本地标记。关闭临时会话或由系统结束进程后，临时账号需要重新连接。卸载会删除应用中的本机数据，不会删除服务商中的邮件。
 
 ## Windows 安装
 
@@ -58,7 +67,7 @@ Windows 版 0.3.3 支持 Windows 10 22H2 和 Windows 11 的 x64 电脑。应用�
 
 | 服务商 | 可用的连接方式 | 首次使用 |
 | --- | --- | --- |
-| Gmail | Google 登录或应用专用密码 | 已开启两步验证且账号策略允许时，可在 [Google 账号](https://myaccount.google.com/apppasswords) 创建 16 位应用专用密码。使用此方式无需注册应用。 |
+| Gmail | 应用专用密码。桌面端还支持 Google 登录 | 已开启两步验证且账号策略允许时，可在 [Google 账号](https://myaccount.google.com/apppasswords) 创建 16 位应用专用密码。使用此方式无需注册应用。 |
 | Outlook、Hotmail、Microsoft 365 | Microsoft 登录 | 选择 Outlook，点击“使用 Microsoft 继续”。在默认浏览器中登录并确认权限。组织账号可能需要管理员同意。 |
 | QQ 邮箱 | 邮箱授权码 | 打开 [QQ 邮箱](https://mail.qq.com/) 的账号与安全设置。开启 IMAP/SMTP 服务，完成验证并生成授权码。 |
 | 网易 163 邮箱 | 客户端授权码 | 打开 [163 邮箱](https://mail.163.com/) 的 POP3/SMTP/IMAP 设置。开启 IMAP/SMTP 服务并生成授权码。 |
@@ -66,7 +75,7 @@ Windows 版 0.3.3 支持 Windows 10 22H2 和 Windows 11 的 x64 电脑。应用�
 
 从 0.3.3 开始，Windows 和 Mac 均已内置 Microsoft 登录。连接 Outlook 时，无需注册应用或修改本机配置。授权成功后，Foldmail 会自动返回收件箱。登录请求使用 PKCE 和一次性授权状态，10 分钟后过期。
 
-## 配置 Google 官方登录
+## 在桌面端配置 Google 官方登录
 
 使用 Outlook 或 Gmail 应用专用密码时，跳过本节。
 
@@ -93,6 +102,8 @@ Windows 版 0.3.3 支持 Windows 10 22H2 和 Windows 11 的 x64 电脑。应用�
 - 示例收件箱使用虚构邮件。头像使用保存在本地的 Unsplash 示例照片（[1](https://images.unsplash.com/photo-1534528741775-53994a69daeb)、[2](https://images.unsplash.com/photo-1500648767791-00dcc994a43e)、[3](https://images.unsplash.com/photo-1531123897727-8f129e1688ce)、[4](https://images.unsplash.com/photo-1506794778202-cad84cf45f1d)）。界面图标来自 [Lucide](public/assets/lucide-LICENSE.txt)。
 
 ## 开发与验证
+
+- **Android 构建** [Android 工作流](.github/workflows/android.yml) 使用 JDK 17、Gradle 8.13、Android SDK 36 和 Python 3.12。在 `android/` 目录运行 `gradle :app:assembleRelease` 可生成未签名的 APK。工作流在 Android 15 模拟器上验证登录回调、收信、离线恢复和启动。分发前需用 Android SDK 的 `apksigner` 签名。妥善保管签名密钥，后续升级需要使用同一密钥。调试包使用独立应用 ID，测试数据不会进入正式构建。
 
 - **自定义 Microsoft 登录** 默认使用 Foldmail 的公共客户端。若要使用自己的注册应用，请在“移动和桌面应用程序”平台登记 `http://localhost:8765/oauth/callback`，添加 Microsoft Graph 委托权限 `Mail.Read` 和 `Mail.Send`。将自有应用 ID 填入 `MICROSOFT_CLIENT_ID` 并重启应用。仅旧版 Web 客户端需要 `MICROSOFT_CLIENT_SECRET`。清空自定义 ID 后将恢复内置客户端。内置客户端始终忽略客户端密钥。
 - **Windows 封装** [Windows 工作流](.github/workflows/windows.yml) 使用 Windows x64、Python 3.14、.NET Framework 4.8 和 Inno Setup 6。运行 `python desktop/package_windows.py` 会从官方站点下载并校验嵌入式 Python 和 WebView2 SDK，再生成安装包。请使用干净的输出目录。CI 会安装程序，在隔离副本中用模拟邮件验证窗口和离线恢复，再卸载程序。

@@ -4,9 +4,18 @@ set -euo pipefail
 export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
 export JAVA_HOME="$JAVA_HOME_21_X64"
 image="system-images;android-35;google_apis;x86_64"
+# Recent command-line tools and the emulator can default to different AVD roots.
+export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+mkdir -p "$ANDROID_AVD_HOME"
 sudo chmod 666 /dev/kvm
 sdkmanager "emulator" "$image" >/dev/null
 echo no | avdmanager create avd --name foldmail --package "$image" --device pixel_6 --force
+if [[ ! -f "$ANDROID_AVD_HOME/foldmail.ini" ]]; then
+    ini=$(find "$HOME" "$RUNNER_TEMP" -type f -name foldmail.ini -print -quit)
+    [[ -n "$ini" ]] || { avdmanager list avd; exit 1; }
+    export ANDROID_AVD_HOME="$(dirname "$ini")"
+fi
+emulator -list-avds
 emulator -avd foldmail -gpu swiftshader_indirect -no-snapshot -no-window -no-audio -no-boot-anim \
     -camera-back none -camera-front none -cores 2 -memory 2048 > "$RUNNER_TEMP/emulator.log" 2>&1 &
 pid=$!
@@ -24,6 +33,7 @@ done
 mkdir -p screenshots
 export JAVA_HOME="$JAVA_HOME_17_X64"
 if ! gradle --console=plain :app:connectedDebugAndroidTest; then
+    adb exec-out screencap -p > screenshots/test-failure.png || true
     adb logcat -d -s AndroidRuntime:E TestRunner:E chromium:E | tail -90
     exit 1
 fi
