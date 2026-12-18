@@ -61,11 +61,17 @@ debug_store=$(awk '/^Variant: debug$/ {debug=1; next} debug && /^Store: / {sub(/
 "$tools/apksigner" sign --ks "$debug_store" --ks-key-alias androiddebugkey \
     --ks-pass pass:android --key-pass pass:android --v4-signing-enabled false \
     --out app/src/androidTest/assets/update-fixture.apk "$RUNNER_TEMP/fixture.apk"
+# Prepare the already-authorized case before instrumentation starts. Changing
+# install-source permissions during a test can cause Android to kill the caller.
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb shell appops set com.foldmail.android.debug REQUEST_INSTALL_PACKAGES allow
 if ! gradle --console=plain -Pandroid.testInstrumentationRunnerArguments.installFixture=true :app:connectedDebugAndroidTest; then
     adb exec-out screencap -p > screenshots/test-failure.png || true
     adb logcat -d -s AndroidRuntime:E TestRunner:E chromium:E | tail -90
+    adb logcat -d -s ActivityManager:I ActivityTaskManager:I FoldmailTest:I | grep -Ei 'foldmail|packageinstaller' | tail -55 || true
     exit 1
 fi
+adb pull /sdcard/foldmail-confirmation.png screenshots/confirmation.png
 # Smoke-check the unmodified release code with a throwaway, runner-only signature.
 keytool -genkeypair -noprompt -keystore "$RUNNER_TEMP/smoke.p12" -storetype PKCS12 \
     -alias smoke -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=Foldmail CI only' \

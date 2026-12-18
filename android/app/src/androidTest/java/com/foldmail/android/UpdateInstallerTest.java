@@ -202,6 +202,7 @@ public class UpdateInstallerTest {
         }
         assertEquals("invalid", installer.installUpdate(false, activity::get, visible::get));
         assertTrue(launched.isEmpty());
+        assertEquals("", installer.pendingUpdate(false));
 
         staged.delete();
         assertEquals("", installer.pendingUpdate(false));

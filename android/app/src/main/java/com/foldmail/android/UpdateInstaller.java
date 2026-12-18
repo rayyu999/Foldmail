@@ -190,6 +190,13 @@ final class UpdateInstaller {
     synchronized String installUpdate(boolean preview, Supplier<Activity> activity, BooleanSupplier visible) {
         Record record = record();
         if (record == null || record.preview != preview) return INVALID;
+        String result = verifyAndOpen(record, activity, visible);
+        // Don't offer a known bad file again after the settings page or the app is reopened.
+        if (INVALID.equals(result)) preferences.edit().remove(KEY_NAME).apply();
+        return result;
+    }
+
+    private String verifyAndOpen(Record record, Supplier<Activity> activity, BooleanSupplier visible) {
         ApkInfo current;
         try {
             current = inspector.installed();

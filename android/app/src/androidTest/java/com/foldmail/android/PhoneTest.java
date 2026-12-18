@@ -581,14 +581,6 @@ public class PhoneTest {
         }
     }
 
-    private void setDebugInstallerPermission(UiAutomation automation, String mode) throws Exception {
-        // Only the disposable CI emulator and its debug package use this precondition.
-        try (InputStream input = new android.os.ParcelFileDescriptor.AutoCloseInputStream(
-                automation.executeShellCommand("appops set com.foldmail.android.debug REQUEST_INSTALL_PACKAGES " + mode))) {
-            assertEquals("Cannot prepare the emulator", -1, input.read());
-        }
-    }
-
     private boolean updateButton(AccessibilityNodeInfo node) {
         if (node == null) return false;
         String text = String.valueOf(node.getText());
@@ -611,7 +603,6 @@ public class PhoneTest {
         UiAutomation automation = inst.getUiAutomation();
         try (ActivityScenario<MainActivity> screen = ActivityScenario.launch(MainActivity.class)) {
             await(screen, "window.Foldmail?.snapshot().welcome");
-            setDebugInstallerPermission(automation, "allow");
             assertTrue(target.getPackageManager().canRequestPackageInstalls());
             com.chaquo.python.PyObject restore = Python.getInstance().getModule("device_fixture")
                     .callAttr("install_update", fixture.getAbsolutePath());
@@ -625,6 +616,7 @@ public class PhoneTest {
                 assertTrue(js(screen, "document.getElementById('updateSettings').innerText").contains(version));
                 js(screen, check + ".click()");
                 await(screen, download);
+                android.util.Log.i("FoldmailTest", "Starting the fixture download");
                 js(screen, download + ".click()");
                 long deadline = SystemClock.elapsedRealtime() + 20000;
                 String active = "";
@@ -641,6 +633,11 @@ public class PhoneTest {
                     SystemClock.sleep(200);
                 }
                 assertTrue("Expected the system Update button, active package: " + active, confirmed);
+                android.util.Log.i("FoldmailTest", "Android displayed Update in " + active);
+                try (InputStream output = new android.os.ParcelFileDescriptor.AutoCloseInputStream(
+                        automation.executeShellCommand("screencap -p /sdcard/foldmail-confirmation.png"))) {
+                    assertEquals(-1, output.read());
+                }
                 // Back only. Never press the system's Update button.
                 assertTrue(automation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK));
                 await(screen, button + "'立即安装')");
@@ -649,7 +646,6 @@ public class PhoneTest {
                 restore.call();
             }
         } finally {
-            setDebugInstallerPermission(automation, "default");
             fixture.delete();
         }
     }

@@ -115,7 +115,7 @@
     } catch (error) {
       outcome = { status: "failed", message: (error && error.message) || "" };
     }
-    set({ busy: "", install: outcome, ...(outcome.status === "invalid" ? { ready: "" } : {}) });
+    set({ busy: "", install: outcome, ...(outcome.status === "invalid" ? { ready: "", done: null, result: null } : {}) });
   }
 
   async function releases() {

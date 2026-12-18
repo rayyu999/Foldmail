@@ -760,6 +760,7 @@ function bridge(preset) {
       await shown(phone, /发现新版本 0\.3\.6/);
       assert.equal(await download.count(), 1);
       assert.equal(await installNow.count(), 1);
+      assert.match(await installNow.innerText(), /0\.3\.5/);
 
       // A package the system could not open yet is not reported as an open installer.
       await setInstall({ status: 'ready' });
@@ -798,6 +799,7 @@ function bridge(preset) {
       await shown(phone, /发现新版本 0\.3\.6/);
       assert.equal(await download.count(), 1);
       await phone.evaluate(v => { window.__bridge.updates.download = v.download; }, androidUpdate('0.3.6'));
+      await setInstall({ status: 'opened' });
       await download.click();
       await shown(phone, /已打开系统安装器/);
       assert.equal((await installCalls(phone)).length, 8);
