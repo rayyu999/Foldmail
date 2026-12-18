@@ -365,6 +365,7 @@
       (cached ? '（仍可阅读上次同步的邮件）' : ''));
     $('banner').hidden = !globalError;
     $('bannerText').textContent = globalError || '';
+    $('bannerRetry').dataset.accountId = failed || '';
     $('storage').hidden = !snap.storageWarning;
     $('storageText').textContent = snap.storageWarning || '';
 
@@ -440,15 +441,17 @@
     const account = accountById.get(m.accountId);
     const sent = m.folder === 'sent';
     const recipient = (m.to || '').trim();
-    const address = recipient.match(/^[^<>,;]*<([^<>,;]+)>$/)?.[1] || recipient;
-    const showTo = recipient && (sent || address.trim().toLowerCase() !== account?.email.toLowerCase());
+    const recipients = sent || !account ? recipient : recipient.split(/,\s*(?=[^,]*@)/).filter(part => {
+      const address = part.match(/^[^<>;]*<([^<>;]+)>$/)?.[1] || part;
+      return address.trim().toLowerCase() !== account.email.toLowerCase();
+    }).join(', ');
     const showFrom = m.fromName && m.fromEmail && m.fromName.toLowerCase() !== m.fromEmail.toLowerCase();
     const to = h('div', { class: 'meta-to' },
       h('span', { class: 'k' }, sent ? '发件账号' : '收信账号'),
       account ? providerIcon(account) : null,
       h('span', { class: 'addr' }, account ? account.email : '未知账号'),
-      showTo ? h('span', { class: 'k' }, '收件人') : null,
-      showTo ? h('span', { class: 'addr' }, m.to) : null);
+      recipients ? h('span', { class: 'k' }, '收件人') : null,
+      recipients ? h('span', { class: 'addr' }, recipients) : null);
 
     $('mail').replaceChildren(
       h('h2', { class: 'mail-subject' }, m.subject || '（无主题）'),
@@ -497,9 +500,9 @@
     render();
   }
 
-  function retry() {
+  function retry(accountId) {
     state.localError = '';
-    try { run(F.refresh()); } catch (err) { fail(err); }
+    try { run(accountId ? F.retry(accountId) : F.refresh()); } catch (err) { fail(err); }
     render();
   }
 
@@ -643,7 +646,7 @@
   $('accounts').addEventListener('click', (e) => {
     const retryBtn = e.target.closest('[data-retry]');
     if (retryBtn) {
-      retry();
+      retry(retryBtn.dataset.retry);
       return;
     }
     const btn = e.target.closest('[data-account]');
@@ -709,7 +712,7 @@
     retry();
   });
 
-  $('bannerRetry').addEventListener('click', retry);
+  $('bannerRetry').addEventListener('click', e => retry(e.currentTarget.dataset.accountId));
   $('chip').addEventListener('click', () => {
     state.accountId = null;
     reselect();

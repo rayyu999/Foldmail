@@ -24,7 +24,7 @@ from email.message import EmailMessage
 from email.parser import BytesParser
 from email.utils import getaddresses, parsedate_to_datetime
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 from mail_content import MAX_BODY_CHARS, extract_html, valid_blocks
@@ -99,9 +99,10 @@ class ProviderError(Exception):
 class InboxPage(list):
     """List-compatible page. Its continuation stays in the backend."""
 
-    def __init__(self, messages, cursor=None):
+    def __init__(self, messages, cursor=None, *, source=""):
         super().__init__(messages)
         self.cursor = cursor
+        self.source = source
 
 
 def _continuation(value, previous):
@@ -1052,7 +1053,7 @@ def _fetch_imap(account, limit, provider, cached=None, cursor=None):
                 uid_num = 0
             entries.append((dt, uid_num, record))
         entries.sort(key=lambda item: (item[0], item[1]), reverse=True)
-        return InboxPage((item[2] for item in entries), next_cursor)
+        return InboxPage((item[2] for item in entries), next_cursor, source="imap:" + (uidvalidity or ""))
     except ProviderError:
         raise
     except (imaplib.IMAP4.error, ssl.SSLError, OSError):
@@ -1186,7 +1187,7 @@ def _fetch_gmail(account, limit, cached=None, cursor=None):
     if raw_items is None:
         estimate = listing.get("resultSizeEstimate")
         if isinstance(estimate, int) and not isinstance(estimate, bool) and estimate == 0:
-            return InboxPage([], next_cursor)
+            return InboxPage([], next_cursor, source="gmail")
         raise ProviderError("邮件服务返回了无法解析的数据")
     if not isinstance(raw_items, list):
         raise ProviderError("邮件服务返回了无法解析的数据")
@@ -1219,7 +1220,7 @@ def _fetch_gmail(account, limit, cached=None, cursor=None):
         record, dt = _parse_gmail_message(data, account_id, mid)
         entries.append((dt, record))
     entries.sort(key=lambda item: item[0], reverse=True)
-    return InboxPage((item[1] for item in entries), next_cursor)
+    return InboxPage((item[1] for item in entries), next_cursor, source="gmail")
 
 
 # ---------------------------------------------------------------------------
@@ -1286,21 +1287,48 @@ def _graph_page_url(url):
     return url
 
 
+_GRAPH_INBOX = GRAPH_BASE + "/me/mailFolders/inbox/messages"
+_GRAPH_FIELDS = "id,subject,from,toRecipients,receivedDateTime,body,bodyPreview,isRead,flag"
+
+
+def _graph_query(limit, boundary=None):
+    params = {"$top": limit, "$orderby": "receivedDateTime desc", "$select": _GRAPH_FIELDS}
+    if boundary:
+        params["$filter"] = "receivedDateTime le " + boundary
+    return _GRAPH_INBOX + "?" + urlencode(params, safe="$,", quote_via=quote)
+
+
+def _graph_resize(url, limit, preview=False):
+    endpoint, _, query = url.partition("?")
+    params = [(k, v) for k, v in parse_qsl(query, keep_blank_values=True)
+              if k not in ("$top", "$select")]
+    fields = _GRAPH_FIELDS.replace(",body,", ",") if preview else _GRAPH_FIELDS
+    params.extend([("$top", limit), ("$select", fields)])
+    return endpoint + "?" + urlencode(params, safe="$,", quote_via=quote)
+
+
+def _graph_read_page(account, url, limit):
+    headers = {"Prefer": 'outlook.body-content-type="html"'}
+    preview = False
+    while True:
+        try:
+            return _api(account, "GET", url, headers=headers), preview
+        except _OversizedMessage:
+            if preview:
+                raise
+            # Only change the projection or page size after the original request
+            # exceeded the response budget. Keep any date/continuation parameters.
+            if limit > 1:
+                limit //= 2
+            else:
+                preview = True
+            url = _graph_resize(url, limit, preview)
+
+
 def _fetch_graph(account, limit, cursor=None):
     account_id = _account_id(account)
-    select = "id,subject,from,toRecipients,receivedDateTime,body,bodyPreview,isRead,flag"
-    query = "$top={}&$orderby={}&$select={}".format(
-        limit,
-        quote("receivedDateTime desc"),
-        quote(select, safe=","),
-    )
-    url = _graph_page_url(cursor) if cursor else GRAPH_BASE + "/me/mailFolders/inbox/messages?" + query
-    data = _api(
-        account,
-        "GET",
-        url,
-        headers={"Prefer": 'outlook.body-content-type="html"'},
-    )
+    url = _graph_page_url(cursor) if cursor else _graph_query(limit)
+    data, preview = _graph_read_page(account, url, limit)
     next_cursor = _continuation(data.get("@odata.nextLink"), cursor)
     if next_cursor:
         _graph_page_url(next_cursor)
@@ -1308,7 +1336,8 @@ def _fetch_graph(account, limit, cursor=None):
     if not isinstance(value, list):
         raise ProviderError("邮件服务返回了无法解析的数据")
     entries = []
-    for item in value[:limit]:
+    value = value[:limit]
+    for item in value:
         if not isinstance(item, dict):
             raise ProviderError("邮件服务返回了无法解析的数据")
         record, dt = _parse_graph_message(item, account_id)
@@ -1316,7 +1345,18 @@ def _fetch_graph(account, limit, cursor=None):
             raise ProviderError("邮件服务返回了无法解析的数据")
         entries.append((dt, record))
     entries.sort(key=lambda item: item[0], reverse=True)
-    return InboxPage((item[1] for item in entries), next_cursor)
+    if next_cursor and value:
+        # A numeric Graph offset can skip mail after a deletion. Seek to the
+        # oldest timestamp inclusively; merge by ID so ties cannot be lost.
+        # For an entire page with the same timestamp use Graph's continuation.
+        oldest = value[-1].get("receivedDateTime")
+        if (isinstance(oldest, str) and oldest != value[0].get("receivedDateTime")
+                and _parse_iso_datetime(oldest) and "$skip" in dict(parse_qsl(urlsplit(next_cursor).query))):
+            next_cursor = _graph_query(limit, oldest)
+        elif preview:
+            # A single enormous message must not force preview-only history.
+            next_cursor = _graph_resize(next_cursor, limit)
+    return InboxPage((item[1] for item in entries), next_cursor, source="outlook")
 
 
 # ---------------------------------------------------------------------------

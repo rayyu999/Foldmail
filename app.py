@@ -76,6 +76,7 @@ class InboxProgress:
     cursor: str | None = None
     head: list = field(default_factory=list)
     advanced: bool = False
+    source: str = ""
 
     def fetch(self, profile, more, cached=None):
         require(type(more) is bool)
@@ -92,7 +93,12 @@ class InboxProgress:
     def accept(self, page, more):
         next_cursor = getattr(page, "cursor", None)
         ids = [m["id"] for m in page]
-        partial = more or bool(next_cursor)
+        source = getattr(page, "source", "")
+        changed = bool(self.source and source and source != self.source)
+        if changed:
+            self.advanced = False
+        self.source = source
+        partial = not changed and (more or bool(next_cursor))
         if more:
             self.advanced = True
             self.cursor = next_cursor
@@ -106,7 +112,7 @@ class InboxProgress:
         return partial
 
     def record(self):
-        return {"cursor": self.cursor, "head": self.head, "advanced": self.advanced}
+        return {"cursor": self.cursor, "head": self.head, "advanced": self.advanced, "source": self.source}
 
     @classmethod
     def restore(cls, state):
@@ -114,14 +120,14 @@ class InboxProgress:
             cursor, head = state.get("cursor"), state.get("head")
             if ((cursor is None or isinstance(cursor, str) and 0 < len(cursor) <= 16384)
                     and isinstance(head, list) and all(isinstance(mid, str) for mid in head)):
-                return cls(cursor, head, state.get("advanced") is True)
+                return cls(cursor, head, state.get("advanced") is True, str(state.get("source", "")))
         return cls()
 
 
 @dataclass
 class Account:
     data: dict
-    progress: InboxProgress = field(default_factory=InboxProgress)
+    views: dict = field(default_factory=dict)
     lock: threading.Lock = field(default_factory=threading.Lock)
 
 
@@ -174,12 +180,20 @@ def mail_action(path, data, session):
             require(key in session.accounts, "账号已断开。", 404)
         if path == "/api/inbox":
             more = data.get("more", False)
-            mail = account.progress.fetch(account.data, more)
+            # A page reload loses the browser's in-memory list. Each tab must
+            # therefore advance its own history, even when sharing a login cookie.
+            view = text(data, "viewId", 128) if "viewId" in data else "default"
+            progress = account.views.get(view) or InboxProgress()
+            mail = progress.fetch(account.data, more)
             messages = [public_message(m, key) for m in mail]
             with session.lock:
                 require(session.accounts.get(key) is account, "账号已断开。", 404)
-            partial = account.progress.accept(mail, more)
-            return {"messages": messages, "partial": partial, "hasMore": bool(account.progress.cursor)}
+            partial = progress.accept(mail, more)
+            account.views.pop(view, None)
+            account.views[view] = progress
+            if len(account.views) > 16:
+                del account.views[next(iter(account.views))]
+            return {"messages": messages, "partial": partial, "hasMore": bool(progress.cursor)}
         providers.send_mail(account.data, *envelope(data))
         return {}
 
@@ -264,7 +278,7 @@ class Handler(BaseHTTPRequestHandler):
                     session, headers = self.session(create=True)
                     with session.lock:
                         accounts = [public_account(a.data) for a in session.accounts.values()]
-                    return self.respond(200, {"accounts": accounts,
+                    return self.respond(200, {"accounts": accounts, "viewId": secrets.token_urlsafe(12),
                                               "oauth": {p: providers.configured(p) for p in OAUTH}},
                                         **headers)
                 require(self.command == "POST", status=405)

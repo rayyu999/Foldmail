@@ -170,6 +170,7 @@ def contains_link(message, url):
         if any(run.get("href") == url for run in block["runs"]):
             return True
     for match in re.finditer(r'https?://[^\s<>"]+', message.get("body", ""), re.I):
-        if url in (match[0], match[0].rstrip("，。！？、；.,;!")):
+        bare = re.split("[，。！？、；：]", match[0], maxsplit=1)[0]
+        if url in (match[0], bare.rstrip(".,;!")):
             return True
     return False

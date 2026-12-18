@@ -73,8 +73,16 @@ class Mailbox:
                 raise ValueError
             if "bodyBlocks" in message and not app.valid_blocks(message["bodyBlocks"]):
                 del message["bodyBlocks"]
+        progress = app.InboxProgress.restore(record.get("progress"))
+        if not progress.source and record["remote"]:
+            # Infer the identity scheme of a pre-pagination cache.
+            if "password" in profile:
+                key = next(iter(record["remote"]))
+                progress.source = "imap:" + (key.partition(":")[0] if ":" in key else "")
+            else:
+                progress.source = profile["provider"]
         return cls(profile, True, record["lastSync"], record["remote"], record["changes"], record["sent"],
-                   app.InboxProgress.restore(record.get("progress")))
+                   progress)
 
     def merge(self, incoming, more):
         latest = {}

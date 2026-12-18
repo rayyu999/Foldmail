@@ -33,7 +33,7 @@
 
   // Outlook's old text conversion wrote [label]<destination> or [image URL] <destination>.
   function lineRuns(line) {
-    const links = /(?:\[([^\[\]\r\n]{1,8192})\][ \t]*)?<(https?:\/\/[^\s<>"]+)>|https?:\/\/[^\s<>"]+/gi;
+    const links = /(?:\[([^\[\]\r\n]{1,8192})\][ \t]*)?<(https?:\/\/[^\s<>"]+)>|https?:\/\/[^\s<>"，。！？、；：]+/gi;
     const runs = [];
     let pos = 0;
     for (const match of line.matchAll(links)) {
@@ -48,7 +48,7 @@
       }
       if (before) runs.push({ text: before });
       if (!label || /^https?:\/\//i.test(label)) {
-        label = label || href.length > 80 ? url.hostname : href;
+        label = (label || href.length > 80) ? url.hostname : href;
       }
       runs.push({ text: label, href });
       pos = match.index + (match[2] ? match[0].length : href.length);

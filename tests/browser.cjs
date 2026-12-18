@@ -468,7 +468,7 @@ function bridge(preset) {
         bodyBlocks: [{ kind: 'heading', runs: [{ text: '好消息' }] },
           { kind: 'p', runs: [{ text: '打开商店', href }, { text: '不安全', href: 'javascript:alert(1)' }] }] };
       const legacy = { ...mail, id: 'legacy', date: '2026-12-09T00:00:00Z', subject: '旧缓存',
-        bodyBlocks: null, body: '[查看详情]<' + href + '>\n[查看详情]<' + href + '>\n\n' + href + '。验证码 9821' };
+        bodyBlocks: null, to: 'reader@example.org, Other <other@example.org>', body: '[查看详情]<' + href + '>\n[查看详情]<' + href + '>\n\n' + href + '。验证码 9821' };
       const pages = [{ messages: [mail, legacy, ...Array.from({ length: 28 }, (_, i) =>
         ({ ...legacy, id: 'old-' + i, subject: '旧邮件 ' + i, body: 'hi' }))], hasMore: true },
         { messages: [{ ...legacy, id: 'earlier', subject: '更早邮件', date: '2024-01-01T00:00:00Z' }], hasMore: false }];
@@ -493,6 +493,7 @@ function bridge(preset) {
       assert.match(await app.locator('#mail').innerText(), /验证码 9821/);
       assert.doesNotMatch(await app.locator('#rows').innerText(), /aaaaa/);
       await app.locator('#tReply').click();
+      assert.match(await app.locator('#cBody').inputValue(), /验证码 9821/);
       assert.doesNotMatch(await app.locator('#cBody').inputValue(), /aaaaa/);
       await app.locator('#cCancel').click();
       await app.locator('#rows').evaluate(el => { el.scrollTop = el.scrollHeight; });

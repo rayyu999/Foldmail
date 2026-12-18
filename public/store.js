@@ -6,6 +6,8 @@
   const listeners = new Set();
   const loading = new Map();
   const continuations = new Set();
+  const failedPages = new Set();
+  let viewId;
   const changes = new Map();
   const pendingWrites = new Map();
   const desktop = typeof window.foldmailRequest === "function";
@@ -91,6 +93,7 @@
       const session = await api("session");
       available = true;
       oauth = session.oauth;
+      viewId = session.viewId;
       live.accounts = session.accounts;
       storageWarning = session.storageWarning || "";
       autoReceive = session.autoReceive !== false;
@@ -157,15 +160,22 @@
     const request = { more };
     loading.set(id, request);
     delete live.errors[id];
+    failedPages.delete(id);
     notify();
     try {
-      const result = await api("inbox", more ? { accountId: id, more: true } : { accountId: id });
+      const data = { accountId: id };
+      if (viewId) data.viewId = viewId;
+      if (more) data.more = true;
+      const result = await api("inbox", data);
       if (loading.get(id) !== request) return;
       merge(account, result, more);
       if (result.lastSync) account.lastSync = result.lastSync;
       if (result.warning) live.errors[id] = result.warning;
     } catch (error) {
-      if (loading.get(id) === request) live.errors[id] = error.message;
+      if (loading.get(id) === request) {
+        live.errors[id] = error.message;
+        if (more) failedPages.add(id);
+      }
     } finally {
       if (loading.get(id) === request) {
         loading.delete(id);
@@ -179,6 +189,10 @@
     const ready = live.accounts.filter(a => (!accountId || accountId === a.id) &&
       continuations.has(a.id) && !loading.has(a.id));
     await Promise.all(ready.map(a => syncOne(a, true)));
+  }
+
+  function retry(accountId) {
+    return failedPages.has(accountId) ? loadMore(accountId) : refresh(accountId);
   }
 
   function setAutoReceive(enabled) {
@@ -277,6 +291,7 @@
       await api("disconnect", { accountId: id });
       loading.delete(id);
       continuations.delete(id);
+      failedPages.delete(id);
       changes.delete(id);
       pendingWrites.delete(id);
     }
@@ -322,7 +337,7 @@
   }
 
   window.Foldmail = {
-    snapshot, init, subscribe, refresh, loadMore, patch, send, toast, disconnect, connect, authorize, showDemo, addSample,
+    snapshot, init, subscribe, refresh, loadMore, retry, patch, send, toast, disconnect, connect, authorize, showDemo, addSample,
     setAutoReceive, reloadConfiguration,
     settings: () => ({ hosted, desktop, available, oauth, autoReceive, real: [...live.accounts], sample: [...sample.accounts] }),
   };
