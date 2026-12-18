@@ -57,7 +57,11 @@ adb install "$RUNNER_TEMP/phone.apk"
 adb shell am start -W -n com.foldmail.android/.MainActivity
 for check in {1..12}; do
     adb shell uiautomator dump /sdcard/window.xml >/dev/null || true
-    if adb exec-out cat /sdcard/window.xml | grep '体验示例收件箱' >/dev/null; then
+    if adb exec-out cat /sdcard/window.xml | grep '体验示例收件箱' | grep '使用 Microsoft 登录' >/dev/null; then
+        # Accessibility updates can precede the WebView's first composited frame.
+        sleep 4
+        adb shell uiautomator dump /sdcard/ready.xml >/dev/null || continue
+        adb exec-out cat /sdcard/ready.xml | grep '体验示例收件箱' | grep '使用 Microsoft 登录' >/dev/null || continue
         adb exec-out screencap -p > screenshots/welcome.png
         echo "Release APK displayed account choices on Android."
         exit 0
