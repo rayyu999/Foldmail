@@ -71,6 +71,23 @@ class NetworkPolicyTests(unittest.TestCase):
                     lan.Transport().host(address, "send")
             listen.assert_not_called()
 
+    def test_shared_invitation_parser_and_explicit_join_interface(self):
+        ip, port, remote, *_ = lan.parse_invitation(invitation())
+        self.assertEqual((str(ip), port, remote), ("192.168.10.129", 54321, "send"))
+        for value in [invitation("127.0.0.1"), invitation("10.1.1.999"), invitation(port="80"), {}]:
+            with self.assertRaises(lan.TransportError):
+                lan.parse_invitation(value)
+        choices = [(str(NETWORK), 2), ("192.168.10.131/25", 3)]
+        with patch.object(lan, "_desktop_networks", return_value=choices):
+            for local in [None, LOCAL, "192.168.10.250"]:
+                link = lan.Transport()
+                with patch.object(link, "_open", side_effect=OSError) as dial, self.assertRaises(OSError):
+                    link.join(invitation(), "receive", local)
+                if local == LOCAL:
+                    dial.assert_called_once_with((NETWORK, 2), False)
+                else:
+                    dial.assert_not_called()
+
     def test_android_must_bind_the_selected_network_before_connecting(self):
         device = Mock()
         device.transferNetworks.return_value = json.dumps([str(NETWORK)])

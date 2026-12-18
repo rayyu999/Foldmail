@@ -5,6 +5,8 @@ import threading
 import time
 import unittest
 from unittest.mock import patch
+from contextlib import nullcontext
+from concurrent.futures import ThreadPoolExecutor
 
 import app
 import providers
@@ -41,7 +43,11 @@ class Link:
     def join(self, invitation, direction):
         return "001234"
 
-    def send(self, frame):
+    def send(self, frame, guard=nullcontext):
+        with guard():
+            self._write(frame)
+
+    def _write(self, frame):
         if self.closed:
             raise OSError
         raw = json.dumps(frame)
@@ -93,6 +99,8 @@ class TransferTest(unittest.TestCase):
         return svc.session.connect(profile, dict(remember=remember))["account"]["id"]
 
     def action(self, svc, name="Status", **opts):
+        if name == "Login" and "attempt" not in opts:
+            opts["attempt"] = self.action(svc).get("attempt", "")
         data = dict(session=self.states[svc], **opts)
         result = svc.request("transfer" + name, data)
         self.responses.append(json.dumps(result))
@@ -204,14 +212,14 @@ class TransferTest(unittest.TestCase):
                        selected(preview[:1]) * 2, [{"id": "x" * 22, "credential": False}]):
             with self.assertRaises(app.RequestError):
                 self.action(self.dest, "Accept", items=choice, remember=False)
-        original = self.link.send
+        original = self.link._write
 
         def tamper(frame):
             if frame["type"] == "data":
                 frame["credentials"][preview[0]["id"]] = "unrequested"
             original(frame)
 
-        self.link.send = tamper
+        self.link._write = tamper
         self.action(self.dest, "Accept", items=selected(preview[:1]), remember=False)
         self.wait(self.dest, "error")
         self.password.assert_not_called()
@@ -259,6 +267,118 @@ class TransferTest(unittest.TestCase):
         self.wait(self.dest, "error")
         self.assertFalse(self.dest.session.accounts)
         self.assertFalse(self.dest.session.vault.files)
+
+    def test_cancel_waiting_verification_discards_remaining_credentials(self):
+        self.account()
+        self.account("two@qq.com", "do-not-keep")
+        codes = ("one@qq.com", "two@qq.com")
+        rows = self.offer(self.pair(), *codes)
+        run = self.dest.transfer.current
+        started, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def delay(provider, email, password):
+            started.set()
+            release.wait(timeout=4)
+            return dict(provider=provider, email=email, password=password)
+
+        self.password.side_effect = delay
+        self.action(self.dest, "Accept", items=selected(rows, *codes), remember=True)
+        self.assertTrue(started.wait(3))
+        self.assertEqual(list(run.pending.values()), ["do-not-keep"])
+        self.action(self.dest, "Cancel")
+        self.assertFalse(run.pending)
+        release.set()
+        run.worker.join(timeout=3)
+        self.assertFalse(run.worker.is_alive())
+        self.assertFalse(self.dest.session.accounts)
+        self.password.assert_called_once()
+
+    def test_locked_retry_cannot_write_or_start_another_transfer(self):
+        self.account()
+        preview = self.offer(self.pair())
+        self.action(self.dest, "Accept", items=selected(preview), remember=True)
+        state = self.wait(self.dest, "results")
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            entered, release = threading.Event(), threading.Event()
+
+            def delay(provider, email, password):
+                entered.set()
+                release.wait(timeout=3)
+                return dict(provider=provider, email=email, password=password)
+
+            self.password.side_effect = delay
+            pending = pool.submit(self.action, self.dest, "Login", id=state["items"][0]["id"], password="retry")
+            self.assertTrue(entered.wait(2))
+            self.dest.transfer.screen_locked(True)
+            release.set()
+            with self.assertRaises(app.RequestError):
+                pending.result(timeout=2)
+            with patch("desktop.transfer.Transport") as create, self.assertRaises(app.RequestError):
+                self.dest.request("transferStart", dict(direction="receive", invitation="unused"))
+            create.assert_not_called()
+        self.dest.transfer.screen_locked(False)
+        self.assertFalse(self.dest.session.accounts)
+        self.assertFalse(self.dest.session.vault.files)
+
+    def test_oauth_cancel_before_start_and_before_commit_is_scoped_and_retryable(self):
+        self.account("one!test@gmail.com", None)
+        rows = self.offer(self.pair())
+        self.action(self.dest, "Accept", items=selected(rows), remember=False)
+        state = self.wait(self.dest, "results")
+        key = state["items"][0]["id"]
+        first = state["attempt"]
+        with patch.object(self.dest, "login") as start:
+            self.action(self.dest, "CancelLogin", attempt=first)
+            state = self.action(self.dest, "Login", id=key, attempt=first)
+            start.assert_not_called()
+        self.assertEqual(state["items"][0]["status"], "login")
+        second = state["attempt"]
+        self.assertNotEqual(first, second)
+        run = self.dest.transfer.current
+        save = run._save
+
+        def cancel_then_save(*args):
+            self.action(self.dest, "CancelLogin", attempt=second)
+            return save(*args)
+
+        profile = dict(provider="gmail", email="one!test@gmail.com", access_token="private")
+        with patch.object(self.dest, "login", return_value=profile):
+            with patch.object(run, "_save", side_effect=cancel_then_save):
+                state = self.action(self.dest, "Login", id=key, attempt=second)
+            self.assertEqual(state["items"][0]["status"], "login")
+            self.assertFalse(self.dest.session.accounts)
+            self.assertFalse(self.dest.cancel_login.is_set())
+            self.dest.transfer.hide()
+            self.assertEqual(self.dest.request("transferInfo", {})["resume"], state)
+            self.action(self.dest, "CancelLogin", attempt=second)
+            self.assertEqual(self.action(self.dest, "Login", id=key)["items"][0]["status"], "connected")
+        self.action(self.dest, "Cancel")
+        self.assertNotIn("resume", self.dest.request("transferInfo", {}))
+
+    def test_disconnect_between_export_and_nonblocking_write_rejects_stale_secret(self):
+        key = self.account()
+        rows = self.offer(self.pair(), "one@qq.com")
+        send = self.link.send
+
+        def disconnect(frame, *args, **kwargs):
+            if frame["type"] == "data":
+                self.source.request("disconnect", {"accountId": key})
+            send(frame, *args, **kwargs)
+
+        self.link.send = disconnect
+        self.action(self.dest, "Accept", items=selected(rows, "one@qq.com"), remember=True)
+        self.assertIn("变更", self.wait(self.source, "error")["message"])
+        self.assertNotIn("fixture-code", str(self.link.frames))
+        self.wait(self.dest, "error")
+        self.password.assert_not_called()
+
+    def test_network_notification_stops_even_if_interface_address_is_unchanged(self):
+        self.account()
+        self.pair()
+        self.source.transfer.network_changed()
+        self.assertTrue(self.link.closed)
+        self.assertIn("局域网", self.wait(self.source, "error")["message"])
 
     def test_untrusted_manifest_injected_host_or_oauth_credential_is_rejected(self):
         from desktop.transfer import _manifest
