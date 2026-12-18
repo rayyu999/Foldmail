@@ -8,7 +8,15 @@
 
 **技术栈**　CSS、JavaScript、Playwright、WebView2、WKWebView。
 
-- [ ] 在 `tests/browser.cjs` 构造中列宽度为 100% 的通知表格。在 Windows、Mac 和手机宽度下断言两侧标题各占一行。检查长标识符和已有的 720 像素账单。
-- [ ] 在 `tests/desktop_letter.py` 与 `tests/desktop_letter.js` 添加相同结构的合成邮件。对打包的阅读器使用 `Range.getClientRects()` 验证实际断行。推送分支，在远程 CI 复现。
-- [ ] 在 `public/rich-mail.js` 修正表格最小列宽计算，恢复 `td` 和 `th` 的 `nowrap`。保留长串换行。不得调整页面的全局样式。
-- [ ] 本机执行 `node --check` 和 `git diff --check`。远程运行 Foldmail checks、Windows installer 和 Android APK。检查截图及原生测试结果。
+- [x] 在 `tests/browser.cjs` 构造中列宽度为 100% 的通知表格。在 Windows、Mac 和手机宽度下断言两侧标题各占一行。检查长标识符和已有的 720 像素账单。
+- [x] 在 `tests/desktop_letter.py` 与 `tests/desktop_letter.js` 添加相同结构的合成邮件。对打包的阅读器使用 `Range.getClientRects()` 验证实际断行。推送分支，在远程 CI 复现。
+- [x] 在 `public/rich-mail.js` 修正表格最小列宽计算，恢复 `td` 和 `th` 的 `nowrap`。保留长串换行。不得调整页面的全局样式。
+- [x] 本机执行 `node --check` 和 `git diff --check`。远程运行 Foldmail checks、Windows installer 和 Android APK。检查截图及原生测试结果。
+
+## 验证记录
+
+- [修复前的测试](https://github.com/rayyu999/Foldmail/actions/runs/50323322200)使用合成通知。Chromium 模拟 Windows 阅读页时，两个边列标题分别占 6 行和 10 行。Mac 安装包的 WKWebView 也报告表头换行。
+- 提交 `2a40f51` 通过 [Foldmail checks](https://github.com/rayyu999/Foldmail/actions/runs/50324695715)。Chromium 分别模拟 Windows、Mac 和 320 像素宽的手机。用表头单元格和普通单元格构造的三列标题各占一行。240 个连续字符可折行。缩放系数保持为 1。720 像素宽的账单仍可适应阅读区。
+- Mac 的 WKWebView 和 [Windows 安装包的 WebView2](https://github.com/rayyu999/Foldmail/actions/runs/50324697241) 均验证了原生解析后的表头行数和单元格不换行属性。
+- [Android APK](https://github.com/rayyu999/Foldmail/actions/runs/50324706092) 首次运行在系统更新确认用例报告通过后以错误码 1 退出。日志未指明退出原因。同一提交重新运行后通过 Android 15 设备测试、系统更新确认和发布包启动检查。手机表格的行数通过 Chromium 窄屏用例验证。
+- 没有输入用户的原始邮件。本次保留测试分支和现有 0.3.5 正式版。

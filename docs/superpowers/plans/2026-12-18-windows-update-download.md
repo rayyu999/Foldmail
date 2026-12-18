@@ -10,18 +10,26 @@
 
 ## 任务 1　复现
 
-- [ ] 在 `tests/test_updates.py` 模拟短读。数据到达后先检查取消和期限，再写入并报告字节数。
-- [ ] 在 `tests/test_update_service.py` 阻塞下载。用 `downloadUpdate` 启动，用 `downloadStatus` 和 `cancelDownload` 传入原生编号。断言进度、发布页、互斥、超时、取消、重试和临时文件清理。
-- [ ] 在 `tests/browser.cjs` 按截图设置 Windows 更新。断言实际进度、重开、取消及重试。推送隔离分支并检查远程失败原因。
+- [x] 在 `tests/test_updates.py` 模拟短读。数据到达后先检查取消和期限，再写入并报告字节数。
+- [x] 在 `tests/test_update_service.py` 阻塞下载。用 `downloadUpdate` 启动，用 `downloadStatus` 和 `cancelDownload` 传入原生编号。断言进度、发布页、互斥、超时、取消、重试和临时文件清理。
+- [x] 在 `tests/browser.cjs` 按截图设置 Windows 更新。断言实际进度、重开、取消及重试。推送隔离分支并检查远程失败原因。
 
 ## 任务 2　实现
 
-- [ ] 在 `desktop/updates.py` 使用 `response.read1(CHUNK_SIZE)` 读取可用数据。写入成功后回报累计长度。保留下载校验。
-- [ ] 在 `desktop/update_service.py` 为 Windows 实现独立的下载状态。隔离网络等待和状态查询。用 `time.monotonic()` 判断停滞及总时限。限制残留线程。
-- [ ] 在 `public/updates.js` 和 `public/updates.css` 显示进度。仅在当前编号有效时接受结果。下载期间允许取消和打开发布页。停止后支持重试。
+- [x] 在 `desktop/updates.py` 使用 `response.read1(CHUNK_SIZE)` 读取可用数据。写入成功后回报累计长度。保留下载校验。
+- [x] 在 `desktop/update_service.py` 为 Windows 实现独立的下载状态。隔离网络等待和状态查询。用 `time.monotonic()` 判断停滞及总时限。限制残留线程。
+- [x] 在 `public/updates.js` 和 `public/updates.css` 显示进度。仅在当前编号有效时接受结果。下载期间允许取消和打开发布页。停止后支持重试。
 
 ## 任务 3　验收
 
-- [ ] 在 `tests/windows_smoke.py` 验证安装后的原生交互。使用打包的运行时下载并核对公开版本。禁止启动下载的文件。
-- [ ] 本机只检查语法、引用和 `git diff --check`。推送分支。通过 `gh workflow run windows.yml --ref fix/windows-update-download` 检查安装和卸载。核对 Foldmail checks 的 Python、Node、Chromium 和 macOS 结果。
-- [ ] 记录远程验证结果和限制。保留原工作区与正式版。
+- [x] 在 `tests/windows_smoke.py` 验证安装后的原生交互。使用打包的运行时下载并核对公开版本。禁止启动下载的文件。
+- [x] 本机只检查语法、引用和 `git diff --check`。推送分支。通过 `gh workflow run windows.yml --ref fix/windows-update-download` 检查安装和卸载。核对 Foldmail checks 的 Python、Node、Chromium 和 macOS 结果。
+- [x] 记录远程验证结果和限制。保留原工作区与正式版。
+
+## 验证记录
+
+- [下载测试复现](https://github.com/rayyu999/Foldmail/actions/runs/50323729270)确认旧接口只返回最终结果，无法报告分段进度。[界面复现](https://github.com/rayyu999/Foldmail/actions/runs/50324169694)确认旧界面在有数据时也无法显示 25%。
+- 提交 `2a40f51` 通过 [Foldmail checks](https://github.com/rayyu999/Foldmail/actions/runs/50324695715) 和 [Windows installer](https://github.com/rayyu999/Foldmail/actions/runs/50324697241)。WebView2 在模拟传输到 50% 时取消，随后重试。测试目录只保留一份内容正确、带下载来源标记的文件。
+- 打包的 Windows 运行时匿名下载了公开的 0.3.5 安装包。大小为 12,571,559 字节。SHA-256 为 `92488bbdb0f0a5bef768982234fa4e137a92f4091f50a6057097a88b729d5563`。测试没有启动此文件。
+- 本次 Windows 测试包保留版本号 0.3.5。大小为 12,572,713 字节。SHA-256 为 `c495e4b1648b93228e02a3be628ec0479d6a2d8adbb95bff314ef361266d2ae2`。未替换公开安装包。
+- 本次未复现用户的具体网络。取消或超时时，已经发出的系统调用可能稍后才返回。程序阻止失效任务提交文件。系统已经开始最终重命名时无法撤销该操作。保存超时后需先检查下载目录。
