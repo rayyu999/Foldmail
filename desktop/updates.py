@@ -148,7 +148,7 @@ def release_url(release=None):
     return base
 
 
-def download(asset, stream, cancelled):
+def download(asset, stream, cancelled, *, progress=None):
     if not callable(cancelled):
         raise UpdateError(INVALID_ARGS)
     name = getattr(asset, "name", None)
@@ -165,10 +165,10 @@ def download(asset, stream, cancelled):
         raise UpdateError(UNSAFE_URL)
     if stream is None or not callable(getattr(stream, "write", None)):
         raise UpdateError(SAVE_FAILED)
-    _transfer(url, time.monotonic() + DOWNLOAD_LIMIT, cancelled, stream, size, sha256.lower())
+    _transfer(url, time.monotonic() + DOWNLOAD_LIMIT, cancelled, stream, size, sha256.lower(), progress)
 
 
-def _transfer(url, deadline, cancelled, stream=None, size=None, expected_hash=None):
+def _transfer(url, deadline, cancelled, stream=None, size=None, expected_hash=None, progress=None):
     headers = {"Accept": "*/*", "User-Agent": "Foldmail"}
     current = url
     for _ in range(MAX_REDIRECTS + 1):
@@ -194,7 +194,7 @@ def _transfer(url, deadline, cancelled, stream=None, size=None, expected_hash=No
                 raise UpdateError(DOWNLOAD_FAILED)
             if stream is None:
                 return _content_length(response)
-            _receive(response, stream, size, expected_hash, deadline, cancelled)
+            _receive(response, stream, size, expected_hash, deadline, cancelled, progress)
             return None
         finally:
             response.close()
@@ -322,7 +322,7 @@ def _read_api(response, deadline):
     return b"".join(chunks)
 
 
-def _receive(response, stream, size, expected_hash, deadline, cancelled):
+def _receive(response, stream, size, expected_hash, deadline, cancelled, progress):
     declared = _content_length(response)
     if declared is not None:
         if declared < 0:
@@ -331,17 +331,23 @@ def _receive(response, stream, size, expected_hash, deadline, cancelled):
             raise UpdateError(DOWNLOAD_SIZE)
     digest = hashlib.sha256()
     received = 0
+    # read(n) may wait for n bytes indefinitely while a slow peer keeps sending data.
+    read = response.read1 if progress is not None else response.read
     while True:
         if cancelled():
             raise UpdateError(DOWNLOAD_CANCELLED)
         if time.monotonic() >= deadline:
             raise UpdateError(DOWNLOAD_TIMEOUT)
         try:
-            chunk = response.read(CHUNK_SIZE)
+            chunk = read(CHUNK_SIZE)
         except TimeoutError:
             raise UpdateError(DOWNLOAD_TIMEOUT) from None
         except (OSError, http.client.HTTPException, ValueError):
             raise UpdateError(DOWNLOAD_FAILED) from None
+        if cancelled():
+            raise UpdateError(DOWNLOAD_CANCELLED)
+        if time.monotonic() >= deadline:
+            raise UpdateError(DOWNLOAD_TIMEOUT)
         if not chunk:
             break
         if not isinstance(chunk, (bytes, bytearray)):
@@ -356,6 +362,8 @@ def _receive(response, stream, size, expected_hash, deadline, cancelled):
                 raise UpdateError(SAVE_FAILED)
         except (OSError, ValueError):
             raise UpdateError(SAVE_FAILED) from None
+        if progress is not None:
+            progress(received)
     if received != size:
         raise UpdateError(DOWNLOAD_SIZE)
     if digest.hexdigest() != expected_hash:

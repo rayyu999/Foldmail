@@ -50,7 +50,7 @@ def _mark_download(path, url):
             metadata.write(f"[ZoneTransfer]\nZoneId=3\nHostUrl={url}\n")
 
 
-def save_desktop(asset, cancelled):
+def save_desktop(asset, cancelled, job=None):
     try:
         folder = _downloads()
         folder.mkdir(exist_ok=True)
@@ -60,14 +60,21 @@ def save_desktop(asset, cancelled):
         with tempfile.TemporaryDirectory(dir=folder, prefix=".foldmail-") as work:
             partial = Path(work) / "package.part"
             with partial.open("xb") as stream:
-                updates.download(asset, stream, cancelled)
+                if job is None:
+                    updates.download(asset, stream, cancelled)
+                else:
+                    updates.download(asset, stream, cancelled, progress=job.progress)
                 os.fsync(stream.fileno())
+            if cancelled():
+                raise updates.UpdateError(updates.DOWNLOAD_CANCELLED)
             _mark_download(partial, asset.url)
             for index in range(1000):
                 if cancelled():
                     raise updates.UpdateError("已取消下载。")
                 dest = folder / (name if not index else f"{name.stem} ({index}){name.suffix}")
                 try:
+                    if job is not None:
+                        job.begin_publish()
                     # Neither operation replaces an existing file, including symlinks.
                     if sys.platform == "win32":
                         os.rename(partial, dest)
@@ -81,9 +88,75 @@ def save_desktop(asset, cancelled):
         raise updates.UpdateError("无法写入下载目录，请检查存储空间和访问权限。") from None
 
 
+class WindowsDownload(threading.Thread):
+    """Keep status and cancellation independent of blocked network and filesystem calls."""
+    IDLE_LIMIT = 30
+
+    def __init__(self, number, asset, closed, slots):
+        super().__init__(daemon=True)
+        self.number = number
+        self.asset = asset
+        self.closed = closed
+        self.slots = slots
+        self.lock = threading.Lock()
+        self.started_at = self.last_progress = time.monotonic()
+        self.received = 0
+        self.publishing = False
+        self.result = None
+
+    def _check(self, cancel=False):
+        if self.result is not None:
+            return
+        now = time.monotonic()
+        if now - self.last_progress >= self.IDLE_LIMIT or now - self.started_at >= updates.DOWNLOAD_LIMIT:
+            message = "保存超时，请先检查下载目录。" if self.publishing else updates.DOWNLOAD_TIMEOUT
+            self.result = {"status": "failed", "message": message}
+        elif not self.publishing and (cancel or self.closed()):
+            self.result = {"status": "cancelled"}
+
+    def snapshot(self, cancel=False):
+        with self.lock:
+            self._check(cancel)
+            return self.result or {"status": "downloading", "id": self.number, "received": self.received}
+
+    def cancelled(self):
+        with self.lock:
+            self._check()
+            return self.result is not None
+
+    def progress(self, received):
+        with self.lock:
+            self._check()
+            if self.result is None:
+                self.received = received
+                self.last_progress = time.monotonic()
+
+    def begin_publish(self):
+        # The final same-volume rename cannot be recalled once submitted to Windows.
+        with self.lock:
+            self._check()
+            if self.result is not None:
+                raise updates.UpdateError(updates.DOWNLOAD_CANCELLED)
+            self.publishing = True
+
+    def run(self):
+        try:
+            try:
+                result = save_desktop(self.asset, self.cancelled, self)
+            except updates.UpdateError as exc:
+                result = {"status": "failed", "message": str(exc)}
+            except Exception:
+                result = {"status": "failed", "message": updates.DOWNLOAD_FAILED}
+            with self.lock:
+                if self.result is None:
+                    self.result = result
+        finally:
+            self.slots.release()
+
+
 class UpdateService:
     METHODS = frozenset(("updateSettings", "setUpdateChannel", "checkUpdates",
-                         "downloadUpdate", "openReleases"))
+                         "downloadUpdate", "downloadStatus", "cancelDownload", "openReleases"))
 
     def __init__(self, platform, preferences, open_url, save, cancelled):
         self.platform = platform or ("windows" if sys.platform == "win32" else "macos")
@@ -94,6 +167,10 @@ class UpdateService:
         self.lock = threading.Lock()
         self.preview = False
         self.release = None
+        self.job = None
+        self.sequence = 0
+        # One active attempt plus one cancelled native call that has not returned yet.
+        self.slots = threading.BoundedSemaphore(2)
 
     def settings(self):
         preview = (self.preferences.boolForKey_("PreviewUpdates")
@@ -105,8 +182,26 @@ class UpdateService:
         if method == "updateSettings":
             app.require(not data)
             return self.settings()
+        if method == "openReleases" and self.platform == "windows":
+            app.require(not data)
+            self.open_url(updates.release_url(self.release))
+            return {}
         app.require(self.lock.acquire(blocking=False), "正在检查或下载更新，请稍候。")
         try:
+            control = method in ("downloadStatus", "cancelDownload")
+            if control:
+                app.require(self.job and set(data) == {"id"} and type(data["id"]) is int
+                            and data["id"] == self.job.number, "下载任务已失效。")
+            if self.job:
+                state = self.job.snapshot(cancel=method == "cancelDownload")
+                if state["status"] == "saved":
+                    self.release = None
+                if control:
+                    if state["status"] == "failed":
+                        raise app.RequestError(state["message"])
+                    return state
+                app.require(state["status"] != "downloading", "正在下载更新，请稍候。")
+                self.job = None
             if method == "setUpdateChannel":
                 app.require(set(data) == {"channel"} and data["channel"] in updates.CHANNELS)
                 preview = data["channel"] == "preview"
@@ -119,6 +214,17 @@ class UpdateService:
                 release = self.release
                 app.require(set(data) == {"version"} and release and release.newer and release.asset
                             and data["version"] == release.version, "请重新检查更新。")
+                if self.platform == "windows" and self.save is save_desktop:
+                    app.require(self.slots.acquire(blocking=False), "上次下载仍在清理，请稍后重试或前往发布页。")
+                    self.sequence += 1
+                    job = WindowsDownload(self.sequence, release.asset, self.cancelled, self.slots)
+                    try:
+                        job.start()
+                    except RuntimeError:
+                        self.slots.release()
+                        raise app.RequestError(updates.DOWNLOAD_FAILED) from None
+                    self.job = job
+                    return {"status": "downloading", "id": job.number, "received": 0}
                 result = self.save(release.asset, self.cancelled)
                 if result["status"] == "saved":
                     self.release = None
