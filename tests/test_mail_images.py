@@ -209,6 +209,29 @@ class RemoteImageTest(unittest.TestCase):
         device.bindImageVpn.assert_called_once()
         self.dns.assert_not_called()
 
+    def test_desktop_fake_ip_uses_the_verified_interface_and_original_tls_name(self):
+        device = Mock()
+        device.imageVpn.return_value = None
+        device.imageTunnel.return_value = 12
+        device.bindImageTunnel.return_value = True
+        self.dns.side_effect = [[address("198.18.0.42")], [address("198.18.1.8")]]
+        self.wrap.return_value = server(png())
+        self.assertEqual(mail_images.download(URL, device), (png(), ""))
+        self.assertEqual(device.imageTunnel.call_args_list, [call("198.18.0.42"), call("198.18.1.8")])
+        device.bindImageTunnel.assert_called_once_with(self.tcp.return_value, "198.18.0.42", 12)
+        self.tcp.return_value.connect.assert_called_once_with(("198.18.0.42", 443))
+        self.assertEqual(self.wrap.call_args.kwargs["server_hostname"], "images.example.org")
+
+    def test_desktop_requires_a_matching_tunnel_and_fails_closed_on_route_change(self):
+        for indices, bound in (([None], False), ([5, 9], True), ([5, 5], False)):
+            device = Mock()
+            device.imageVpn.return_value = None
+            device.imageTunnel.side_effect = indices
+            device.bindImageTunnel.return_value = bound
+            self.dns.side_effect = [[address("198.18.0.42")], [address("198.18.1.8")]]
+            self.assertEqual(mail_images.download(URL, device)[0], b"")
+            self.tcp.return_value.connect.assert_not_called()
+
     def test_download_reports_only_fixed_failure_codes(self):
         for response, code in ((server(status=403), "server"), (server(b"bad content"), "bitmap"),
                                (server(png(1, 1)), "bitmap")):
