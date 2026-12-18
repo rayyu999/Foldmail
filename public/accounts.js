@@ -1,10 +1,12 @@
 (() => {
   "use strict";
   const box = window.Foldmail;
-  // desktop.js 同步给出平台；只有 Windows 的文案不同。
+  const android = window.foldmailPlatform === "android";
   const win = window.foldmailPlatform === "windows";
-  const device = win ? "这台电脑" : "这台 Mac";
-  const vault = win
+  const device = android ? "这台设备" : win ? "这台电脑" : "这台 Mac";
+  const vault = android
+    ? "账号凭据和邮件会加密保存在这台设备上，密钥由 Android Keystore 保管。"
+    : win
     ? "账号凭据和邮件会用 Windows DPAPI 加密保存在这台电脑上，只有当前 Windows 用户可以解密。"
     : "账号凭据和邮件会用 AES-256-GCM 加密保存在这台 Mac 上，密钥由系统钥匙串保管。";
   const providers = new Map([
@@ -98,7 +100,7 @@
   }
 
   function subtitle(id, provider) {
-    if (id === "gmail") return "Google 登录或应用专用密码";
+    if (id === "gmail") return android ? "使用 Google 应用专用密码" : "Google 登录或应用专用密码";
     if (provider.type) return "使用 " + provider.type + " 登录";
     return id === "icloud" ? "使用 App 专用密码" : "使用邮箱授权码";
   }
@@ -130,7 +132,9 @@
       return choice;
     }));
     document.getElementById("tryDemo").addEventListener("click", () => box.showDemo(true));
-    if (win) document.getElementById("welcomeLead").textContent =
+    if (android) document.getElementById("welcomeLead").textContent =
+      "选择邮箱服务商。多个账号的邮件会显示在同一个收件箱，邮件只保存在这台设备上。";
+    else if (win) document.getElementById("welcomeLead").textContent =
       "选择一个邮箱服务商。Foldmail 会把所有账号的邮件汇总到一个收件箱，邮件只保存在这台电脑上。";
   }
 
@@ -162,9 +166,11 @@
   }
 
   function setup(id, appPassword = false, reconnect = null, rememberChoice = true) {
+    if (android && id === "gmail") appPassword = true;
     const provider = appPassword ? {
       title: "Gmail", placeholder: "name@gmail.com", url: "https://myaccount.google.com/apppasswords",
-      guide: "开启 Google 账号的两步验证。打开应用专用密码页面，为 Foldmail 创建一个 16 位密码。若账号策略不允许此操作，请改用 Google 登录。",
+      guide: android ? "开启 Google 账号的两步验证，为 Foldmail 创建一个 16 位应用专用密码。部分组织账号无法使用此功能。"
+        : "开启 Google 账号的两步验证。打开应用专用密码页面，为 Foldmail 创建一个 16 位密码。若账号策略不允许此操作，请改用 Google 登录。",
     } : providers.get(id);
     const settings = box.settings();
     const googleLogin = id === "gmail" && !appPassword;
@@ -172,7 +178,7 @@
     const saved = () => settings.desktop ? rememberBox(!!reconnect,
       reconnect ? !!reconnect.remembered : rememberChoice) : null;
     const body = screen((reconnect ? "重新授权 " : "添加 ") + provider.title,
-      reconnect ? manage : appPassword ? () => setup(id, false, null, shouldSave()) : add);
+      reconnect ? manage : appPassword && !android ? () => setup(id, false, null, shouldSave()) : add);
     const shouldSave = () => settings.desktop && (reconnect ? !!reconnect.remembered
       : (body.querySelector("#fm-remember")?.checked ?? rememberChoice));
     const error = node("p", "error");
@@ -183,10 +189,10 @@
       box.toast("已添加示例账号，没有连接真实邮箱。");
     }, "secondary");
     if (!settings.available) {
-      body.append(row(id, provider.title, "当前为示例模式"), note(win
+      body.append(row(id, provider.title, "当前为示例模式"), note(win || android
         ? "现在无法连接真实邮箱。请关闭 Foldmail 后重新打开再试。"
         : "要连接真实邮箱，请在“应用程序”中打开 Foldmail.app。也可以使用已启动的本机服务。"));
-      if (!win) body.append(link("打开已启动的本机服务", "http://localhost:8765/"));
+      if (!win && !android) body.append(link("打开已启动的本机服务", "http://localhost:8765/"));
     } else if (googleLogin && !settings.oauth.gmail) {
       const help = node("ol", "steps");
       help.append(node("li", "", provider.guide), node("li", "", "将以下地址登记为重定向地址。"),
@@ -221,7 +227,8 @@
       cancel.hidden = true;
       body.append(row(id, provider.title, "官方授权登录"),
         note("Foldmail 需要读取和发送邮件的权限。授权后会先显示最新邮件，向下滚动可加载更早的邮件。"),
-        note(settings.desktop ? "将在默认浏览器中登录。完成后，应用会自动回到收件箱。"
+        note(android ? "将在系统浏览器中登录。授权成功后，请切回 Foldmail 查看收件箱。"
+          : settings.desktop ? "将在默认浏览器中登录。完成后，应用会自动回到收件箱。"
           : "登录跳转会重新加载页面。请先保存需要保留的本地内容。"));
       if (reconnect) body.append(note("请在浏览器中登录同一个邮箱（" + reconnect.email + "）。已保存的邮件和本机标记会保留。"));
       const choice = saved();
@@ -348,7 +355,7 @@
       });
       const label = node("label", "auto");
       label.htmlFor = "fm-auto";
-      label.append(check, "窗口可见时，每 5 分钟自动收信");
+      label.append(check, android ? "使用应用时，每 5 分钟自动收信" : "窗口可见时，每 5 分钟自动收信");
       body.append(label);
     }
     if (storageWarning) body.append(node("p", "warn", storageWarning));
@@ -377,7 +384,7 @@
         const line = node("p", "error");
         line.setAttribute("role", "alert");
         const retry = button("重试", () => { submit(retry, error, async () => {
-          await box.refresh(account.id);
+          await box.retry(account.id);
           manage();
         }, "正在同步…"); }, "link");
         line.append("同步失败：" + errors[account.id] +

@@ -989,3 +989,33 @@ ul { list-style: none; }
   background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M3 4.5l3 3 3-3' fill='none' stroke='%236c7179' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 4px center;
   cursor: pointer;
 }
+
+/* Android provides the system bar, display cutout and soft-keyboard insets. */
+.is-android { --font: Roboto, "Noto Sans CJK SC", sans-serif; }
+.is-android body { overscroll-behavior: none; -webkit-tap-highlight-color: transparent; }
+.is-android :is(.icon-btn, .back-btn, .tool-btn, .nav-row, .btn, .fm-head .fm-round) { min-height: 44px; }
+.is-android :is(.icon-btn, .fm-head .fm-round) { min-width: 44px; }
+.is-android .welcome { padding: 28px 20px; }
+.is-android .welcome-mark { width: 52px; height: 52px; margin-bottom: 10px; }
+.is-android .welcome-providers { margin-top: 20px; }
+.is-android .welcome .fm-provider { padding-block: 10px; }
+.is-android .welcome .btn { margin-top: 16px; }
+.is-android .list-top { height: 44px; gap: 4px; }
+.is-android .list-head { padding: 8px 12px 12px; }
+.is-android .search { height: 42px; border-radius: 14px; padding-inline: 13px; }
+.is-android .row-star { width: 42px; height: 42px; }
+.is-android .row-star svg { width: 18px; height: 18px; }
+.is-android .toolbar { height: 54px; }
+.is-android .fm-dialog .fm-entry { flex-wrap: wrap; }
+.is-android .fm-dialog .fm-identity { min-width: 145px; }
+.is-android .fm-dialog .fm-input { font-size: 16px; }
+.is-android .sheet-foot { padding: 10px 14px; }
+.is-android .sheet-body { min-height: 125px; }
+.is-android .discard-draft {
+  border: 0; padding: 22px; width: min(330px, calc(100vw - 40px)); border-radius: 20px;
+  color: var(--text); background: var(--paper);
+}
+.discard-draft h2 { font-size: 18px; margin-bottom: 8px; }
+.discard-draft p { color: var(--text-2); font-size: 14px; }
+.discard-draft div { display: flex; gap: 10px; margin-top: 22px; justify-content: end; }
+.discard-draft::backdrop { background: rgba(12, 24, 44, .36); }

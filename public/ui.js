@@ -9,6 +9,8 @@
   const app = $('app');
   const dlg = $('compose');
   // Windows 没有原生菜单栏，Ctrl+N/F/R/逗号由页面处理；样式也挂在这个类上。
+  const android = window.foldmailPlatform === 'android';
+  if (android) document.documentElement.classList.add('is-android');
   const windows = window.foldmailPlatform === 'windows';
   if (windows) document.documentElement.classList.add('is-windows');
 
@@ -596,6 +598,7 @@
     $('cTo').value = o.to;
     $('cSubject').value = o.subject;
     $('cBody').value = o.body;
+    state.edited = false;
     $('composeNote').textContent = snap.demo
       ? '示例发送：邮件只会进入示例发件箱，不会外发。'
       : '邮件将通过所选账号真实发送。';
@@ -752,14 +755,44 @@
     render();
   });
 
-  $('cCancel').addEventListener('click', () => {
-    if (state.confirming) showForm();
-    else dlg.close();
+  function closeCompose() {
+    if (state.sending) return;
+    if (state.confirming) return showForm();
+    if (!android || !state.edited) return dlg.close();
+    const keep = h('button', { class: 'btn primary', type: 'button', autofocus: true }, '继续编辑');
+    const discard = h('button', { class: 'btn', type: 'button' }, '放弃编辑');
+    const prompt = h('dialog', { class: 'discard-draft', 'aria-labelledby': 'discardTitle' },
+      h('h2', { id: 'discardTitle' }, '放弃这封邮件？'),
+      h('p', null, '已编辑的内容不会保存。'),
+      h('div', null, discard, keep));
+    document.body.append(prompt);
+    prompt.addEventListener('close', () => prompt.remove());
+    keep.onclick = () => prompt.close();
+    discard.onclick = () => { prompt.close(); dlg.close(); };
+    prompt.showModal();
+  }
+
+  $('composeForm').addEventListener('input', () => { state.edited = true; });
+  $('cCancel').addEventListener('click', closeCompose);
+  dlg.addEventListener('cancel', e => {
+    if (android || state.sending) e.preventDefault();
+    if (android) closeCompose();
   });
 
-  dlg.addEventListener('cancel', (e) => {
-    if (state.sending) e.preventDefault();
-  });
+  if (android) {
+    window.foldmailBack = () => {
+      const popup = document.querySelector('dialog[open]:not(#compose)');
+      if (popup) {
+        if (popup.dispatchEvent(new Event('cancel', { cancelable: true }))) popup.close();
+      } else if (dlg.open) closeCompose();
+      else if (state.sideOpen) setSide(false);
+      else if (state.mobile && state.page === 'read') $('backBtn').click();
+      else if (state.q) clearSearch();
+      else if (state.demo && !F.settings().real.length) F.showDemo(false);
+      else return false;
+      return true;
+    };
+  }
 
   $('composeForm').addEventListener('submit', async (e) => {
     e.preventDefault();
