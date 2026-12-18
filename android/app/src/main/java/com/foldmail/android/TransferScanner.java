@@ -6,8 +6,10 @@ import android.app.Dialog;
 import android.content.ContentResolver;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.res.AssetFileDescriptor;
 import android.graphics.Color;
 import android.net.Uri;
+import android.os.CancellationSignal;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
@@ -20,11 +22,13 @@ import android.widget.TextView;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.camera.core.CameraInfo;
+import androidx.camera.core.CameraState;
 import androidx.camera.core.ImageProxy;
 import androidx.camera.view.CameraController;
 import androidx.camera.view.LifecycleCameraController;
 import androidx.camera.view.PreviewView;
 import androidx.core.content.ContextCompat;
+import androidx.lifecycle.Observer;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -45,6 +49,11 @@ final class TransferScanner {
     private boolean external;
     private Dialog dialog;
     private LifecycleCameraController camera;
+    private CameraInfo cameraInfo;
+    private CancellationSignal reading;
+    private final Observer<CameraState> cameraState = state -> {
+        if (state.getError() != null) finish("unavailable");
+    };
     private final Runnable timeout = () -> finish("cancelled");
 
     TransferScanner(MainActivity activity) {
@@ -124,11 +133,23 @@ final class TransferScanner {
             return;
         }
         Consumer<String> request = pending;
+        CancellationSignal signal = new CancellationSignal();
+        reading = signal;
         main.postDelayed(timeout, 15000);
         decoder.execute(() -> {
             String decoded;
-            try (InputStream input = activity.getContentResolver().openInputStream(uri)) {
-                decoded = TransferQr.image(input);
+            try (AssetFileDescriptor file = activity.getContentResolver().openAssetFileDescriptor(uri, "r", signal)) {
+                if (file == null) throw new IOException();
+                try (InputStream input = file.createInputStream()) {
+                    signal.setOnCancelListener(() -> {
+                        try {
+                            input.close();
+                        } catch (IOException ignored) { }
+                    });
+                    decoded = TransferQr.image(input);
+                } finally {
+                    signal.setOnCancelListener(null);
+                }
             } catch (IOException | RuntimeException ignored) {
                 decoded = null;
             }
@@ -171,28 +192,29 @@ final class TransferScanner {
             camera = controller;
             controller.setEnabledUseCases(CameraController.IMAGE_ANALYSIS);
             controller.setImageAnalysisAnalyzer(decoder, image -> analyze(controller, image));
-            preview.setController(controller);
-            controller.bindToLifecycle(activity);
-            var ready = controller.getInitializationFuture();
-            ready.addListener(() -> {
-                if (camera != controller) return;
-                try {
-                    ready.get();
-                    CameraInfo info = controller.getCameraInfo();
-                    if (info == null) {
-                        finish("unavailable");
-                        return;
-                    }
-                    info.getCameraState().observe(activity, state -> {
-                        if (camera == controller && state.getError() != null) finish("unavailable");
-                    });
-                } catch (Exception unavailable) {
-                    finish("unavailable");
-                }
-            }, ContextCompat.getMainExecutor(activity));
+            // A warm CameraX provider can be ready before the dialog has a measured viewport.
+            preview.post(() -> bind(preview, controller));
         } catch (RuntimeException unavailable) {
             finish("unavailable");
         }
+    }
+
+    private void bind(PreviewView preview, LifecycleCameraController controller) {
+        if (camera != controller) return;
+        var ready = controller.getInitializationFuture();
+        ready.addListener(() -> {
+            if (camera != controller) return;
+            try {
+                ready.get();
+                preview.setController(controller);
+                controller.bindToLifecycle(activity);
+                cameraInfo = controller.getCameraInfo();
+                if (cameraInfo == null) finish("unavailable");
+                else cameraInfo.getCameraState().observe(activity, cameraState);
+            } catch (Exception unavailable) {
+                finish("unavailable");
+            }
+        }, ContextCompat.getMainExecutor(activity));
     }
 
     private void analyze(LifecycleCameraController owner, ImageProxy image) {
@@ -214,6 +236,14 @@ final class TransferScanner {
         external = false;
         afterResume = null;
         main.removeCallbacks(timeout);
+        if (reading != null) {
+            reading.cancel();
+            reading = null;
+        }
+        if (cameraInfo != null) {
+            cameraInfo.getCameraState().removeObserver(cameraState);
+            cameraInfo = null;
+        }
         if (camera != null) {
             LifecycleCameraController old = camera;
             camera = null;

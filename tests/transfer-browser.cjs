@@ -41,6 +41,11 @@ function simulate(invitation) {
         if (native.sent) return set('sent');
         if (current.direction === 'send') return set('choose', { items: entries, remaining: 280 });
         const items = entries.map(item => item.id === 'e4' ? { ...item, status: 'skipped' } : item);
+        if (native.longList) {
+          for (let i = 6; i <= 12; ++i) {
+            items.push({ ...entries[1], id: 'e' + i, email: 'mailbox-with-a-long-address-' + i + '@gmail.com' });
+          }
+        }
         return set('preview', { capacity: 3, items, remaining: 275 });
       }
       if (current.phase === 'importing') {
@@ -77,6 +82,34 @@ module.exports = async function verifyTransfer({ openDesktop, openWindows, openP
     await current(page, 'setup');
   };
   const item = (page, email) => page.locator('#transferDialog .fm-transfer-item').filter({ hasText: email });
+  const checkPreviewLayout = async page => {
+    const layout = await page.locator('#transferDialog').evaluate(dialog => {
+      const panel = dialog.querySelector('.fm-transfer-body');
+      const footer = dialog.querySelector('.fm-transfer-foot');
+      const last = dialog.querySelector('.fm-transfer-item:last-child');
+      const remember = dialog.querySelector('#transferRemember');
+      const center = el => {
+        const rect = el.getBoundingClientRect();
+        return document.elementsFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+      };
+      const clear = () => [...footer.querySelectorAll('button')].every(button =>
+        center(button).includes(button) && !center(button).some(el => panel.contains(el)));
+      panel.scrollTop = 0;
+      const clearAtStart = clear();
+      panel.scrollTop = panel.scrollHeight;
+      const boundary = panel.getBoundingClientRect().bottom;
+      return {
+        scrolled: panel.scrollTop > 0 && panel.scrollTop + panel.clientHeight >= panel.scrollHeight - 1,
+        visibleEnd: last.getBoundingClientRect().bottom <= boundary + 1 &&
+          remember.closest('.fm-remember').getBoundingClientRect().bottom <= boundary + 1 &&
+          center(remember)[0] === remember,
+        clear: clearAtStart && clear() && boundary <= footer.getBoundingClientRect().top + 1,
+        fits: footer.getBoundingClientRect().bottom <= innerHeight && dialog.scrollWidth <= dialog.clientWidth &&
+          panel.scrollWidth <= panel.clientWidth,
+      };
+    });
+    assert.deepEqual(layout, { scrolled: true, visibleEnd: true, clear: true, fits: true });
+  };
   const imageFile = buffer => ({ name: 'invitation.png', mimeType: 'image/png', buffer });
   const sender = await openDesktop({ accounts: [{ id: 'existing', email: 'one@qq.com', provider: 'qq', remembered: true }] });
   const mac = sender.page;
@@ -100,6 +133,19 @@ module.exports = async function verifyTransfer({ openDesktop, openWindows, openP
   const file = win.locator('#transferFile');
   await file.setInputFiles(imageFile(Buffer.from('not an image')));
   await win.locator('#transferDialog [role=alert]').filter({ hasText: /图片/ }).waitFor();
+  const oversized = Buffer.from(qr);
+  oversized.writeUInt32BE(65535, 16);
+  await file.setInputFiles(imageFile(oversized));
+  await win.locator('#transferDialog [role=alert]').filter({ hasText: /尺寸过大/ }).waitFor();
+  const draw = text => win.evaluate(async value => {
+    const canvas = document.createElement('canvas');
+    await window.Foldmail.transferQR.draw(canvas, value);
+    return canvas.toDataURL().split(',')[1];
+  }, text);
+  await file.setInputFiles(imageFile(Buffer.from(await draw('https://example.invalid/'), 'base64')));
+  await win.locator('#transferDialog [role=alert]').filter({ hasText: /迁移邀请/ }).waitFor();
+  await file.setInputFiles(imageFile(Buffer.from(await draw(invitation.replace(':send:', ':receive:')), 'base64')));
+  await win.locator('#transferDialog [role=alert]').filter({ hasText: /方向相同/ }).waitFor();
   assert.deepEqual(await calls(win, 'transferStart'), []);
   await file.setInputFiles(imageFile(qr));
   await current(win, 'verify');
@@ -149,7 +195,10 @@ module.exports = async function verifyTransfer({ openDesktop, openWindows, openP
   assert.ok(await win.locator('#transferAccept').isDisabled());
   await item(win, 'five@outlook.com').locator('[data-select]').uncheck();
   await item(win, 'one@qq.com').locator('[data-credential]').check();
+  assert.ok(!await win.locator('#transferRemember').isChecked());
+  await win.locator('#transferRemember').check();
   await win.locator('#transferRemember').uncheck();
+  await checkPreviewLayout(win);
   if (process.env.CI) await win.locator('#transferDialog').screenshot({ path: 'transfer-preview-update.png' });
   await win.locator('#transferAccept').click();
   await current(win, 'results');
@@ -226,6 +275,20 @@ module.exports = async function verifyTransfer({ openDesktop, openWindows, openP
   assert.ok(await phone.evaluate(() => window.foldmailBack()));
   await phone.locator('#transferDialog').waitFor({ state: 'detached' });
   assert.deepEqual(await calls(phone, 'transferCancel'), [{ session: 'pair-1' }]);
+  await phone.evaluate(() => { window.__bridge.longList = true; });
+  await begin(phone, true);
+  await enter(phone, 'Receive');
+  await phone.locator('#transferImage').click();
+  await current(phone, 'verify');
+  await phone.locator('#transferConfirm').click();
+  await current(phone, 'preview');
+  assert.equal(await phone.locator('.fm-transfer-item').count(), 12);
+  await phone.locator('.fm-transfer-item').last().locator('[data-select]').check();
+  await checkPreviewLayout(phone);
+  await phone.locator('#transferRemember').check();
+  if (process.env.CI) await phone.screenshot({ path: 'transfer-android-preview-update.png' });
+  await phone.locator('#transferCancel').click();
+  await phone.locator('#transferDialog').waitFor({ state: 'detached' });
   await phone.locator('#tryDemo').click();
   await phone.locator('#menuBtn').click();
   await phone.locator('#settingsBtn').click();

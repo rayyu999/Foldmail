@@ -13,10 +13,10 @@
   --inset: 24px; width: min(458px, calc(100vw - 32px)); overflow-wrap: anywhere;
 }
 #transferDialog[open] { display: flex; flex-direction: column; }
-#transferDialog .fm-head { padding: 20px var(--inset) 14px; }
+#transferDialog .fm-head { flex: none; padding: 20px var(--inset) 14px; }
 #transferDialog .fm-round { flex: none; }
 #transferDialog .fm-transfer-meta {
-  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px;
+  display: flex; flex: none; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px;
   margin: 0 var(--inset) 14px; font-size: 13px;
 }
 #transferDialog .fm-transfer-role {
@@ -28,11 +28,13 @@
 #transferDialog[data-direction="receive"] .fm-transfer-role { color: var(--green); }
 #transferDialog .fm-transfer-clock { color: var(--muted); font-variant-numeric: tabular-nums; }
 #transferDialog .fm-transfer-body {
-  display: flex; flex-direction: column; gap: 14px; padding: 3px var(--inset) 18px; border: 0; margin: 0;
+  flex: 1 1 auto; padding: 3px var(--inset) 18px;
   min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scroll-padding: 6px;
 }
-#transferDialog .fm-transfer-body > * { flex: none; }
-#transferDialog .fm-transfer-body:empty { display: none; }
+#transferDialog .fm-transfer-fields {
+  display: flex; flex-direction: column; gap: 14px; min-width: 0; padding: 0; margin: 0; border: 0;
+}
+#transferDialog .fm-transfer-body:has(.fm-transfer-fields:empty) { display: none; }
 #transferDialog :is(.fm-note, .fm-caption, .fm-transfer-count, .fm-transfer-progress) { color: var(--muted); }
 #transferDialog :is(.fm-error, .fm-dangerlink, .over-limit) { color: var(--red); }
 #transferDialog .fm-choice { border-color: var(--border); min-height: 70px; }
@@ -97,7 +99,10 @@
 #transferDialog [data-status="connected"] .fm-transfer-outcome { color: var(--green); }
 #transferDialog [data-status="login"] .fm-transfer-outcome { color: var(--blue); }
 #transferDialog [data-status="failed"] .fm-transfer-outcome { color: var(--red); }
-#transferDialog .fm-transfer-foot { flex: none; padding: 0 var(--inset) 8px; }
+#transferDialog .fm-transfer-foot { flex: none; padding: 0 var(--inset) 8px; background: var(--surface); }
+#transferDialog:is([data-phase="choose"], [data-phase="preview"], [data-phase="results"]) .fm-transfer-foot {
+  padding-top: 10px; border-top: 1px solid var(--border);
+}
 #transferDialog .fm-transfer-foot > :not(:empty) { margin-bottom: 10px; }
 #transferDialog .fm-transfer-foot :empty { display: none; }
 #transferDialog .fm-transfer-actions { display: flex; flex-direction: column; gap: 6px; }
@@ -108,7 +113,8 @@
   #transferDialog .fm-head { padding-block: 12px 10px; }
   #transferDialog .fm-title { font-size: 17px; }
   #transferDialog .fm-transfer-meta { margin-bottom: 8px; }
-  #transferDialog .fm-transfer-body { gap: 10px; padding-bottom: 12px; }
+  #transferDialog .fm-transfer-fields { gap: 10px; }
+  #transferDialog .fm-transfer-body { padding-bottom: 12px; }
   #transferDialog .fm-transfer-foot { padding-bottom: 2px; }
   #transferDialog .fm-transfer-item { padding: 8px 10px; }
 }

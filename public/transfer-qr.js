@@ -37,9 +37,39 @@
     }
   }
 
+  // 限制压缩前的像素数。只读取 PNG 的 IHDR 或 JPEG 的首个帧头，实际解码交给浏览器。
+  function dimensions(bytes) {
+    const view = new DataView(bytes);
+    if (view.getUint32(0) === 0x89504e47 && view.getUint32(4) === 0x0d0a1a0a &&
+        view.getUint32(8) === 13 && view.getUint32(12) === 0x49484452) {
+      return [view.getUint32(16), view.getUint32(20)];
+    }
+    if (view.getUint16(0) !== 0xffd8) return null;
+    let pos = 2;
+    while (pos + 9 <= view.byteLength && view.getUint8(pos++) === 0xff) {
+      while (view.getUint8(pos) === 0xff) pos++;
+      const marker = view.getUint8(pos++);
+      const size = view.getUint16(pos);
+      if (size < 2 || pos + size > view.byteLength || marker === 0xda || marker === 0xd9) break;
+      if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
+        return size >= 8 ? [view.getUint16(pos + 5), view.getUint16(pos + 3)] : null;
+      }
+      pos += size;
+    }
+    return null;
+  }
+
   async function read(file) {
     if (!file.size || file.size > 12 * 1024 * 1024 || !["image/jpeg", "image/png"].includes(file.type)) {
       throw new Error("请选择 12 MB 以内的 PNG 或 JPEG 图片。");
+    }
+    let bounds;
+    try {
+      bounds = dimensions(await file.arrayBuffer());
+    } catch { /* 文件截断或无法读取。 */ }
+    if (!bounds || !bounds[0] || !bounds[1]) throw new Error("无法读取图片，请选择有效的 PNG 或 JPEG 文件。");
+    if (Math.max(...bounds) > 8192 || bounds[0] * bounds[1] > 32000000) {
+      throw new Error("图片尺寸过大，请裁剪到二维码区域后重试。");
     }
     const qr = await library();
     let image;

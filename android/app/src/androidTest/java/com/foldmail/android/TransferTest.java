@@ -24,6 +24,8 @@ import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 
+import com.chaquo.python.PyObject;
+import com.chaquo.python.Python;
 import com.google.zxing.BarcodeFormat;
 import com.google.zxing.common.BitMatrix;
 import com.google.zxing.qrcode.QRCodeWriter;
@@ -50,7 +52,7 @@ import static org.junit.Assert.*;
 /** Synthetic QR, the system permission prompt and an unconnected socket. No remote endpoints. */
 @RunWith(AndroidJUnit4.class)
 public class TransferTest {
-    private static final String INVITATION = "FOLDMAIL1:192.168.9.2:54321:receive:"
+    private static final String INVITATION = "FOLDMAIL1:192.168.9.2:54321:send:"
             + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:"
             + "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     private static final int SIZE = 512;
@@ -145,8 +147,19 @@ public class TransferTest {
             await(screen, "document.querySelector('#transferDialog [role=alert]')?.textContent.includes('图片')"
                     + "&&!document.getElementById('transferImage').disabled");
             assertEquals(PackageManager.PERMISSION_DENIED, context.checkSelfPermission(Manifest.permission.CAMERA));
-            scanImage(screen, inst, INVITATION, true);
-            scanImage(screen, inst, "https://example.invalid/secret", false);
+            PyObject restore = Python.getInstance().getModule("device_fixture")
+                    .callAttr("install_transfer", INVITATION);
+            PyObject closed;
+            try {
+                scanImage(screen, inst, "https://example.invalid/secret", false);
+                scanImage(screen, inst, INVITATION, true);
+                screen.moveToState(Lifecycle.State.CREATED);
+                screen.moveToState(Lifecycle.State.RESUMED);
+                await(screen, "!document.getElementById('transferCode')");
+            } finally {
+                closed = restore.call();
+            }
+            assertTrue(closed.toBoolean());
             assertEquals(PackageManager.PERMISSION_DENIED, context.checkSelfPermission(Manifest.permission.CAMERA));
             screen.recreate();
             await(screen, "window.Foldmail?.snapshot().welcome");
@@ -163,6 +176,12 @@ public class TransferTest {
                 for (AccessibilityNodeInfo button : root.findAccessibilityNodeInfosByViewId(
                         root.getPackageName() + ":id/permission_deny_button")) {
                     if (button.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return;
+                }
+                for (String label : new String[]{"Don't allow", "Don’t allow", "拒绝", "不允许"}) {
+                    for (AccessibilityNodeInfo button : root.findAccessibilityNodeInfosByText(label)) {
+                        if (label.equals(String.valueOf(button.getText()))
+                                && button.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return;
+                    }
                 }
             }
             SystemClock.sleep(100);
@@ -192,10 +211,14 @@ public class TransferTest {
                 assertNotNull(stream);
                 stream.write(png(value));
             }
-            js(screen, "window.scanResult=null;foldmailRequest('transferScan',{source:'image'})"
-                    + ".then(r=>window.scanResult=r.invitation==='" + INVITATION + "'?'valid':'unexpected',"
-                    + "e=>window.scanResult=e.message.includes('secret')?'leaked':'rejected')");
-            await(screen, "window.scanResult==='" + (valid ? "valid" : "rejected") + "'");
+            js(screen, "document.getElementById('transferImage').click()");
+            if (valid) {
+                await(screen, "document.getElementById('transferCode')?.textContent==='001234'");
+            } else {
+                await(screen, "document.querySelector('#transferDialog [role=alert]')?.textContent.includes('邀请')"
+                        + "&&!document.getElementById('transferImage').disabled");
+                assertEquals("false", js(screen, "document.body.innerText.includes('secret')"));
+            }
             assertTrue(request.get().getBooleanExtra(Intent.EXTRA_LOCAL_ONLY, false));
             assertEquals("image/*", request.get().getType());
             assertTrue(request.get().hasCategory(Intent.CATEGORY_OPENABLE));

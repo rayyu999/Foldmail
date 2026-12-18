@@ -70,7 +70,10 @@
     const clock = node("span", "transfer-clock");
     clock.id = "transferRemaining";
     meta.append(role, clock);
-    const body = node("fieldset", "transfer-body");
+    // fieldset 的匿名内容框在部分 WebView 中不会随 flex 高度缩小。让普通容器负责滚动。
+    const panel = node("div", "transfer-body");
+    const body = node("fieldset", "transfer-fields");
+    panel.append(body);
     const error = node("p", "error");
     error.setAttribute("role", "alert");
     const progress = node("p", "transfer-progress");
@@ -78,7 +81,7 @@
     const actions = node("div", "transfer-actions");
     const foot = node("footer", "transfer-foot");
     foot.append(progress, error, actions);
-    dialog.append(head, meta, body, foot);
+    dialog.append(head, meta, panel, foot);
 
     let session, direction, phase, info, results, timer, capacityChanged;
     let revision = 0;
@@ -101,7 +104,7 @@
       error.textContent = "";
       progress.textContent = "";
       capacityChanged = primary = null;
-      dialog.scrollTop = 0;
+      dialog.scrollTop = panel.scrollTop = 0;
       title.focus({ preventScroll: true });
     }
 
@@ -146,7 +149,7 @@
       const old = session;
       session = null;
       if (!old) return;
-      const reconcile = accepted && !results;
+      const reconcile = (accepted && !results) || busy === "transferAccept" || busy === "transferLogin" || busy === "oauth";
       request("transferCancel", { session: old }).catch(() => {}).then(async () => {
         // 在两次轮询之间取消时，原生端可能已保存部分账号。
         if (reconcile) box.addTransferred((await request("session")).accounts);
@@ -283,10 +286,13 @@
           const invitation = source === "file" ? await box.transferQR.read(value)
             : (await request("transferScan", { source })).invitation;
           if (!active(key)) return;
-          if (typeof invitation !== "string" || invitation.length > 1024 || !invitation.startsWith("FOLDMAIL1:")) {
+          // 先提示方向错误。地址、网段和证书仍由原生服务逐一校验。
+          if (typeof invitation !== "string" || invitation.length > 180 || !invitation.startsWith("FOLDMAIL1:")) {
             throw new Error("这不是 Foldmail 迁移邀请，请重新扫码或选择二维码图片。");
           }
-          if (document.hidden) throw new Error("请回到 Foldmail 后重新扫码。");
+          if (invitation.split(":")[3] === direction) {
+            throw new Error("两台设备选择的方向相同。请让一台设备发送，另一台设备接收。");
+          }
           data.invitation = invitation;
           lock("start", "正在连接另一台设备…");
         }
@@ -339,7 +345,7 @@
       if (!session || session !== state.session || direction !== state.direction) return fail("迁移会话已变更，请重新扫码。");
       if (state.phase === "error") return fail(state.message);
       if (state.phase === "importing" || state.phase === "results") {
-        box.addTransferred(state.items.filter(item => item.status === "connected" && item.account).map(item => item.account));
+        box.addTransferred((state.items || []).filter(item => item.status === "connected" && item.account).map(item => item.account));
       }
       if (!polling || phase !== state.phase) {
         switch (state.phase) {
@@ -486,8 +492,8 @@
         body.append(wrap);
       }
       if (!choices.length) body.append(note("这些邮箱已全部连接，无需导入。"));
-      body.append(count);
       controls(submit);
+      actions.prepend(count);
       refresh();
     }
 
