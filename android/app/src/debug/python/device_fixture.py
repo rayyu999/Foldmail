@@ -3,6 +3,7 @@ import hashlib
 import base64
 import threading
 import http.client
+import json
 import ssl
 from urllib.parse import urlsplit, parse_qs, urlencode
 
@@ -106,22 +107,36 @@ def install_update(path):
 def install_google():
     """Exercise the real Gmail parser and API paths without leaving the emulator."""
     previous_http, previous_fetch = providers._http_json, providers.fetch_inbox
+    previous_read = providers._GmailReader._read_once
+    failures = 2
 
     def google(url, *, headers, **kwargs):
         assert headers["Authorization"] == "Bearer fixture-google-token"
         assert url.startswith(providers.GMAIL_API_BASE + "/")
-        path = urlsplit(url).path
-        if path.endswith("/profile"):
+        if url.endswith("/profile"):
             return {"emailAddress": "chosen@example.org"}
+        assert kwargs.get("reader") is not None
+        return previous_http(url, headers=headers, **kwargs)
+
+    def read_once(self, request, limit):
+        nonlocal failures
+        path = urlsplit(request.full_url).path
         if path.endswith("/messages"):
-            return {"messages": [{"id": "first"}]}
-        assert path.endswith("/messages/first")
-        return {"id": "first", "labelIds": ["INBOX"], "internalDate": "1797573600000",
-                "payload": {"mimeType": "text/plain", "body": {"data": "SGVsbG8"},
-                            "headers": [{"name": "Subject", "value": "Gmail 模拟来信"}]}}
+            return b'{"messages":[{"id":"first"},{"id":"second"}]}'
+        mid = path.rsplit("/", 1)[1]
+        assert mid in ("first", "second")
+        if mid == "second" and failures:
+            failures -= 1
+            raise ConnectionResetError("fixture-private")
+        message = {"id": mid, "labelIds": ["INBOX"], "internalDate": "1797573600000",
+                   "payload": {"mimeType": "text/plain", "body": {"data": "SGVsbG8"},
+                               "headers": [{"name": "Subject", "value": "Gmail 模拟来信"}]}}
+        return json.dumps(message).encode()
 
     def restore():
+        providers._GmailReader._read_once = previous_read
         providers._http_json, providers.fetch_inbox = previous_http, previous_fetch
 
+    providers._GmailReader._read_once = read_once
     providers._http_json, providers.fetch_inbox = google, providers._fetch_gmail
     return restore

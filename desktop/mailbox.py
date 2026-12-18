@@ -107,16 +107,21 @@ class Mailbox:
             item = app.public_message(msg, self.id)
             app.require(item["id"], "邮件缺少标识，已保留本机收件箱。")
             latest[item["id"]] = item
-        partial = self.progress.accept(incoming, more)
+        # A failed detail leaves a gap even on the final page. Keep the original
+        # cursor, head and last successful refresh until that page is complete.
+        warning = getattr(incoming, "warning", "")
+        partial = bool(warning) or self.progress.accept(incoming, more)
         if not partial:
             # A complete inbox can evict vanished messages. Local archives survive.
             self.remote = {k: m for k, m in self.remote.items()
                            if self.changes.get(k, {}).get("folder") == "archive"}
         self.remote.update(latest)
         removed = self.trim()
-        if not more:
+        if not more and not warning:
             self.last_sync = now()
         result = self.snapshot(latest if partial else None)
+        if warning:
+            result.update(warning=warning, incomplete=True)
         if removed:
             result["removed"] = removed
         return result

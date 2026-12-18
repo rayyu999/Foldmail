@@ -332,6 +332,12 @@ public class PhoneTest {
                 deliver(screen, code, Activity.RESULT_OK, accountIntent("chosen@example.org"));
                 await(screen, "!Foldmail.snapshot().busy && Foldmail.snapshot().accounts[0]?.email === 'chosen@example.org'"
                         + " && Foldmail.snapshot().messages[0]?.subject === 'Gmail 模拟来信'");
+                await(screen, "!document.getElementById('banner').hidden && Foldmail.snapshot().messages.length === 1"
+                        + " && document.getElementById('bannerText').textContent.includes('重试')");
+                assertEquals("false", js(screen, "JSON.stringify(Foldmail.snapshot()).includes('fixture-private')"));
+                js(screen, "document.getElementById('bannerRetry').click()");
+                await(screen, "!Foldmail.snapshot().busy && Foldmail.snapshot().messages.length === 2"
+                        + " && document.getElementById('banner').hidden");
                 assertEquals("false", js(screen, "JSON.stringify(Foldmail.snapshot()).includes('fixture-google-token')"));
                 assertEquals("false", js(screen, "Foldmail.snapshot().accounts[0].remembered"));
                 assertEquals(1, fake.accounts.size());

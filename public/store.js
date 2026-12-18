@@ -171,6 +171,7 @@
       merge(account, result, more);
       if (result.lastSync) account.lastSync = result.lastSync;
       if (result.warning) live.errors[id] = result.warning;
+      if (more && result.incomplete) failedPages.add(id);
     } catch (error) {
       if (loading.get(id) === request) {
         live.errors[id] = error.message;

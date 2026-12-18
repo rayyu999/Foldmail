@@ -1,7 +1,7 @@
 name: Android APK
 on:
   push:
-    branches: [main, 'feat/android-install-update', 'feat/gmail-sign-in', 'feat/check-updates', 'feat/android', 'release/*']
+    branches: [main, 'fix/android-gmail-sync', 'feat/android-install-update', 'feat/gmail-sign-in', 'feat/check-updates', 'feat/android', 'release/*']
   pull_request:
   workflow_dispatch:
 permissions:

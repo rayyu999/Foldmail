@@ -13,6 +13,7 @@ import json
 import os
 import re
 import smtplib
+import socket
 import ssl
 import threading
 import time
@@ -102,10 +103,11 @@ class ProviderError(Exception):
 class InboxPage(list):
     """List-compatible page. Its continuation stays in the backend."""
 
-    def __init__(self, messages, cursor=None, *, source=""):
+    def __init__(self, messages, cursor=None, *, source="", warning=""):
         super().__init__(messages)
         self.cursor = cursor
         self.source = source
+        self.warning = warning
 
 
 def _continuation(value, previous):
@@ -394,14 +396,17 @@ def _read_limited(resp, max_bytes):
     return b"".join(chunks)
 
 
-def _http_json(url, *, data=None, headers=None, method=None, max_bytes=MAX_HTTP_BYTES):
+def _http_json(url, *, data=None, headers=None, method=None, max_bytes=MAX_HTTP_BYTES, reader=None):
     hdrs = {"Accept": "application/json"}
     if headers:
         hdrs.update(headers)
     req = Request(url, data=data, headers=hdrs, method=method)
     try:
-        with urlopen(req, timeout=HTTP_TIMEOUT) as resp:
-            raw = _read_limited(resp, max_bytes)
+        if reader is not None:
+            raw = reader.read(req, max_bytes)
+        else:
+            with urlopen(req, timeout=HTTP_TIMEOUT) as resp:
+                raw = _read_limited(resp, max_bytes)
     except HTTPError as exc:
         code = getattr(exc, "code", 0)
         try:
@@ -785,7 +790,7 @@ def _get_access_token(account, force=False):
     return new_token
 
 
-def _api(account, method, url, payload=None, headers=None, max_bytes=MAX_HTTP_BYTES):
+def _api(account, method, url, payload=None, headers=None, max_bytes=MAX_HTTP_BYTES, *, reader=None):
     for attempt in (0, 1):
         token = _get_access_token(account, force=bool(attempt))
         hdrs = {"Authorization": "Bearer " + token}
@@ -797,7 +802,7 @@ def _api(account, method, url, payload=None, headers=None, max_bytes=MAX_HTTP_BY
             hdrs["Content-Type"] = "application/json; charset=utf-8"
         try:
             return _http_json(
-                url, data=data, headers=hdrs, method=method, max_bytes=max_bytes
+                url, data=data, headers=hdrs, method=method, max_bytes=max_bytes, reader=reader
             )
         except _Unauthorized:
             if attempt:
@@ -1301,12 +1306,84 @@ def _validate_gmail_message(data, mid, require_payload):
     return labels
 
 
+class _GmailInterrupted(ProviderError):
+    """A read failed even after a bounded reconnect. Other messages may be usable."""
+
+
+class _GmailReader:
+    """One Android inbox page, one account. Never follow redirects or retry a send."""
+
+    def __init__(self):
+        self.connection = None
+        self.retries = 2
+
+    def close(self):
+        if self.connection is not None:
+            self.connection.close()
+            self.connection = None
+
+    def _read_once(self, request, limit):
+        if self.connection is None:
+            self.connection = http.client.HTTPSConnection(
+                "gmail.googleapis.com", timeout=HTTP_TIMEOUT, context=ssl.create_default_context()
+            )
+        self.connection.request("GET", request.selector, headers=dict(request.header_items()))
+        with self.connection.getresponse() as response:
+            if response.status != 200:
+                raise HTTPError(request.full_url, response.status, "", None, None)
+            data = _read_limited(response, limit)
+            # Sized reads can end at EOF without raising IncompleteRead.
+            remaining = getattr(response, "length", None)
+            if remaining:
+                raise http.client.IncompleteRead(b"", remaining)
+            return data
+
+    def read(self, request, limit):
+        if (request.get_method() != "GET" or request.data is not None
+                or not request.full_url.startswith(GMAIL_API_BASE + "/messages")):
+            raise ProviderError("Gmail 收信请求无效")
+        stage = "邮件列表" if request.selector.partition("?")[0].endswith("/messages") else "邮件详情"
+        for attempt in (0, 1):
+            try:
+                return self._read_once(request, limit)
+            except _TooLarge:
+                self.close()
+                raise
+            except HTTPError as exc:
+                self.close()
+                if exc.code not in (500, 502, 503, 504):
+                    raise
+                reason = "服务暂时不可用"
+            except ssl.SSLCertVerificationError:
+                raise ProviderError(f"Gmail {stage}证书验证失败，请检查设备时间和网络。") from None
+            except socket.gaierror:
+                reason = "域名解析失败"
+            except TimeoutError:
+                reason = "读取超时"
+            except (OSError, http.client.HTTPException):
+                reason = "连接中断"
+            self.close()
+            if attempt or not self.retries:
+                raise _GmailInterrupted(f"Gmail {stage}{reason}，请重试。") from None
+            self.retries -= 1
+            time.sleep(0.25)
+
+
 def _fetch_gmail(account, limit, cached=None, cursor=None):
+    reader = _GmailReader() if account.get("google_auth") == "android" else None
+    try:
+        return _gmail_page(account, limit, cached, cursor, reader)
+    finally:
+        if reader is not None:
+            reader.close()
+
+
+def _gmail_page(account, limit, cached, cursor, reader):
     account_id = _account_id(account)
     params = {"labelIds": "INBOX", "maxResults": str(limit)}
     if cursor:
         params["pageToken"] = cursor
-    listing = _api(account, "GET", GMAIL_API_BASE + "/messages?" + urlencode(params))
+    listing = _api(account, "GET", GMAIL_API_BASE + "/messages?" + urlencode(params), reader=reader)
     next_cursor = _continuation(listing.get("nextPageToken"), cursor)
     raw_items = listing.get("messages")
     if raw_items is None:
@@ -1324,27 +1401,35 @@ def _fetch_gmail(account, limit, cached=None, cursor=None):
     ids = ids[:limit]
     cached_map = _cached_records(cached, account_id)
     entries = []
+    failures = []
     for mid in ids:
         cached_record = cached_map.get(mid)
-        if cached_record is not None:
-            url = GMAIL_API_BASE + "/messages/" + quote(mid, safe="") + "?format=minimal"
-            data = _api(account, "GET", url, max_bytes=MAX_MESSAGE_HTTP_BYTES)
-            labels = _validate_gmail_message(data, mid, require_payload=False)
-            record = _reuse_cached_record(
-                cached_record, "UNREAD" in labels, "STARRED" in labels
-            )
-            dt = _parse_iso_datetime(record["date"]) or datetime.now(timezone.utc)
-            entries.append((dt, record))
-            continue
-        url = GMAIL_API_BASE + "/messages/" + quote(mid, safe="") + "?format=full"
+        mode = "minimal" if cached_record is not None else "full"
+        url = GMAIL_API_BASE + "/messages/" + quote(mid, safe="") + "?format=" + mode
         try:
-            data = _api(account, "GET", url, max_bytes=MAX_MESSAGE_HTTP_BYTES)
-        except _OversizedMessage:
+            data = _api(account, "GET", url, max_bytes=MAX_MESSAGE_HTTP_BYTES, reader=reader)
+        except _GmailInterrupted as exc:
+            failures.append(str(exc))
+            if len(failures) >= 2:
+                break
             continue
-        _validate_gmail_message(data, mid, require_payload=True)
-        record, dt = _parse_gmail_message(data, account_id, mid)
+        except _OversizedMessage:
+            if cached_record is not None:
+                raise
+            continue
+        labels = _validate_gmail_message(data, mid, require_payload=cached_record is None)
+        if cached_record is not None:
+            record = _reuse_cached_record(cached_record, "UNREAD" in labels, "STARRED" in labels)
+            dt = _parse_iso_datetime(record["date"]) or datetime.now(timezone.utc)
+        else:
+            record, dt = _parse_gmail_message(data, account_id, mid)
         entries.append((dt, record))
+    if failures and not entries:
+        raise _GmailInterrupted(failures[0])
     entries.sort(key=lambda item: item[0], reverse=True)
+    if failures:
+        return InboxPage((item[1] for item in entries), cursor, source="gmail",
+                         warning=f"已收取部分邮件。{failures[0]}")
     return InboxPage((item[1] for item in entries), next_cursor, source="gmail")
 
 

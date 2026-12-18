@@ -4,7 +4,7 @@ Foldmail 支持 Android、Windows 和 macOS。你可以在一个收件箱中收�
 
 ## Android 安装
 
-**[下载 Android 0.3.4-beta.4 APK](https://github.com/rayyu999/Foldmail/releases/download/v0.3.4-beta.4/Foldmail-0.3.4-beta.4-Android.apk)** · [发布说明](https://github.com/rayyu999/Foldmail/releases/tag/v0.3.4-beta.4) · [SHA-256 校验值](https://github.com/rayyu999/Foldmail/releases/download/v0.3.4-beta.4/SHA256SUMS.txt)
+**[下载 Android 0.3.4-beta.5 APK](https://github.com/rayyu999/Foldmail/releases/download/v0.3.4-beta.5/Foldmail-0.3.4-beta.5-Android.apk)** · [发布说明](https://github.com/rayyu999/Foldmail/releases/tag/v0.3.4-beta.5) · [SHA-256 校验值](https://github.com/rayyu999/Foldmail/releases/download/v0.3.4-beta.5/SHA256SUMS.txt)
 
 Android 预发布版适用于 Android 8.0 及以上的 64 位 ARM 手机和 x86_64 模拟器。请使用最新版 Android System WebView 或 Chrome。手机可以直接收发邮件，无需连接电脑。
 
@@ -95,6 +95,8 @@ Windows 版 0.3.3 支持 Windows 10 22H2 和 Windows 11 的 x64 电脑。应用�
 - Windows 和 Mac 在默认浏览器中登录。应用使用 PKCE 和随机的本机回调端口。登录取消、完成或超时后，应用会关闭监听。
 - Android 使用 Google Play 服务。选择设备上的 Google 账号后，按系统提示授权。记住账号时，Foldmail 加密保存邮箱地址、授权方式和邮件。访问令牌只留在应用内存中。系统无法静默续期时，在“管理邮箱”中点击“重新授权”。
 - 若 Google 提示应用仅向测试用户开放，请使用已加入测试名单的账号。也可以点击“使用 Google 应用专用密码”。部分组织账号会限制这两种方式。
+
+Android 0.3.4-beta.5 起，使用 Google 登录的 Gmail 账号在收信中断后会自动重试。若只收到部分邮件，Foldmail 会显示已取得的邮件，并保留本机缓存。点击错误提示旁的「重试」可补收本页。加载历史邮件时也可重试当前页。若持续失败，请查看提示中的「邮件列表」或「邮件详情」及具体原因。使用分应用代理时，请核对 Foldmail 的网络设置。
 
 ### 维护者检查清单
 
