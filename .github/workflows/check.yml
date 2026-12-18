@@ -50,7 +50,7 @@ jobs:
       - run: codesign --verify --deep --strict dist/Foldmail.app
       - run: python3 tests/macos_smoke.py
       - name: Package the verified Mac app
-        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/check-updates' || startsWith(github.ref, 'refs/heads/release/')
         working-directory: dist
         run: |
           version=$(plutil -extract CFBundleShortVersionString raw Foldmail.app/Contents/Info.plist)
@@ -63,7 +63,7 @@ jobs:
           hdiutil verify "$name.dmg"
           shasum -a 256 "$name.dmg" "$name.zip" > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
-        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/check-updates' || startsWith(github.ref, 'refs/heads/release/')
         with:
           name: Foldmail-macOS-arm64
           path: |

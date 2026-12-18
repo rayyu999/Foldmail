@@ -232,7 +232,8 @@ class UpdatesTest(unittest.TestCase):
         ]
         release = release_payload("v0.3.4", assets)
 
-        mac = self.check_with("stable", "macos", release)
+        with patch.object(updates, "VERSION", "0.3.4-beta.2"):
+            mac = self.check_with("stable", "macos", release)
         self.assertEqual(mac.asset.name, f"{name}-macOS-arm64.dmg")
         self.assertEqual(mac.asset.size, len(dmg_body))
         self.assertEqual(mac.asset.url, download_url(f"{name}-macOS-arm64.dmg", "v0.3.4"))
