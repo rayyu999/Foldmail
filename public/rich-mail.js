@@ -39,6 +39,9 @@
     .fm-rich a { color: #1a56c4; cursor: pointer; }
     .fm-rich table { max-width: 100%; border-collapse: collapse; }
     .fm-rich :is(td, th) { padding: var(--fm-pad, 0); border: var(--fm-border, 0) solid; }
+    /* anywhere 会把自动布局表格的最小列宽压到一个字母。仅长串需要参与任意断行。 */
+    :where(.fm-rich td, .fm-rich th) { overflow-wrap: break-word; }
+    :where(.fm-rich [data-long-token]) { overflow-wrap: anywhere; }
     .fm-rich pre { white-space: pre-wrap; }
     .fm-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 0 14px; padding: 8px 8px 8px 12px;
       border-radius: 10px; background: #f1f4f9; color: #3c4a5e; font-size: 13.5px; line-height: 1.5; }
@@ -131,6 +134,7 @@
     else if (name === 'class') el.className = value.split(/\s+/).filter(word => /^[\w-]{1,64}$/.test(word)).join(' ');
     else if (name === 'id' && /^[A-Za-z][\w-]{0,63}$/.test(value)) el.id = value;
     else if (name === 'href' && tag === 'a') link(el, value, context);
+    else if (name === 'nowrap' && (tag === 'td' || tag === 'th')) el.setAttribute('nowrap', '');
     else if ((name === 'width' || name === 'height') && SIZED.has(tag) && /^\d{1,5}%?$/.test(value)) el.setAttribute(name, value);
     else if (name === 'align' && /^(left|right|center|justify)$/i.test(value)) {
       const side = value.toLowerCase();
@@ -169,6 +173,8 @@
     if (typeof attrs.style === 'string') inline(el, attrs.style);
     if (Array.isArray(node.children)) {
       for (const child of node.children) {
+        // 连续 24 个字符在窄屏上可能占满一行。允许长链接和标识符折行，避免缩小整封信。
+        if (typeof child === 'string' && /\S{24}/u.test(child)) el.setAttribute('data-long-token', '');
         const kid = element(child, context, depth + 1);
         if (kid) el.append(kid);
       }
