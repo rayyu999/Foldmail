@@ -1,5 +1,6 @@
 """Exercise a temporary desktop copy with simulated mail and an isolated data directory."""
 import os
+import desktop_letter
 import plistlib
 from pathlib import Path
 import shutil
@@ -28,11 +29,12 @@ def schedule():
         raise providers.ProviderError("模拟离线")
 
     providers.connect_password = lambda provider, email, password: dict(provider=provider, email=email, password=password)
-    providers.fetch_inbox = offline if phase == "offline" else lambda *args, **kwargs: [{
-        "id": "example", "fromName": "缓存测试", "fromEmail": "sender@example.org",
-        "to": "test@qq.com", "subject": "恢复测试", "body": "离线缓存正文",
-        "date": "2026-12-17T12:00:00Z", "unread": True,
-    }]
+    def inbox(profile, *args, **kwargs):
+        desktop_letter.capture(profile, "example")
+        return [{"id": "example", "fromName": "缓存测试", "fromEmail": "sender@example.org",
+                 "to": "test@qq.com", "subject": "恢复测试", "body": "离线缓存正文",
+                 "date": "2026-12-17T12:00:00Z", "unread": True}]
+    providers.fetch_inbox = offline if phase == "offline" else inbox
     providers.send_mail = offline
     ready = """
         (() => {
@@ -81,7 +83,7 @@ def schedule():
           && document.querySelector('.mail-art img')?.naturalWidth > 0);
         })()
     """
-    if phase == "offline":
+    if phase in ("reading", "offline"):
         ready = """
             !!(window.Foldmail?.settings().desktop && !window.Foldmail.snapshot().demo
                && !window.Foldmail.snapshot().busy && window.Foldmail.snapshot().accounts[0]?.remembered
@@ -90,6 +92,20 @@ def schedule():
                && document.querySelector('#bannerText')?.textContent.includes('模拟离线')
                && document.querySelector('#tStar')?.getAttribute('aria-pressed') === 'true')
         """
+
+        if phase == "reading":
+            ready = ready.replace("&& document.querySelector('#bannerText')?.textContent.includes('模拟离线')", "")
+        ready = desktop_letter.script() + """
+            (() => {
+                if (window.letterResult) return window.letterResult;
+                if (!window.letterStarted && (READY)) {
+                    window.letterStarted = true;
+                    window.checkDesktopLetter(OFFLINE).then(() => window.letterResult = 'ok',
+                        err => window.letterResult = 'failure at ' + err.message);
+                }
+                return false;
+            })()
+        """.replace("READY", ready).replace("OFFLINE", str(phase == "offline").lower())
 
     def check():
         delegate = application.delegate()
@@ -101,6 +117,10 @@ def schedule():
     def checked(ok, error):
         if error or not ok:
             AppHelper.callLater(0.25, check)
+            return
+        if phase != "welcome" and ok != "ok":
+            marker.write_text(str(ok))
+            application.terminate_(None)
             return
         service = application.delegate().service
         if phase == "welcome":
@@ -132,16 +152,18 @@ def smoke():
         info.write_bytes(plistlib.dumps(metadata))
         resources = bundle / "Contents/Resources"
         shutil.copyfile(__file__, resources / "macos_smoke.py")
+        for name in ("desktop_letter.py", "desktop_letter.js"):
+            shutil.copyfile(Path(__file__).with_name(name), resources / name)
         boot = resources / "__boot__.py"
         source = boot.read_text()
         assert source.endswith("\nrun()\n"), "Unexpected application entry point"
         boot.write_text(source.removesuffix("run()\n") + "import macos_smoke\nmacos_smoke.schedule()\nrun()\n")
         subprocess.run(["codesign", "--force", "--sign", "-", str(bundle)], check=True)
-        for phase in ("welcome", "offline"):
+        for phase in ("welcome", "reading", "offline"):
             subprocess.run([str(bundle / "Contents/MacOS/Foldmail")], timeout=45, check=True,
                            env={**os.environ, "FOLDMAIL_SMOKE_PHASE": phase, "FOLDMAIL_SMOKE_RESULT": str(marker)})
             if not marker.exists() or marker.read_text() != "ok":
-                raise SystemExit(f"Foldmail desktop check failed during {phase}")
+                raise SystemExit(f"Foldmail desktop check failed during {phase}: {marker.read_text() if marker.exists() else 0}")
             marker.unlink()
             print(f"Foldmail desktop check passed: {phase}")
 

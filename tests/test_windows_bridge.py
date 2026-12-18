@@ -31,6 +31,16 @@ class WindowsBridgeTests(unittest.TestCase):
     def call(self, *args, **kw):
         return self.bridge.reply(self.packet(*args, **kw))
 
+    def test_external_image_choice_survives_restart(self):
+        self.assertEqual(self.call("imageSettings"), [1, {"autoImages": True}, None])
+        self.assertTrue(self.call("setImageSettings", {"autoImages": 1})[2])
+        self.assertEqual(self.call("setImageSettings", {"autoImages": False}), [1, {"autoImages": False}, None])
+        self.bridge.service.close()
+        self.make_bridge()
+        self.assertEqual(self.call("imageSettings"), [1, {"autoImages": False}, None])
+        self.assertTrue(self.call("session")[1]["autoReceive"])
+        self.assertEqual(self.call("updateSettings")[1]["channel"], "stable")
+
     def test_update_channel_is_independent_and_persists(self):
         self.assertEqual(self.call("updateSettings")[1]["channel"], "stable")
         self.assertEqual(self.call("setUpdateChannel", {"channel": "preview"})[1]["channel"], "preview")

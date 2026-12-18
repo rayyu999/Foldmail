@@ -1,5 +1,6 @@
 """Exercise the Windows installer with an isolated user profile on a disposable CI runner."""
 import hashlib
+import desktop_letter
 import os
 from pathlib import Path
 import shutil
@@ -27,6 +28,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 import base64
 import hashlib
+import desktop_letter
 import os
 import threading
 import providers
@@ -70,6 +72,7 @@ def simulated_exchange(provider, redirect_uri, code, verifier, google_desktop=Fa
 def simulated_inbox(*args, **kwargs):
     if os.environ["FOLDMAIL_TEST_PHASE"] == "offline":
         raise providers.ProviderError("模拟离线")
+    desktop_letter.capture(args[0], "test-id")
     return [dict(id="test-id", fromName="模拟邮箱", fromEmail="sender@example.org",
                  to="test@qq.com", subject="收信测试", body="离线邮件正文", unread=True,
                  date="2026-12-17T12:00:00Z")]
@@ -141,6 +144,7 @@ WEB_TEST = r"""
         && Object.values(F.snapshot().errors).includes('模拟离线')
         && document.querySelector('#mail').textContent.includes('离线邮件正文'), 'offline restore');
     }
+    await window.checkDesktopLetter('PHASE' === 'offline');
     await report('ok');
   } catch (error) { await report('failure at ' + error.message); }
 })();
@@ -151,7 +155,7 @@ def run_ui(folder, profile, phase):
     marker = profile / 'result'
     marker.unlink(missing_ok=True)
     index = folder / 'public' / 'smoke.js'
-    index.write_text(WEB_TEST.replace("PHASE", phase), encoding='utf-8')
+    index.write_text(desktop_letter.script() + WEB_TEST.replace("PHASE", phase), encoding='utf-8')
     env = {**os.environ, 'LOCALAPPDATA': str(profile), 'FOLDMAIL_TEST_MARKER': str(marker),
            'FOLDMAIL_TEST_PHASE': phase}
     env.pop('GOOGLE_CLIENT_ID', None)
@@ -203,6 +207,7 @@ def main():
                     assert hashlib.sha256(path.read_bytes()).digest() == hashlib.sha256(target.read_bytes()).digest(), path
             folder = base / '应用 测试'
             shutil.copytree(installed, folder)
+            shutil.copyfile(Path(__file__).with_name('desktop_letter.py'), folder / 'backend/desktop_letter.py')
             main_file = folder / 'backend/desktop/windows_main.py'
             content = main_file.read_text(encoding='utf-8')
             assert 'if __name__ == "__main__":' in content

@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import app
+import desktop_letter
 from desktop.service import DesktopService, trusted_page
 
 
@@ -14,6 +15,56 @@ class DesktopTest(unittest.TestCase):
         self.opened = []
         self.service = DesktopService(self.opened.append, port=0)
         self.addCleanup(self.service.close)
+
+    def test_rich_mail_and_image_permission_only_for_the_open_letter(self):
+        service = self.service
+        profile = {"provider": "qq", "email": "test@qq.com", "password": "fixture"}
+        key = service.session.connect(profile, {"remember": False})["account"]["id"]
+        def inbox(account, *args, **kwargs):
+            desktop_letter.capture(account, "one")
+            return [dict(id="one", body="摘要", date="2026-12-01T10:00:00Z")]
+        args = dict(accountId=key, id="one")
+        with patch.object(app.providers, "fetch_inbox", side_effect=inbox):
+            listing = service.request("inbox", {"accountId": key})
+        self.assertNotIn("githubusercontent", str(listing))
+        self.assertIn("one", service.session.accounts[key].reader_sources)
+        with patch.object(app.providers, "fetch_reader_source", side_effect=AssertionError("already cached")):
+            rich = service.request("mailContent", args)
+        self.assertTrue(rich["rich"] and rich["autoImages"])
+        self.assertNotIn("githubusercontent", str(rich))
+        self.assertNotIn("tracker.invalid", str(rich))
+        photo = dict(args, ref=1, view=rich["view"], manual=False)
+        self.assertTrue(service.request("mailImage", dict(photo, ref=0))["dataUrl"].startswith("data:image/png;"))
+        with patch("mail_images.download", return_value=(b"", "certificate")) as fetch:
+            service.request("setImageSettings", {"autoImages": False})
+            self.assertFalse(service.request("mailImage", photo)["dataUrl"])
+            with self.assertRaises(app.RequestError):
+                service.request("mailImage", dict(photo, url="https://forged.invalid"))
+            fetch.assert_not_called()
+            self.assertEqual(service.request("mailImage", dict(photo, manual=True))["reason"], "certificate")
+            self.assertEqual(fetch.call_args.args[0], desktop_letter.SAMPLE)
+            service.request("closeMailContent", {"view": rich["view"]})
+            self.assertFalse(service.request("mailImage", dict(photo, manual=True))["dataUrl"])
+            fetch.assert_called_once()
+
+    def test_desktop_old_text_cache_upgrades_on_demand_and_restricts_links(self):
+        profile = {"provider": "qq", "email": "test@qq.com", "password": "fixture"}
+        key = self.service.session.connect(profile, {"remember": False})["account"]["id"]
+        box = self.service.session.accounts[key]
+        box.merge([dict(id="one", body="旧正文", date="2026-12-01T10:00:00Z")], False)
+        args = dict(accountId=key, id="one")
+        url = "https://shop.example.org/news"
+        with patch.object(app.providers, "fetch_reader_source", return_value={"html": f'<a href="{url}">阅读</a>'}) as fetch:
+            self.service.request("cached", {"accountId": key})
+            fetch.assert_not_called()
+            rich = self.service.request("mailContent", args)
+            self.service.request("openMailLink", dict(args, url=url))
+            self.service.request("closeMailContent", {"view": rich["view"]})
+            with self.assertRaises(app.RequestError):
+                self.service.request("openMailLink", dict(args, url=url))
+            self.assertTrue(self.service.request("mailContent", args)["rich"])
+            fetch.assert_called_once()
+        self.assertEqual(self.opened, [url])
 
     def test_only_main_mail_page_can_use_the_native_bridge(self):
         path = app.PUBLIC / "index.html"
