@@ -92,7 +92,7 @@ def package(output, cache, work):
     shutil.copyfile(HERE / "Foldmail.icns", resources / "Foldmail.icns")
     (resources / "desktop").mkdir()
     for name in ("__init__.py", "main.py", "service.py", "mailbox.py", "vault.py",
-                 "version.py", "updates.py", "update_service.py"):
+                 "version.py", "updates.py", "update_service.py", "release_page.py"):
         shutil.copyfile(HERE / name, resources / "desktop" / name)
     for asset in (PROJECT / "public").rglob("*"):
         if asset.is_symlink() or asset.name.startswith("."):

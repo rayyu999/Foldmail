@@ -187,7 +187,14 @@
   }
 
   function open() {
-    if (dialog) return;
+    if (dialog) {
+      // A native menu command may arrive before the previous close event.
+      if (!dialog.open) {
+        dialog.showModal();
+        title.focus({ preventScroll: true });
+      }
+      return;
+    }
     dialog = node("dialog", "dialog");
     dialog.id = "updateSettings";
     dialog.setAttribute("aria-labelledby", "fm-update-title");
@@ -230,6 +237,7 @@
     dialog.append(head, panel);
     // 关闭即移除，保证页面上同时只有一个 .fm-dialog。
     dialog.addEventListener("close", () => {
+      if (!dialog || dialog.open) return;
       dialog.remove();
       dialog = null;
       channels.length = 0;

@@ -37,7 +37,7 @@ def stage = tasks.register('stageFoldmail', Sync) {
     from('../..') {
         include 'providers.py', 'app.py', 'mail_content.py'
         include 'desktop/__init__.py', 'desktop/mailbox.py', 'desktop/service.py'
-        include 'desktop/version.py', 'desktop/updates.py', 'desktop/update_service.py'
+        include 'desktop/version.py', 'desktop/updates.py', 'desktop/release_page.py', 'desktop/update_service.py'
         into 'python'
     }
     from('../../public') {

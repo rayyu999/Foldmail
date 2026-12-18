@@ -10,6 +10,7 @@ from typing import Optional
 from urllib.parse import quote, unquote, urljoin, urlsplit
 
 from desktop.version import REPOSITORY, VERSION
+from desktop import release_page
 
 API_HOST = "api.github.com"
 ASSET_HOSTS = frozenset((
@@ -57,6 +58,10 @@ class UpdateError(Exception):
     """Fixed Chinese message shown by the update UI."""
 
 
+class _RateLimit(UpdateError):
+    pass
+
+
 @dataclass(frozen=True)
 class Asset:
     name: str
@@ -81,9 +86,22 @@ def check(channel, platform):
     if current is None:
         raise UpdateError(VERSION_INVALID)
     deadline = time.monotonic() + CHECK_LIMIT
-    body = _fetch_releases(deadline)
+    from_page = False
     try:
-        data = json.loads(body.decode("utf-8"))
+        data = json.loads(_fetch_releases(deadline).decode("utf-8"))
+    except _RateLimit as reason:
+        try:
+            page = release_page.ReleaseList()
+            page.feed(_read_page(release_url(), deadline))
+            page.close()
+            # Only GitHub's explicit Latest label can establish a stable release
+            # when the JSON prerelease field isn't available.
+            data = [row for row in page.entries if row["latest"] or channel == "preview"]
+            if not data:
+                raise UpdateError(BAD_RESPONSE)
+            from_page = True
+        except (UpdateError, ValueError, AssertionError):
+            raise reason from None
     except (UnicodeDecodeError, ValueError, RecursionError):
         raise UpdateError(BAD_RESPONSE) from None
     if not isinstance(data, list):
@@ -106,7 +124,13 @@ def check(channel, platform):
         return None
     parsed, tag, prerelease, entry = best
     version, core = _version_text(parsed)
-    asset = _find_asset(entry, version, core, platform)
+    if from_page:
+        try:
+            asset = _page_asset(tag, version, core, platform, deadline)
+        except (UpdateError, ValueError, AssertionError):
+            asset = None
+    else:
+        asset = _find_asset(entry, version, core, platform)
     return Release(
         version=version,
         tag=tag,
@@ -141,9 +165,11 @@ def download(asset, stream, cancelled):
         raise UpdateError(UNSAFE_URL)
     if stream is None or not callable(getattr(stream, "write", None)):
         raise UpdateError(SAVE_FAILED)
-    expected_hash = sha256.lower()
+    _transfer(url, time.monotonic() + DOWNLOAD_LIMIT, cancelled, stream, size, sha256.lower())
+
+
+def _transfer(url, deadline, cancelled, stream=None, size=None, expected_hash=None):
     headers = {"Accept": "*/*", "User-Agent": "Foldmail"}
-    deadline = time.monotonic() + DOWNLOAD_LIMIT
     current = url
     for _ in range(MAX_REDIRECTS + 1):
         if cancelled():
@@ -151,7 +177,8 @@ def download(asset, stream, cancelled):
         if time.monotonic() >= deadline:
             raise UpdateError(DOWNLOAD_TIMEOUT)
         try:
-            connection, response = _send(current, headers, _timeout(deadline))
+            method = "HEAD" if stream is None else "GET"
+            connection, response = _send(current, headers, _timeout(deadline), method)
         except TimeoutError:
             raise UpdateError(DOWNLOAD_TIMEOUT) from None
         except (OSError, http.client.HTTPException, ValueError):
@@ -165,6 +192,8 @@ def download(asset, stream, cancelled):
                 continue
             if response.status != 200:
                 raise UpdateError(DOWNLOAD_FAILED)
+            if stream is None:
+                return _content_length(response)
             _receive(response, stream, size, expected_hash, deadline, cancelled)
             return None
         finally:
@@ -177,14 +206,14 @@ def _connect(host, timeout):
     return http.client.HTTPSConnection(host, timeout=timeout, context=ssl.create_default_context())
 
 
-def _send(url, headers, timeout):
+def _send(url, headers, timeout, method="GET"):
     parsed = urlsplit(url)
     target = parsed.path or "/"
     if parsed.query:
         target += "?" + parsed.query
     connection = _connect(parsed.hostname, timeout)
     try:
-        connection.request("GET", target, headers=headers)
+        connection.request(method, target, headers=headers)
         response = connection.getresponse()
     except BaseException:
         connection.close()
@@ -221,7 +250,7 @@ def _fetch_releases(deadline):
                 continue
             if response.status == 429 or (response.status == 403 and
                                           response.getheader("X-RateLimit-Remaining") == "0"):
-                raise UpdateError("此网络的 GitHub 请求次数已达上限。请稍后重试，或到发布页下载。")
+                raise _RateLimit("此网络的 GitHub 请求次数已达上限。请稍后重试，或到发布页下载。")
             if response.status != 200:
                 raise UpdateError(CHECK_FAILED)
             return _read_api(response, deadline)
@@ -229,6 +258,40 @@ def _fetch_releases(deadline):
             response.close()
             connection.close()
     raise UpdateError(UNSAFE_URL)
+
+
+def _read_page(url, deadline):
+    if time.monotonic() >= deadline:
+        raise UpdateError(CHECK_TIMEOUT)
+    try:
+        connection, response = _send(url, {"User-Agent": "Foldmail", "Accept": "text/html"}, _timeout(deadline))
+        try:
+            if response.status != 200:
+                raise UpdateError(CHECK_FAILED)
+            return _read_api(response, deadline).decode("utf-8")
+        finally:
+            response.close()
+            connection.close()
+    except (OSError, http.client.HTTPException, ValueError):
+        raise UpdateError(CHECK_FAILED) from None
+
+
+def _page_asset(tag, version, core, platform, deadline):
+    encoded = quote(tag, safe="")
+    rows = release_page.AssetList()
+    rows.feed(_read_page(f"{release_url()}/expanded_assets/{encoded}", deadline))
+    rows.close()
+    for name in _asset_names(version, core, platform):
+        path = f"{release_page.PREFIX}download/{encoded}/{name}"
+        digest = rows.digests.get(path)
+        if not digest or not _HEX64.fullmatch(digest):
+            continue
+        url = "https://github.com" + path
+        # GitHub displays a rounded size. HEAD reads the exact length without downloading the file.
+        size = _transfer(url, deadline, lambda: False)
+        if size and 0 < size <= MAX_ASSET_BYTES:
+            return Asset(name, size, url, digest.lower())
+    return None
 
 
 def _read_api(response, deadline):

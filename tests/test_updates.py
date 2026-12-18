@@ -355,7 +355,41 @@ class UpdatesTest(unittest.TestCase):
     def test_rate_limit_is_reported_separately_from_an_empty_release_list(self):
         for code in (403, 429):
             self.http.responses.append(FakeResponse(code, headers={"X-RateLimit-Remaining": "0"}))
+            self.http.responses.append(FakeResponse(503))
             self.assertIn("请求次数", str(self.assert_check_error()))
+
+    def test_rate_limit_can_use_github_public_release_metadata(self):
+        page = f"""
+        <section data-release-anchor="release-v2.0.0">
+        <a href="/{REPOSITORY}/releases/tag/v2.0.0">Preview</a>
+        <span class="Label Label--warning">Pre-release</span></section>
+        <section data-release-anchor="release-v1.0.0">
+        <a href="/{REPOSITORY}/releases/tag/v1.0.0">Stable</a>
+        <a href="/{REPOSITORY}/releases/latest">Latest</a>
+        <div data-test-selector="body-content"><a href="/other/releases/tag/v9.0.0">untrusted</a></div>
+        </section>"""
+        for channel, tag in (("stable", "v1.0.0"), ("preview", "v2.0.0")):
+            name = f"Foldmail-{tag[1:]}-Android.apk"
+            body = b"installer"
+            digest = hashlib.sha256(body).hexdigest()
+            fragment = f"""
+            <li><a href="/{REPOSITORY}/releases/download/{tag}/wrong.apk">other</a>
+              <clipboard-copy value="sha256:{'1' * 64}"></clipboard-copy></li>
+            <li><a href="/{REPOSITORY}/releases/download/{tag}/{name}">download</a>
+              <clipboard-copy value="sha256:{digest}"></clipboard-copy></li>"""
+            self.http.responses.extend([
+                FakeResponse(403, headers={"X-RateLimit-Remaining": "0"}),
+                FakeResponse(body=page.encode()), FakeResponse(body=fragment.encode()),
+                FakeResponse(302, headers={"Location": "https://release-assets.githubusercontent.com/file"}),
+                FakeResponse(headers={"Content-Length": str(len(body))}), FakeResponse(body=body)])
+            result = updates.check(channel, "android")
+            self.assertEqual(result.tag, tag)
+            self.assertEqual(result.asset.name, name)
+            self.assertEqual(result.asset.sha256, digest)
+            self.assertEqual(result.asset.size, len(body))
+            self.assertEqual(self.http.requests[-1][1], "HEAD")
+            updates.download(result.asset, io.BytesIO(), lambda: False)
+            self.assert_network_closed()
 
     def test_rejects_invalid_channel_and_platform(self):
         for channel, platform in (("beta", "macos"), ("stable", "linux"),
