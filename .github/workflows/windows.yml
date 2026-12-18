@@ -50,6 +50,9 @@ jobs:
           }
       - name: Install, check Gmail and Outlook sign-in in WebView2, restore offline, uninstall
         run: python tests/windows_smoke.py
+      - name: Verify public installer download with the packaged runtime
+        if: github.event_name == 'workflow_dispatch'
+        run: ./dist/Foldmail/runtime/python.exe -I -B tests/public_updates.py
       - uses: actions/upload-artifact@v4
         with:
           name: Foldmail-Windows-x64

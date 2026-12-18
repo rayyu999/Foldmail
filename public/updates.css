@@ -22,6 +22,7 @@
 .fm-dialog .fm-update-status p { margin: 0; }
 .fm-dialog .fm-update-status strong { color: #182337; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
 .fm-dialog .fm-update-status .fm-detail { overflow-wrap: anywhere; }
+.fm-dialog .fm-download-progress { width: 100%; height: 12px; accent-color: #356ae6; }
 .fm-dialog .fm-update-status .fm-row { display: inline-flex; align-items: center; gap: 8px; }
 .fm-dialog .fm-update-status .fm-spin {
   flex: none; width: 14px; height: 14px; border: 2px solid #cfdcf3; border-top-color: #356ae6; border-radius: 50%;

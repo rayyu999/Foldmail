@@ -6,6 +6,7 @@
   if (typeof request !== "function") return;
   const { node, button } = box.ui;
   const android = window.foldmailPlatform === "android";
+  const windows = window.foldmailPlatform === "windows";
   const PREFIX = {
     settings: "读取更新设置失败：", channel: "切换渠道失败：", check: "检查更新失败：",
     download: "下载失败：", releases: "无法打开发布页：", images: "无法保存图片设置：",
@@ -21,11 +22,11 @@
   };
 
   // 状态留在模块里：关闭窗口不会取消进行中的操作，重新打开时接着显示。
-  // 同一时间只有一个请求在途（应用端同样如此），所以切换渠道时不会有旧渠道的检查结果可显示。
+  // 下载期间禁止切换渠道。Windows 可以同时查看进度、取消或打开对应版本的发布页。
   // ready 是已验证、可安装的包；install 是最近一次安装请求的回答。
   // images 是外部图片的自动加载开关，由原生端保存；读到之前按默认开启显示。
   const state = { info: null, busy: "", result: null, done: null, error: null, pending: "stable", ready: "", install: null,
-    images: null, imageBusy: false, imageError: "" };
+    transfer: null, images: null, imageBusy: false, imageError: "" };
   let dialog = null;
   let title, version, status, actions, imageBox, imageError;
   const channels = [];
@@ -111,16 +112,56 @@
     const result = state.result;
     if (state.busy || !result || result.status !== "available") return;
     const origin = dialog;
-    set({ busy: "download", error: null });
+    set({ busy: "download", error: null, done: null });
     try {
-      const done = await request("downloadUpdate", { version: result.version });
+      let done = await request("downloadUpdate", { version: result.version });
+      if (windows && done?.status === "downloading") done = await followDownload(done);
+      if (done?.status === "cancelled") {
+        set({ busy: "", transfer: null, error: { scope: "download", message: "已取消下载。", cancelled: true } });
+        return;
+      }
       if (!done || !["saved", "browser"].includes(done.status)) throw new Error("下载结果无法识别，请重试。");
       const ready = android && done.status === "saved" && done.installable === true ? { name: done.filename, version: result.version } : "";
-      set({ busy: "", done, ready, install: null });
+      set({ busy: "", transfer: null, done, ready, install: null });
       // 只有本次下载发起、设置窗口一直开着且应用仍在前台时，才直接交给系统安装器。
       if (ready && dialog && dialog === origin && dialog.open && document.visibilityState === "visible") install();
     } catch (error) {
-      set({ busy: "", error: problem("download", error) });
+      set({ busy: "", transfer: null, error: problem("download", error) });
+    }
+  }
+
+  async function followDownload(first) {
+    const { id } = first;
+    if (!Number.isSafeInteger(id) || id <= 0) throw new Error("下载任务无效，请重试。");
+    const transfer = { id, received: 0, cancel: false, linkError: "", opening: false };
+    set({ transfer });
+    // 串行查询。取消替代下一次查询，避免两个答复交错或重复发起下载。
+    while (true) {
+      await new Promise(resolve => setTimeout(resolve, 400));
+      const step = await request(transfer.cancel ? "cancelDownload" : "downloadStatus", { id });
+      if (step?.status !== "downloading") return step;
+      if (step.id !== id || !Number.isSafeInteger(step.received) || step.received < transfer.received ||
+          step.received > state.result.size) throw new Error("下载进度无效，请重试。");
+      if (transfer.received !== step.received) {
+        transfer.received = step.received;
+        // 不重建按钮，保留鼠标和键盘焦点。
+        if (dialog) status.replaceChildren(...statusNodes());
+      }
+    }
+  }
+
+  async function releaseDuringDownload() {
+    const transfer = state.transfer;
+    if (!transfer || transfer.opening) return;
+    transfer.opening = true;
+    transfer.linkError = "";
+    try {
+      await request("openReleases");
+    } catch (error) {
+      transfer.linkError = PREFIX.releases + problem("releases", error).message;
+    } finally {
+      transfer.opening = false;
+      if (state.transfer === transfer && dialog) status.replaceChildren(...statusNodes());
     }
   }
 
@@ -184,7 +225,7 @@
     else check();
   }
 
-  // 只有无法保证下载成功时才给出手动发布页。
+  // 失败后仍可手动打开官方发布页。
   function manual() {
     const scope = state.error ? state.error.scope : "";
     const status = state.install ? state.install.status : "";
@@ -209,11 +250,26 @@
   function statusNodes() {
     const { busy, result, done, error } = state;
     if (error) {
+      if (error.cancelled) return [node("p", "note", error.message)];
       const prefix = PREFIX[error.scope];
       return [node("p", "error", error.message.startsWith(prefix.slice(0, -1)) ? error.message : prefix + error.message)];
     }
     if (busy === "settings") return [spinner("正在读取更新设置…")];
     if (busy === "check") return [spinner("正在检查更新…")];
+    if (state.transfer) {
+      const { received, cancel, linkError } = state.transfer;
+      const total = result.size;
+      const line = cancel ? "正在取消下载…" : !received ? "正在连接下载服务器…" :
+        received === total ? "正在校验并保存安装包…" : "正在下载 " + result.version + " · " + Math.floor(received * 100 / total) + "%";
+      const meter = node("progress", "download-progress");
+      meter.setAttribute("aria-label", "安装包下载进度");
+      meter.max = total;
+      meter.value = received;
+      const rows = [node("strong", "", line), meter,
+        node("span", "detail", (received ? sizeText(received) : "0 KB") + " / " + sizeText(total))];
+      if (linkError) rows.push(node("p", "error", linkError));
+      return rows;
+    }
     if (busy === "download") return [spinner("正在下载 " + result.version + "…")];
     if (state.install) {
       const [head, tip] = INSTALL[state.install.status];
@@ -249,6 +305,15 @@
     };
     if (busy === "settings") add("正在读取…", null, "primary");
     else if (busy === "check") add("正在检查…", null, "primary");
+    else if (state.transfer) {
+      const transfer = state.transfer;
+      const cancel = button(transfer.cancel ? "正在取消…" : "取消下载", () => {
+        transfer.cancel = true;
+        render();
+      }, "secondary");
+      cancel.disabled = transfer.cancel;
+      out.push(cancel, button("前往 GitHub 发布页", releaseDuringDownload, "link"));
+    }
     else if (busy === "download") add("正在下载…", null, "primary");
     else if (busy === "install") add("正在安装…", null, "primary");
     else if (error) {

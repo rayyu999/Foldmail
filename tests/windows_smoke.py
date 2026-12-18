@@ -83,6 +83,33 @@ providers.fetch_inbox = simulated_inbox
 providers.send_mail = providers.urlopen = disabled
 providers.exchange = simulated_exchange
 os.startfile = simulate_browser
+from desktop import update_service, updates
+from unittest.mock import Mock
+test_file = "Foldmail-10.0.0-Windows-x64-Setup.exe"
+test_data = b"synthetic update"
+asset = updates.Asset(test_file, len(test_data),
+    f"https://github.com/{updates.REPOSITORY}/releases/download/v10.0.0/{test_file}",
+    hashlib.sha256(test_data).hexdigest())
+updates.check = lambda *args: updates.Release("10.0.0", "v10.0.0", False, True, asset)
+update_service._downloads = lambda: marker.parent / "downloads"
+resume = threading.Event()
+attempts = 0
+def send(*args):
+    global attempts
+    attempts += 1
+    def chunks():
+        yield test_data[:8]
+        if not resume.wait(10):
+            raise TimeoutError()
+        yield test_data[8:]
+        yield b""
+    if attempts > 1:
+        resume.set()
+    response = Mock(status=200)
+    response.getheader.return_value = str(len(test_data))
+    response.read1.side_effect = chunks()
+    return Mock(), response
+updates._send = send
 request = DesktopService.request
 def observe(self, method, data):
     if method == "smoke":
@@ -108,6 +135,21 @@ WEB_TEST = r"""
     if ('PHASE' === 'welcome') {
       await waitFor(() => F.snapshot().welcome && document.querySelectorAll('#welcome [data-provider]').length === 5,
                     'five providers');
+      document.querySelector('#welcomeSettings').click();
+      const settings = () => document.querySelector('#updateSettings');
+      const step = async label => {
+        const action = () => [...settings().querySelectorAll('button')].find(b => b.textContent === label && !b.disabled);
+        await waitFor(action, label);
+        action().click();
+      };
+      await step('检查更新');
+      await step('下载更新');
+      await waitFor(() => settings().innerText.includes('50%'), 'Windows download progress');
+      await step('取消下载');
+      await step('重试');
+      await waitFor(() => settings().innerText.includes('下载完成'), 'Windows download retry');
+      settings().close();
+      await waitFor(() => !settings(), 'close update settings');
       document.querySelector('#welcome [data-provider="gmail"]').click();
       const gmail = document.querySelector('.fm-dialog[open]');
       const google = [...gmail.querySelectorAll('button')].find(b => b.textContent === '使用 Google 继续');
@@ -215,6 +257,10 @@ def main():
             page = folder / 'public/index.html'
             page.write_text(page.read_text(encoding='utf-8').replace('</body>', '<script src="smoke.js"></script></body>'), encoding='utf-8')
             run_ui(folder, profile, 'welcome')
+            saved, = (profile / 'downloads').iterdir()
+            assert saved.name == 'Foldmail-10.0.0-Windows-x64-Setup.exe' and saved.read_bytes() == b'synthetic update'
+            assert 'ZoneId=3' in Path(str(saved) + ':Zone.Identifier').read_text()
+            print("WebView2 download progress, cancellation, retry and security metadata passed.", flush=True)
             assert not (profile / 'Foldmail/settings.env').exists()
             print("Outlook sign-in and loopback callback passed without user configuration.", flush=True)
             run_ui(folder, profile, 'offline')
