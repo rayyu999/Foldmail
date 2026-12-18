@@ -1024,6 +1024,27 @@ class ProviderTestCase(unittest.TestCase):
         self.assertIn("详情", page.warning)
         self.assertEqual(len(requests), 5)
 
+    def test_android_gmail_throttling_or_vanished_message_keeps_earlier_results(self):
+        account = self._android_account(None, token="private-token")
+        for status, prompt in [(429, "频繁"), (404, "找不到")]:
+            def route(path, auth):
+                if "/messages?" in path:
+                    return {"messages": [{"id": mid} for mid in ("ok", "gone", "another")],
+                            "nextPageToken": "skip"}
+                if "/messages/gone?" in path:
+                    return status
+                return _gmail_message(urlsplit(path).path.rsplit("/", 1)[1])
+            with self.subTest(status=status), mail_server(route) as (requests, _):
+                page = providers.fetch_inbox(account, cursor="old")
+                self.assertEqual(page.cursor, "old")
+                self.assertIn(prompt, page.warning)
+                self.assertIn("ok", [m["id"] for m in page])
+                self.assertEqual(sum("/gone?" in path for path, _ in requests), 1)
+                if status == 429:
+                    self.assertEqual(len(requests), 3)
+                else:
+                    self.assertIn("another", [m["id"] for m in page])
+
     def test_exchange_microsoft_claim_and_userinfo_fallback(self):
         calls = []
 

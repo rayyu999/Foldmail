@@ -208,6 +208,48 @@ class AndroidTest(unittest.TestCase):
             self.assertNotIn("test-private", self.device.records[key])
             self.assertEqual(len(self.call("cached", accountId=key)["messages"]), 5)
 
+    def test_gmail_all_details_too_large_is_not_an_empty_inbox(self):
+        self.device.googleToken = lambda *args: json.dumps({"email": "me@example.org", "token": "fixture"})
+        ids = ["cached"]
+        def route(path, auth):
+            if path.endswith("/profile"):
+                return {"emailAddress": "me@example.org"}
+            if "/messages?" in path:
+                return {"messages": [{"id": mid} for mid in ids]}
+            if "/messages/large" in path:
+                return {"body": "a" * (2 * 1024 * 1024)}
+            return {"id": "cached", "labelIds": ["INBOX"], "internalDate": "1797573600000",
+                    "payload": {"mimeType": "text/plain", "body": {"data": "SGVsbG8"}}}
+
+        with mail_server(route):
+            key = self.call("oauth", provider="gmail", remember=True)["account"]["id"]
+            first = self.call("inbox", accountId=key)
+            self.call("patch", accountId=key, id="cached", fields={"starred": True})
+            ids[:] = ["large-1", "large-2"]
+            packet = json.dumps(dict(id=7, method="inbox", data=dict(accountId=key)))
+            _, result, error = json.loads(self.bridge.reply(packet))
+            self.assertIsNone(result)
+            self.assertIn("2 MiB", error)
+            self.reopen()
+            saved = self.call("cached", accountId=key)
+            self.assertTrue(saved["messages"][0]["starred"])
+            self.assertEqual(first["lastSync"], saved["lastSync"])
+            ids.clear()
+            self.assertEqual(self.call("inbox", accountId=key)["messages"], [])
+
+    def test_gmail_partial_sync_and_storage_failure_report_both(self):
+        self.device.googleToken = lambda *args: json.dumps({"email": "me@example.org", "token": "fixture"})
+        with patch.object(providers, "_http_json", return_value={"emailAddress": "me@example.org"}):
+            key = self.call("oauth", provider="gmail", remember=True)["account"]["id"]
+        partial = providers.InboxPage([{"id": "recent"}], source="gmail", warning="邮件详情读取超时，请重试。")
+        with patch.object(providers, "fetch_inbox", return_value=partial), patch.object(
+                self.device, "saveRecord", side_effect=OSError("private")):
+            result = self.call("inbox", accountId=key)
+        self.assertIn("详情", result["warning"])
+        self.assertIn("保存失败", result["warning"])
+        self.assertNotIn("收信成功", result["warning"])
+        self.assertNotIn("private", str(result))
+
     def test_google_reconnect_pins_account_and_ignores_untrusted_bridge_fields(self):
         calls = []
         def token(email, stale, interactive):
