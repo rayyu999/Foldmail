@@ -4,7 +4,7 @@ Foldmail 支持 Android、Windows 和 macOS。你可以在一个收件箱中收�
 
 ## Android 安装
 
-**[下载 Android 0.3.4-beta.6 APK](https://github.com/rayyu999/Foldmail/releases/download/v0.3.4-beta.6/Foldmail-0.3.4-beta.6-Android.apk)** · [发布说明](https://github.com/rayyu999/Foldmail/releases/tag/v0.3.4-beta.6) · [SHA-256 校验值](https://github.com/rayyu999/Foldmail/releases/download/v0.3.4-beta.6/SHA256SUMS.txt)
+**[下载 Android 0.3.4-beta.7 APK](https://github.com/rayyu999/Foldmail/releases/download/v0.3.4-beta.7/Foldmail-0.3.4-beta.7-Android.apk)** · [发布说明](https://github.com/rayyu999/Foldmail/releases/tag/v0.3.4-beta.7) · [SHA-256 校验值](https://github.com/rayyu999/Foldmail/releases/download/v0.3.4-beta.7/SHA256SUMS.txt)
 
 Android 预发布版适用于 Android 8.0 及以上的 64 位 ARM 手机和 x86_64 模拟器。请使用最新版 Android System WebView 或 Chrome。手机可以直接收发邮件，无需连接电脑。
 
@@ -18,6 +18,10 @@ Android 预发布版适用于 Android 8.0 及以上的 64 位 ARM 手机和 x86_
 从 beta.6 起，打开 Gmail、Outlook 或 IMAP 来信时，阅读页会显示常用的配色、字号、按钮、表格和图片。邮件列表、搜索和回复仍使用文字。旧信没有图文缓存时，应用会在打开该信时补取正文。离线时可以阅读已保存的内容。纯文本邮件维持原样。
 
 打开邮件后，应用默认加载阅读区内的外部图片。收取邮件和浏览列表不会请求这些图片。应用会过滤隐藏图片和明显的追踪像素。普通图片仍可能让发件人得知 IP 地址和阅读时间。要关闭自动加载，请进入「设置 → 邮件图片」，取消勾选「打开邮件时自动加载外部图片」。需要时，可在单封邮件中点「显示图片」。
+
+从 beta.7 起，图片下载或解码失败时，阅读页会显示原因。检查网络或代理设置后，点击「重试图片」。应用只会重试失败的图片。
+
+部分 VPN 会给图片域名分配虚拟地址。应用读取 Android 网络状态，在当前 VPN 内核对地址分配并建立连接。核对时会通过该 VPN 查询一个固定的 GitHub 域名。支持常见的 `198.18.0.0/15` 地址池。自定义地址池或仅设置 HTTP 代理时，部分图片仍可能无法显示。
 
 仅加载公开 HTTPS 地址的外部位图。每封最多处理 64 张图片。每张最多 3 MiB 和 1600 万像素。应用阻止邮件脚本、表单和嵌入网页。应用不加载远程字体、SVG 或 CSS 背景图。复杂版面可能与原邮件有差异。打开链接前，请核对域名和完整地址。
 
