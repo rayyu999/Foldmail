@@ -61,17 +61,28 @@ debug_store=$(awk '/^Variant: debug$/ {debug=1; next} debug && /^Store: / {sub(/
 "$tools/apksigner" sign --ks "$debug_store" --ks-key-alias androiddebugkey \
     --ks-pass pass:android --key-pass pass:android --v4-signing-enabled false \
     --out app/src/androidTest/assets/update-fixture.apk "$RUNNER_TEMP/fixture.apk"
-# Prepare the already-authorized case before instrumentation starts. Changing
-# install-source permissions during a test can cause Android to kill the caller.
-adb install -r app/build/outputs/apk/debug/app-debug.apk
-adb shell appops set com.foldmail.android.debug REQUEST_INSTALL_PACKAGES allow
-if ! gradle --console=plain -Pandroid.testInstrumentationRunnerArguments.installFixture=true :app:connectedDebugAndroidTest; then
+if ! gradle --console=plain :app:connectedDebugAndroidTest; then
     adb exec-out screencap -p > screenshots/test-failure.png || true
     adb logcat -d -s AndroidRuntime:E TestRunner:E chromium:E | tail -90
-    adb logcat -d -s ActivityManager:I ActivityTaskManager:I FoldmailTest:I | grep -Ei 'foldmail|packageinstaller' | tail -55 || true
+    exit 1
+fi
+# Gradle reinstalls the target and resets AppOps. Run the authorized-source
+# scenario separately, after the final install, on this disposable AVD only.
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb shell appops set com.foldmail.android.debug REQUEST_INSTALL_PACKAGES allow
+adb shell appops get com.foldmail.android.debug REQUEST_INSTALL_PACKAGES
+adb shell am instrument -w -e installFixture true \
+    -e class 'com.foldmail.android.PhoneTest#verifiedDownloadOpensSystemUpdateConfirmationAndCanBeCancelled' \
+    com.foldmail.android.debug.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/confirmation.txt"
+if ! grep -Fq 'OK (1 test)' "$RUNNER_TEMP/confirmation.txt"; then
+    adb logcat -d -s ActivityManager:I ActivityTaskManager:I FoldmailTest:I | grep -Ei 'foldmail|packageinstaller' | tail -32 || true
+    adb pull /sdcard/foldmail-confirmation.png screenshots/failed-confirmation.png || true
     exit 1
 fi
 adb pull /sdcard/foldmail-confirmation.png screenshots/confirmation.png
+adb uninstall com.foldmail.android.debug.test
+adb uninstall com.foldmail.android.debug
 # Smoke-check the unmodified release code with a throwaway, runner-only signature.
 keytool -genkeypair -noprompt -keystore "$RUNNER_TEMP/smoke.p12" -storetype PKCS12 \
     -alias smoke -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=Foldmail CI only' \

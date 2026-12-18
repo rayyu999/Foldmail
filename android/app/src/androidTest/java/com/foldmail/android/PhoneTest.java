@@ -603,7 +603,8 @@ public class PhoneTest {
         UiAutomation automation = inst.getUiAutomation();
         try (ActivityScenario<MainActivity> screen = ActivityScenario.launch(MainActivity.class)) {
             await(screen, "window.Foldmail?.snapshot().welcome");
-            assertTrue(target.getPackageManager().canRequestPackageInstalls());
+            assertTrue("Debug source is not authorized on the CI emulator",
+                    target.getPackageManager().canRequestPackageInstalls());
             com.chaquo.python.PyObject restore = Python.getInstance().getModule("device_fixture")
                     .callAttr("install_update", fixture.getAbsolutePath());
             try {
@@ -632,12 +633,12 @@ public class PhoneTest {
                     }
                     SystemClock.sleep(200);
                 }
-                assertTrue("Expected the system Update button, active package: " + active, confirmed);
-                android.util.Log.i("FoldmailTest", "Android displayed Update in " + active);
                 try (InputStream output = new android.os.ParcelFileDescriptor.AutoCloseInputStream(
                         automation.executeShellCommand("screencap -p /sdcard/foldmail-confirmation.png"))) {
                     assertEquals(-1, output.read());
                 }
+                assertTrue("Expected the system Update button, active package: " + active, confirmed);
+                android.util.Log.i("FoldmailTest", "Android displayed Update in " + active);
                 // Back only. Never press the system's Update button.
                 assertTrue(automation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK));
                 await(screen, button + "'立即安装')");
