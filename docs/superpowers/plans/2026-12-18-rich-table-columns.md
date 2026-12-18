@@ -20,3 +20,4 @@
 - Mac 的 WKWebView 和 [Windows 安装包的 WebView2](https://github.com/rayyu999/Foldmail/actions/runs/50324697241) 均验证了原生解析后的表头行数和单元格不换行属性。
 - [Android APK](https://github.com/rayyu999/Foldmail/actions/runs/50324706092) 首次运行在系统更新确认用例报告通过后以错误码 1 退出。日志未指明退出原因。同一提交重新运行后通过 Android 15 设备测试、系统更新确认和发布包启动检查。手机表格的行数通过 Chromium 窄屏用例验证。
 - 没有输入用户的原始邮件。本次保留测试分支和现有 0.3.5 正式版。
+- 表格修复与 Windows 更新下载修复随 [v0.3.6-beta.1 预发布版](https://github.com/rayyu999/Foldmail/releases/tag/v0.3.6-beta.1) 发布，对应提交 `b07ffd6`。预发布版不替换 0.3.5 正式版。Mac（构建号 11）、Windows（0.3.6.0）和 Android（版本代码 30410）包内均包含表格修复。
