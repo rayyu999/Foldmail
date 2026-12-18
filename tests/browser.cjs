@@ -1282,10 +1282,22 @@ function bridge(preset) {
           g.fillStyle = '#fff';
           g.fillText('NEW IN', 40, 110);
           window.__bridge.rich.images['rich:1'] = bitmap.toDataURL();
+          window.__bridge.rich.mails.rich.nodes.push({ tag: 'table',
+            attrs: { width: '720', cellpadding: '0', cellspacing: '0' }, children: [
+              { tag: 'tr', attrs: {}, children: [{ tag: 'td', attrs: { width: '720' }, children: [
+                { tag: 'div', attrs: { style: 'width:720px' }, children: ['固定宽度账单'] }] }] }] });
         });
         await desktop.locator('#rows .row-main').first().click();
         await desktop.waitForFunction(() => document.querySelector('.mail-rich')?.shadowRoot?.querySelector('.wrap img')?.naturalWidth === 600);
         assert.equal(await desktop.locator('.mail-rich h1').evaluate(el => getComputedStyle(el).color), 'rgb(31, 58, 95)');
+        // A fixed-width letter shrinks to the reading column instead of being clipped on the right.
+        const fit = await desktop.evaluate(() => {
+          const root = document.querySelector('.mail-rich').shadowRoot;
+          const box = root.querySelector('.fm-content');
+          return { client: box.clientWidth, scroll: box.scrollWidth,
+            width: root.querySelector('table[width="720"]').getBoundingClientRect().width };
+        });
+        assert.ok(fit.width <= fit.client && fit.scroll <= fit.client);
         assert.ok((await requests()).every(row => row.ref < 2 && !row.manual));
         if (process.env.CI) await desktop.screenshot({ path: platform + '-rich-mail-update.png' });
         await desktop.locator('#settingsBtn').click();

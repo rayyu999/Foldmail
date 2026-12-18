@@ -199,6 +199,15 @@
     if (session.note.textContent !== text) session.note.textContent = text;
   }
 
+  // 发件人固定宽度的表格超出阅读区时整体等比缩小，避免右侧被裁掉。
+  function fit(session) {
+    if (!session || !session.scopeEl || !session.container) return;
+    const width = session.container.clientWidth;
+    session.scopeEl.style.zoom = '';
+    const content = session.scopeEl.scrollWidth;
+    if (width > 0 && content > width) session.scopeEl.style.zoom = width / content;
+  }
+
   function load(session, image) {
     image.state = 'loading';
     const allowed = () => !image.remote || session.autoImages || session.manual;
@@ -208,6 +217,7 @@
       image.reason = reason;
       image.state = !allowed() ? 'idle' : reason ? 'failed' : 'done';
       if (image.state !== 'done') image.el.removeAttribute('src');
+      fit(session);
       requestAnimationFrame(scan);
     };
     request('mailImage', { accountId: session.message.accountId, id: session.message.id, view: session.view,
@@ -313,6 +323,8 @@
     container.className = 'fm-content';
     container.append(scopeEl);
     root.append(session.bar, container);
+    session.scopeEl = scopeEl;
+    session.container = container;
     container.addEventListener('scroll', scan, { passive: true });
     session.view = content.view;
     session.autoImages = content.autoImages !== false;
@@ -322,6 +334,7 @@
     if (parent) for (const node of [...parent.childNodes]) if (node !== session.host) node.remove();
     session.observer = new ResizeObserver(() => requestAnimationFrame(scan));
     for (const image of session.images) session.observer.observe(image.el);
+    fit(session);
     scan();
   }
 
@@ -364,7 +377,7 @@
   }
 
   document.getElementById('reader').addEventListener('scroll', scan, { passive: true });
-  window.addEventListener('resize', scan);
+  window.addEventListener('resize', () => { fit(active); scan(); });
   document.addEventListener('visibilitychange', scan);
   window.FoldmailRich = { open, close, scan, setAutoImages };
 })();
