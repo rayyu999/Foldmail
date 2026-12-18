@@ -231,6 +231,9 @@ class AndroidTest(unittest.TestCase):
         legacy.pop("readerSources", None)
         self.device.records[key] = json.dumps(legacy)
         self.reopen()
+        with patch.object(providers, "_api", side_effect=providers.ProviderError("offline")):
+            self.assertFalse(self.call("mailContent", **args)["rich"])
+            self.assertEqual(self.call("cached", accountId=key)["messages"][0]["body"], "Hello")
         with mail_server(route) as (requests, _):
             self.assertEqual(self.call("cached", accountId=key)["messages"][0]["body"], "Hello")
             self.assertEqual(len(requests), 0)
@@ -239,6 +242,73 @@ class AndroidTest(unittest.TestCase):
             self.reopen()
             self.assertTrue(self.call("mailContent", **args)["rich"])
             self.assertEqual(sum("/messages/mail-a?format=full" in p for p, _ in requests), 1)
+
+    def test_imap_rich_alternative_keeps_cid_and_checks_epoch_on_upgrade(self):
+        from email.message import EmailMessage
+        from unittest.mock import Mock
+        mail = EmailMessage()
+        mail.set_content("plain")
+        mail.add_alternative('<table><tr><td>发票<img src="cid:receipt"></td></tr></table>', subtype="html")
+        mail.get_payload()[1].add_related(base64.b64decode(self.png), maintype="image", subtype="png",
+                                         cid="<receipt>", filename="invoice.png")
+        key = self.connect(True)
+        imap = Mock()
+        imap.select.return_value = ("OK", [b"1"])
+        imap.response.return_value = ("UIDVALIDITY", [b"45"])
+        imap.uid.return_value = ("OK", [(b"1 (FLAGS ()", mail.as_bytes())])
+        with patch.object(providers, "_imap_login", return_value=imap), \
+                patch.object(providers, "_imap_page", return_value=([b"21"], None)):
+            self.call("inbox", accountId=key)
+            args = dict(accountId=key, id="45:21")
+            rich = self.call("mailContent", **args)
+            self.assertIn("发票", str(rich["nodes"]))
+            self.assertTrue(self.call("mailImage", **args, view=rich["view"], ref=0, manual=False)["dataUrl"])
+            self.bridge.service.session.accounts[key].reader_sources.clear()
+            imap.response.return_value = ("UIDVALIDITY", [b"46"])
+            self.assertFalse(self.call("mailContent", **args)["rich"])
+            self.assertEqual(imap.uid.call_count, 1)
+            imap.response.return_value = ("UIDVALIDITY", [b"45"])
+            self.assertTrue(self.call("mailContent", **args)["rich"])
+            self.assertIn("BODY.PEEK", imap.uid.call_args.args[2])
+
+    def test_graph_rich_content_uses_only_own_inline_attachment(self):
+        profile = dict(provider="outlook", email="me@example.org", refresh_token="secret")
+        key = self.bridge.service.session.connect(profile, {})["account"]["id"]
+        args = dict(accountId=key, id="msg/1")
+        item = dict(id="msg/1", body={"contentType": "html", "content": '<h1>账单</h1><img src="cid:invoice">'})
+        with patch.object(providers, "_api", return_value={"value": [item]}) as api:
+            self.call("inbox", accountId=key)
+            rich = self.call("mailContent", **args)
+            self.assertEqual(api.call_count, 1)
+            self.assertIn("账单", str(rich["nodes"]))
+            api.return_value = {"value": [{"contentId": "invoice", "isInline": True,
+                                           "contentType": "image/png", "contentBytes": self.png}]}
+            self.assertTrue(self.call("mailImage", **args, view=rich["view"], ref=0, manual=False)["dataUrl"])
+            self.assertIn("/me/messages/msg%2F1/attachments", api.call_args.args[2])
+
+    def test_reader_rechecks_ownership_after_loading_and_drops_evicted_sources(self):
+        args, _ = self.rich_gmail()
+        key = args["accountId"]
+        rich = self.call("mailContent", **args)
+        def switch(_):
+            self.call("mailContent", **args)
+            return base64.b64decode(self.png)
+        with patch("mail_images.fetch_remote", side_effect=switch):
+            self.assertFalse(self.call("mailImage", **args, view=rich["view"], ref=1, manual=False)["dataUrl"])
+        box = self.bridge.service.session.accounts[key]
+        self.assertIn("mail-a", box.reader_sources)
+        box.merge(providers.InboxPage([], None, source="gmail"), False)
+        self.assertFalse(box.reader_sources)
+
+    def test_plain_mail_is_not_refetched_on_each_open(self):
+        profile = dict(provider="outlook", email="me@example.org", refresh_token="secret")
+        key = self.bridge.service.session.connect(profile, {})["account"]["id"]
+        item = dict(id="plain", body={"contentType": "text", "content": "Only text"})
+        with patch.object(providers, "_api", return_value={"value": [item]}) as api:
+            self.call("inbox", accountId=key)
+            for _ in range(2):
+                self.assertFalse(self.call("mailContent", accountId=key, id="plain")["rich"])
+            self.assertEqual(api.call_count, 1)
 
     def test_google_native_login_and_silent_restore(self):
         self.assertTrue(self.call("session")["oauth"]["gmail"])
