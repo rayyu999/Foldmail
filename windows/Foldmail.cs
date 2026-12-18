@@ -14,7 +14,7 @@ using Microsoft.Web.WebView2.WinForms;
 
 [assembly: AssemblyTitle("Foldmail")]
 [assembly: AssemblyProduct("Foldmail")]
-[assembly: AssemblyVersion("0.3.5.0")]
+[assembly: AssemblyVersion("0.3.6.0")]
 
 internal sealed class Foldmail : Form
 {

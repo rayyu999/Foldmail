@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HOST = ROOT / "windows"
 DIST = ROOT / "dist"
 BUNDLE = DIST / "Foldmail"
-INSTALLER = DIST / "Foldmail-0.3.5-Windows-x64-Setup.exe"
+INSTALLER = DIST / "Foldmail-0.3.6-Windows-x64-Setup.exe"
 COMPONENTS = {
     "python.zip": (
         "https://www.python.org/ftp/python/3.14.11/python-3.14.11-embed-amd64.zip",

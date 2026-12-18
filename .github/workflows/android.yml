@@ -52,7 +52,7 @@ jobs:
       - name: Prepare APK for offline signing
         run: |
           mkdir -p ../dist
-          cp app/build/outputs/apk/release/app-release-unsigned.apk ../dist/Foldmail-0.3.5-Android-unsigned.apk
+          cp app/build/outputs/apk/release/app-release-unsigned.apk ../dist/Foldmail-0.3.6-beta.1-Android-unsigned.apk
           cd ../dist
           sha256sum *.apk > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
