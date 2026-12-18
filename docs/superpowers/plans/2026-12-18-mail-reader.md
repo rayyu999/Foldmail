@@ -2,7 +2,7 @@
 
 > 使用 superpowers:executing-plans 在当前会话内执行。
 
-**目标** 去掉“真实邮箱”标签，恢复可读的邮件正文。
+**目标** 去掉“真实邮箱”标签，恢复可读的邮件正文，按需加载历史收件箱。
 
 **架构** Python 提取安全段落和链接。前端用固定元素渲染。旧缓存和纯文本在显示时识别链接，不改写原始邮件。双端复用同一代码。
 
@@ -28,7 +28,14 @@
 - [ ] 修改 `providers.py`，对 Graph 请求 HTML。提取有限的正文段落、强调和链接。在 `app.py` 和缓存路径保留可选的 `bodyBlocks`。
 - [ ] 在 `public/index.html`、`public/ui.js`、`public/style.css` 和 `public/mail-body.js` 实现安全阅读、地址去重及示例提示。修改 `desktop/service.py` 校验用户确认打开的邮件链接。
 
-### Task 2: 双端验证
+### Task 2: 分页读取
+
+- [ ] 在服务商、桌面、本机服务、数据层和浏览器用例中覆盖翻页、去重、失败重试、多账号、离线恢复及无下一页时停止。先检查远程失败结果。
+- [ ] 在 `providers.py` 分别处理 Graph、Gmail 和 IMAP 的下一页。限制 Graph 地址来源。检查 IMAP 的 UIDVALIDITY。
+- [ ] 在 `app.py` 和 `desktop/mailbox.py` 按账号管理进度和合并结果。避免每次翻页都向界面发送全部历史。保留原有缓存。
+- [ ] 在 `public/store.js`、`public/ui.js`、`public/style.css` 和 `public/accounts.js` 补充滚动加载和手动加载，更新范围说明。
+
+### Task 3: 双端验证
 
 - [ ] 更新说明与安装包版本。通过远程 CI 检查 Python、Chromium、macOS 和 Windows。核对两端安装包内容和校验值。
 - [ ] 对照规格复核阅读流程。交付 0.3.4 测试包，保留旧版本。记录未用真实邮箱测试的限制。
