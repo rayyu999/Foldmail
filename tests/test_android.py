@@ -1,4 +1,5 @@
 """Synthetic device storage, account records and OAuth callbacks only."""
+import base64
 import json
 import os
 import sys
@@ -29,6 +30,8 @@ class Device:
     def __init__(self):
         self.records = {}
         self.paused = False
+        self.images = True
+        self.visible = True
         self.urls = []
         self.cancelled = False
         self.preview = False
@@ -59,6 +62,15 @@ class Device:
 
     def openUrl(self, url):
         self.urls.append(url)
+
+    def autoImages(self):
+        return self.images
+
+    def setAutoImages(self, enabled):
+        self.images = enabled
+
+    def readerVisible(self):
+        return self.visible
 
     def autoReceive(self):
         return not self.paused
@@ -134,6 +146,99 @@ class AndroidTest(unittest.TestCase):
         self.bridge.close()
         self.bridge = AndroidBridge(self.device)
         return self.call("session")
+
+    png = "iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAIAAABvFaqvAAAAH0lEQVR4nGNQbrxLFcQwatCoQaMGjRo0atCoQQNvEABE9WJut8E4qgAAAABJRU5ErkJggg=="
+
+    def rich_gmail(self):
+        self.device.googleToken = lambda *args: json.dumps({"email": "me@example.org", "token": "private-auth"})
+        html = ('<table><tr><td style="background-color:#af531d"><h2>图文周刊</h2>'
+                '<a href="https://shop.example.org/view">阅读原文</a>'
+                '<img src="cid:logo" alt="商标"><img src="https://img.example.org/photo.png">'
+                '<img width="1" height="1" src="https://img.example.org/beacon"></td></tr></table>')
+        encoded = base64.urlsafe_b64encode(html.encode()).decode()
+        def route(path, auth):
+            if path.endswith("/profile"):
+                return {"emailAddress": "me@example.org"}
+            if "/messages?" in path:
+                return {"messages": [{"id": "mail-a"}]}
+            if "/attachments/" in path:
+                self.assertTrue(path.endswith("/messages/mail-a/attachments/asset-id"))
+                self.assertEqual(auth, "Bearer private-auth")
+                return {"data": self.png, "size": len(base64.urlsafe_b64decode(self.png))}
+            return {"id": "mail-a", "labelIds": ["INBOX"], "internalDate": "1797573600000",
+                    "payload": {"mimeType": "multipart/related", "parts": [
+                        {"mimeType": "text/plain", "body": {"data": "SGVsbG8="}},
+                        {"mimeType": "text/html", "body": {"data": encoded}},
+                        {"mimeType": "image/png", "filename": "logo.png",
+                         "headers": [{"name": "Content-ID", "value": "<logo>"}],
+                         "body": {"attachmentId": "asset-id"}}]}}
+        with mail_server(route) as (requests, _):
+            key = self.call("oauth", provider="gmail", remember=True)["account"]["id"]
+            inbox = self.call("inbox", accountId=key)
+            self.assertEqual(inbox["messages"][0]["body"], "Hello")
+            self.assertNotIn("img.example.org", str(inbox))
+            self.assertFalse(any("/attachments/" in p for p, _ in requests))
+        return {"accountId": key, "id": "mail-a"}, route
+
+    def test_open_rich_gmail_offline_with_bound_images_and_links(self):
+        args, route = self.rich_gmail()
+        self.reopen()
+        with patch.object(providers, "_api", side_effect=AssertionError("use protected cache")):
+            rich = self.call("mailContent", **args)
+        self.assertTrue(rich["rich"] and rich["autoImages"])
+        self.assertIn("图文周刊", str(rich["nodes"]))
+        for private in ("asset-id", "private-auth", "img.example.org", "beacon"):
+            self.assertNotIn(private, str(rich))
+        self.call("openMailLink", **args, url="https://shop.example.org/view")
+        self.assertEqual(self.device.urls, ["https://shop.example.org/view"])
+        with mail_server(route):
+            image = self.call("mailImage", **args, view=rich["view"], ref=0, manual=False)
+        self.assertTrue(image["dataUrl"].startswith("data:image/png;base64,"))
+        self.assertNotIn("private-auth", str(self.device.records))
+
+    def test_external_image_policy_blocks_forged_stale_and_background_requests(self):
+        args, _ = self.rich_gmail()
+        self.assertTrue(self.call("imageSettings")["autoImages"])
+        self.call("setImageSettings", autoImages=False)
+        self.reopen()
+        first = self.call("mailContent", **args)
+        second = self.call("mailContent", **args)
+        self.assertFalse(second["autoImages"])
+        photo = dict(args, view=second["view"], ref=1, manual=False)
+        with patch("mail_images.fetch_remote", return_value=base64.urlsafe_b64decode(self.png)) as fetch:
+            self.assertFalse(self.call("mailImage", **photo)["dataUrl"])
+            for extra in ({"ref": -1}, {"ref": True}, {"ref": 2}, {"url": "https://evil.example"},
+                          {"id": "other"}, {"view": first["view"]}, {"accountId": "other"}):
+                data = dict(photo, manual=True)
+                data.update(extra)
+                packet = dict(id=11, method="mailImage", data=data)
+                _, result, error = json.loads(self.bridge.reply(json.dumps(packet)))
+                self.assertTrue(error or not result.get("dataUrl"))
+            self.device.visible = False
+            self.assertFalse(self.call("mailImage", **dict(photo, manual=True))["dataUrl"])
+            self.device.visible = True
+            fetch.assert_not_called()
+            self.assertTrue(self.call("mailImage", **dict(photo, manual=True))["dataUrl"])
+            fetch.assert_called_once_with("https://img.example.org/photo.png")
+            self.call("disconnect", accountId=args["accountId"])
+            reply = self.bridge.reply(json.dumps(dict(id=1, method="mailImage", data=dict(photo, manual=True))))
+            self.assertNotIn("data:image", reply)
+
+    def test_legacy_mail_refetches_only_selected_gmail_then_uses_cache(self):
+        args, route = self.rich_gmail()
+        key = args["accountId"]
+        legacy = json.loads(self.device.records[key])
+        legacy.pop("readerSources", None)
+        self.device.records[key] = json.dumps(legacy)
+        self.reopen()
+        with mail_server(route) as (requests, _):
+            self.assertEqual(self.call("cached", accountId=key)["messages"][0]["body"], "Hello")
+            self.assertEqual(len(requests), 0)
+            self.assertTrue(self.call("mailContent", **args)["rich"])
+            self.assertEqual(sum("/messages/mail-a?format=full" in p for p, _ in requests), 1)
+            self.reopen()
+            self.assertTrue(self.call("mailContent", **args)["rich"])
+            self.assertEqual(sum("/messages/mail-a?format=full" in p for p, _ in requests), 1)
 
     def test_google_native_login_and_silent_restore(self):
         self.assertTrue(self.call("session")["oauth"]["gmail"])
