@@ -251,6 +251,28 @@ class AndroidTest(unittest.TestCase):
             self.assertTrue(wrap.call_args.args[0].check_hostname)
             dns.assert_not_called()
 
+    def test_leaving_during_dns_or_redirect_stops_the_next_connection(self):
+        args, _ = self.rich_gmail()
+        for stage in ("dns", "redirect"):
+            self.device.visible = True
+            photo = dict(args, view=self.call("mailContent", **args)["view"], ref=1, manual=False)
+
+            def lookup(*args, **kwargs):
+                if stage == "dns":
+                    self.device.visible = False
+                return [address("93.184.216.34")]
+
+            def redirect(*args, **kwargs):
+                self.call("closeMailContent", view=photo["view"])
+                return server(status=302, headers="Location: https://cdn.example.org/next.png\r\n")
+
+            with self.subTest(stage=stage), patch("socket.getaddrinfo", side_effect=lookup) as dns, \
+                    patch("socket.socket") as tcp, patch("ssl.SSLContext.wrap_socket", side_effect=redirect):
+                tcp.return_value.__enter__.return_value = tcp.return_value
+                self.assertEqual(self.call("mailImage", **photo), {"dataUrl": ""})
+                self.assertEqual(dns.call_count, 1)
+                self.assertEqual(tcp.return_value.connect.call_count, int(stage == "redirect"))
+
     def test_android_image_failures_are_categorized_without_network_details(self):
         args, _ = self.rich_gmail()
         photo = dict(args, view=self.call("mailContent", **args)["view"], ref=1, manual=False)

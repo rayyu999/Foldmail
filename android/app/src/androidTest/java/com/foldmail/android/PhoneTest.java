@@ -403,6 +403,7 @@ public class PhoneTest {
                 assertEquals("true", js(screen, remote + ".src.startsWith('data:image/jpeg;base64,')"));
                 assertEquals("true", js(screen, "Foldmail.snapshot().messages[0].body === 'Hello'"));
                 UiAutomation ui = InstrumentationRegistry.getInstrumentation().getUiAutomation();
+                clearLauncherDialog(ui);
                 try (InputStream capture = new android.os.ParcelFileDescriptor.AutoCloseInputStream(
                         ui.executeShellCommand("screencap -p /sdcard/foldmail-remote-image.png"))) {
                     assertEquals(-1, capture.read());
@@ -653,6 +654,26 @@ public class PhoneTest {
         }
     }
 
+    // A cold CI emulator can leave Pixel Launcher's ANR over every activity.
+    // Never dismiss errors from Foldmail, the installer, or any other package.
+    private void clearLauncherDialog(UiAutomation automation) {
+        AccessibilityNodeInfo root = automation.getRootInActiveWindow();
+        if (root == null || !"android".equals(String.valueOf(root.getPackageName()))) return;
+        for (AccessibilityNodeInfo title : root.findAccessibilityNodeInfosByText("Pixel Launcher")) {
+            String message = String.valueOf(title.getText()).replace('’', '\'');
+            if (!"Pixel Launcher isn't responding".equals(message)) continue;
+            for (AccessibilityNodeInfo button : root.findAccessibilityNodeInfosByText("Close app")) {
+                if (!"Close app".equals(String.valueOf(button.getText()))) continue;
+                while (button != null && !button.isClickable()) button = button.getParent();
+                if (button != null && button.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    android.util.Log.i("FoldmailTest", "Closed unresponsive Pixel Launcher on CI emulator");
+                    SystemClock.sleep(500);
+                }
+                return;
+            }
+        }
+    }
+
     private boolean updateButton(AccessibilityNodeInfo node) {
         if (node == null) return false;
         String text = String.valueOf(node.getText());
@@ -695,6 +716,7 @@ public class PhoneTest {
                 String active = "";
                 boolean confirmed = false;
                 while (SystemClock.elapsedRealtime() < deadline) {
+                    clearLauncherDialog(automation);
                     AccessibilityNodeInfo root = automation.getRootInActiveWindow();
                     if (root != null) {
                         active = String.valueOf(root.getPackageName());
