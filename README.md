@@ -2,13 +2,13 @@
 
 Foldmail 支持 Android、Windows 和 macOS。你可以在一个收件箱中收取、搜索和回复多个账号的邮件。
 
-**[0.3.4 正式版](https://github.com/rayyu999/Foldmail/releases/tag/v0.3.4)** · [Android APK](https://github.com/rayyu999/Foldmail/releases/download/v0.3.4/Foldmail-0.3.4-Android.apk) · [Mac DMG](https://github.com/rayyu999/Foldmail/releases/download/v0.3.4/Foldmail-0.3.4-macOS-arm64.dmg) · [Windows 安装包](https://github.com/rayyu999/Foldmail/releases/download/v0.3.4/Foldmail-0.3.4-Windows-x64-Setup.exe) · [SHA-256 校验值](https://github.com/rayyu999/Foldmail/releases/download/v0.3.4/SHA256SUMS.txt)
+**[0.3.5 正式版](https://github.com/rayyu999/Foldmail/releases/tag/v0.3.5)** · [Android APK](https://github.com/rayyu999/Foldmail/releases/download/v0.3.5/Foldmail-0.3.5-Android.apk) · [Mac DMG](https://github.com/rayyu999/Foldmail/releases/download/v0.3.5/Foldmail-0.3.5-macOS-arm64.dmg) · [Windows 安装包](https://github.com/rayyu999/Foldmail/releases/download/v0.3.5/Foldmail-0.3.5-Windows-x64-Setup.exe) · [SHA-256 校验值](https://github.com/rayyu999/Foldmail/releases/download/v0.3.5/SHA256SUMS.txt)
 
 ## Android 安装
 
 Android 版适用于 Android 8.0 及以上的 64 位 ARM 手机和 x86_64 模拟器。请使用最新版 Android System WebView 或 Chrome。手机可以直接收发邮件，无需连接电脑。
 
-1. 在手机上下载 APK。核对来源和校验值后，点浏览器的下载完成通知，按系统提示安装。从旧版升级时，请先保存草稿，再点「更新」。0.3.4 沿用 beta.7 的测试签名。请勿卸载旧版，以免删除本机账号和邮件。
+1. 在手机上下载 APK。核对来源和校验值后，点浏览器的下载完成通知，按系统提示安装。从旧版升级时，请先保存草稿，再点「更新」。0.3.5 沿用 0.3.4 的测试签名。请勿卸载旧版，以免删除本机账号和邮件。
 2. 打开 Foldmail。选择 Outlook，点击“使用 Microsoft 继续”。完成浏览器授权后切回应用。在 0.3.4-beta.3 及以上版本中，选择 Gmail，点击“使用 Google 继续”，选择设备上的 Google 账号。没有 Google Play 服务时，可改用应用专用密码。QQ、网易 163 和 iCloud 的接入方式见下表。
 3. 点击左上角菜单切换账号。向下滚动加载更早的邮件。系统返回手势可退出阅读、关闭侧栏或返回编辑。发送前请核对收件人。应用仅在前台自动收信，暂不支持后台推送。
 4. 记住账号后，应用使用 Android Keystore 中的密钥加密凭据、邮件和本地标记。关闭临时会话或由系统结束进程后，临时账号需要重新连接。卸载会删除应用中的本机数据，不会删除服务商中的邮件。
@@ -17,7 +17,7 @@ Android 版适用于 Android 8.0 及以上的 64 位 ARM 手机和 x86_64 模拟
 
 Windows 版支持 Windows 10 22H2 和 Windows 11 的 x64 电脑。应用使用 .NET Framework 4.8 和 Microsoft Edge WebView2。无需安装 Python。
 
-1. 如已安装旧版，请先保存草稿并退出 Foldmail。运行 [Foldmail-0.3.4-Windows-x64-Setup.exe](https://github.com/rayyu999/Foldmail/releases/download/v0.3.4/Foldmail-0.3.4-Windows-x64-Setup.exe)。安装程序仅为当前用户安装。安装包未使用发布者证书签名。Windows 可能显示“未知发布者”提示，请先核对安装包来源。
+1. 如已安装旧版，请先保存草稿并退出 Foldmail。运行 [Foldmail-0.3.5-Windows-x64-Setup.exe](https://github.com/rayyu999/Foldmail/releases/download/v0.3.5/Foldmail-0.3.5-Windows-x64-Setup.exe)。安装程序仅为当前用户安装。安装包未使用发布者证书签名。Windows 可能显示“未知发布者”提示，请先核对安装包来源。
 2. 从开始菜单打开 **Foldmail**。如果电脑缺少 WebView2，请安装 Microsoft 提供的 [Evergreen WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/#download)，再打开应用。
 3. 选择邮箱服务商，或点击“体验示例收件箱”。按 Ctrl+N 写信、Ctrl+F 搜索、Ctrl+R 收信、Ctrl+逗号管理账号。窗口标题中的数字表示未读邮件数。
 4. 勾选记住账号后，应用通过当前用户的 Windows 数据保护 API（DPAPI）加密每个邮箱的授权信息、缓存和标记。数据保存在 `%LOCALAPPDATA%\Foldmail\Mailboxes`。临时账号在退出时清除。
@@ -25,7 +25,7 @@ Windows 版支持 Windows 10 22H2 和 Windows 11 的 x64 电脑。应用使用 .
 
 ## Mac 安装
 
-[下载 Mac DMG](https://github.com/rayyu999/Foldmail/releases/download/v0.3.4/Foldmail-0.3.4-macOS-arm64.dmg) · [备用 ZIP](https://github.com/rayyu999/Foldmail/releases/download/v0.3.4/Foldmail-0.3.4-macOS-arm64.zip)
+[下载 Mac DMG](https://github.com/rayyu999/Foldmail/releases/download/v0.3.5/Foldmail-0.3.5-macOS-arm64.dmg) · [备用 ZIP](https://github.com/rayyu999/Foldmail/releases/download/v0.3.5/Foldmail-0.3.5-macOS-arm64.zip)
 
 适用于 Apple 芯片和 macOS 13 或更高版本。应用使用临时签名，未经 Apple 公证。macOS 可能阻止首次打开。请先确认下载来源。
 
@@ -47,7 +47,7 @@ Windows 版支持 Windows 10 22H2 和 Windows 11 的 x64 电脑。应用使用 .
 
 部分 VPN 会给图片域名分配虚拟地址。Android 会检查当前 VPN。Mac 和 Windows 会核对系统路由，并将图片连接绑定到已确认的隧道接口。核对虚拟地址时，应用会查询固定的 GitHub 域名。支持常见的 `198.18.0.0/15` 地址池。自定义地址池或仅设置 HTTP 代理时，部分图片仍可能无法显示。
 
-仅加载公开 HTTPS 地址的外部位图。每封最多处理 64 张图片。每张最多 3 MiB 和 1600 万像素。应用阻止邮件脚本、表单和嵌入网页。应用不加载远程字体、SVG 或 CSS 背景图。复杂版面可能与原邮件有差异。打开链接前，请核对域名和完整地址。
+仅加载公开 HTTPS 地址的外部位图。每封最多处理 64 张图片。每张最多 3 MiB 和 1600 万像素。应用阻止邮件脚本、表单和嵌入网页。应用不加载远程字体、SVG 或 CSS 背景图。复杂版面可能与原邮件有差异。固定宽度的邮件超出阅读区时会整体等比缩小到阅读区宽度，不会在右侧被裁切。打开链接前，请核对域名和完整地址。
 
 ## 检查更新
 
