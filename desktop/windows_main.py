@@ -94,7 +94,7 @@ class Bridge:
                 try:
                     result = self.service.request(method, data)
                 finally:
-                    if method == "oauth" and self.control is not None:
+                    if method in ("oauth", "transferLogin") and self.control is not None:
                         self.control("#activate")
                 if method == "reloadConfiguration":
                     self.config_warning = ""
@@ -139,6 +139,8 @@ def serve(bridge, source, output):
                 continue
             if raw in ("#window:hidden", "#window:visible"):
                 bridge.service.reader.device.visible = raw == "#window:visible"
+                if raw == "#window:hidden":
+                    bridge.service.transfer.hide()
                 continue
             slots.acquire()
             threading.Thread(target=process, args=(raw,), daemon=True).start()

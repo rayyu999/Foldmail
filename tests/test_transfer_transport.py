@@ -19,7 +19,7 @@ LOOPBACK = "127.0.0.1"
 
 
 def invitation(address="192.168.10.129", port="54321", direction="send"):
-    return "|".join(("FOLDMAIL1", address, port, direction, "a" * 64, "b" * 64))
+    return ":".join(("FOLDMAIL1", address, port, direction, "a" * 64, "b" * 64))
 
 
 class NetworkPolicyTests(unittest.TestCase):
@@ -110,7 +110,7 @@ class SessionTests(unittest.TestCase):
         self.addCleanup(self.server.close)
         self.addCleanup(self.client.close)
         self.invite = self.server.host(LOOPBACK, "send")
-        self.port = int(self.invite.split("|")[2])
+        self.port = int(self.invite.split(":")[2])
 
     def pair(self):
         accepted = self.pool.submit(self.server.accept)
@@ -135,27 +135,27 @@ class SessionTests(unittest.TestCase):
 
     def test_wrong_fingerprint_aborts_before_writing_the_nonce(self):
         accepted = self.pool.submit(self.server.accept)
-        fields = self.invite.split("|")
+        fields = self.invite.split(":")
         fields[4] = "0" * 64
         with patch.object(lan, "_encode", wraps=lan._encode) as encode:
             with self.assertRaises(OSError):
-                self.client.join("|".join(fields), "receive")
+                self.client.join(":".join(fields), "receive")
             with self.assertRaises(OSError):
                 accepted.result(timeout=5)
             encode.assert_not_called()
         self.assert_listener_closed()
 
     def test_wrong_token_and_tampered_direction_fail_on_the_listener(self):
-        fields = self.invite.split("|")
+        fields = self.invite.split(":")
         fields[5] = "0" * 64
-        self.reject_pair("|".join(fields), "receive")
+        self.reject_pair(":".join(fields), "receive")
         self.server = lan.Transport()
         self.addCleanup(self.server.close)
         self.client = lan.Transport()
         self.addCleanup(self.client.close)
         self.invite = self.server.host(LOOPBACK, "receive")
-        self.port = int(self.invite.split("|")[2])
-        self.reject_pair(self.invite.replace("|receive|", "|send|"), "receive")
+        self.port = int(self.invite.split(":")[2])
+        self.reject_pair(self.invite.replace(":receive:", ":send:"), "receive")
 
     def reject_pair(self, invite, direction):
         accepted = self.pool.submit(self.server.accept)
