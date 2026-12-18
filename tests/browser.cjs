@@ -112,8 +112,14 @@ function bridge(preset) {
     downloadUpdate: ({ version }) => {
       if (state.updates.downloadError) throw new Error(state.updates.downloadError);
       if (version !== state.updates.check.version) throw new Error('下载的版本与上次检查不一致，请重新检查。');
+      if (platform === 'windows') return { status: 'downloading', id: ++state.serial, received: 0 };
       return { ...state.updates.download };
     },
+    downloadStatus: ({ id }) => {
+      if (state.updates.stalled) throw new Error('下载超时，请重试。');
+      return state.updates.finish ? state.updates.download : { status: 'downloading', id, received: 3145728 };
+    },
+    cancelDownload: () => ({ status: 'cancelled' }),
     installUpdate: () => {
       if (state.updates.installError) throw new Error(state.updates.installError);
       return { ...state.updates.install };
@@ -1385,6 +1391,45 @@ function bridge(preset) {
     const noMacCopy = async (locator) => {
       assert.doesNotMatch(await locator.innerText(), /Mac|钥匙串|Foldmail\.app/);
     };
+
+    {
+      const { page: app, pageErrors, outside, calls } = await openWindows();
+      await app.evaluate(() => {
+        const filename = 'Foldmail-0.3.5-Windows-x64-Setup.exe';
+        Object.assign(window.__bridge.updates.check, { filename, size: 12582912 });
+        Object.assign(window.__bridge.updates, { version: '0.3.4', channel: 'preview', prerelease: false,
+          download: { status: 'saved', filename, location: '下载目录' } });
+      });
+      const settings = app.locator('#updateSettings');
+      const action = name => settings.getByRole('button', { name, exact: true });
+      await app.locator('#welcomeSettings').click();
+      await action('检查更新').click();
+      await action('下载更新').click();
+      await shown(app, /25%/);
+      assert.match(await settings.innerText(), /3\.0 MB.*12\.0 MB/);
+      assert.ok(await action('正式版').isDisabled());
+      assert.equal(await action('下载更新').count(), 0);
+      if (process.env.CI) await settings.screenshot({ path: 'windows-downloading-update.png' });
+      await action('关闭').click();
+      await settings.waitFor({ state: 'detached' });
+      await app.locator('#welcomeSettings').click();
+      await shown(app, /25%/);
+      await action('前往 GitHub 发布页').click();
+      await action('取消下载').click();
+      await shown(app, /已取消下载/);
+      assert.deepEqual((await calls()).filter(c => c.method === 'cancelDownload').map(c => c.data), [{ id: 1 }]);
+      assert.deepEqual((await calls()).filter(c => c.method === 'openReleases').map(c => c.data), [{}]);
+      await app.evaluate(() => { window.__bridge.updates.stalled = true; });
+      await action('重试').click();
+      await shown(app, /下载超时/);
+      await app.evaluate(() => { Object.assign(window.__bridge.updates, { stalled: false, finish: true }); });
+      await action('重试').click();
+      await shown(app, /下载完成/);
+      assert.match(await settings.innerText(), /Windows-x64-Setup\.exe/);
+      assert.equal((await calls()).filter(c => c.method === 'downloadUpdate').length, 3);
+      assert.deepEqual([pageErrors, outside], [[], []]);
+      await app.close();
+    }
 
     // Welcome page, Windows wording, connection, keyboard shortcuts and account settings.
     {

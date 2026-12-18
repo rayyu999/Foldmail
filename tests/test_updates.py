@@ -448,6 +448,39 @@ class UpdatesTest(unittest.TestCase):
         self.assertEqual(self.http.requests[0][0], "objects.githubusercontent.com")
         self.assert_network_closed()
 
+    def test_slow_download_reports_short_reads_before_the_full_buffer_arrives(self):
+        class Trickle(FakeResponse):
+            def read1(self, amount):
+                return super().read(2)
+
+            def read(self, amount):
+                raise AssertionError("waiting for 64 KiB hides small bursts")
+
+        self.http.responses.append(Trickle(body=b"abcde"))
+        sizes = []
+        stream = io.BytesIO()
+        updates.download(self.make_asset(b"abcde"), stream, lambda: False, progress=sizes.append)
+        self.assertEqual(sizes, [2, 4, 5])
+        self.assertEqual(stream.getvalue(), b"abcde")
+        self.assert_network_closed()
+
+    def test_late_network_read_cannot_write_or_report_after_timeout(self):
+        now = [0]
+
+        class Late(FakeResponse):
+            def read1(self, amount):
+                now[0] = updates.DOWNLOAD_LIMIT + 1
+                return super().read(amount)
+
+        self.http.responses.append(Late(body=b"abc"))
+        sizes = []
+        stream = io.BytesIO()
+        with patch.object(updates.time, "monotonic", side_effect=lambda: now[0]):
+            with self.assertRaisesRegex(updates.UpdateError, "超时"):
+                updates.download(self.make_asset(b"abc"), stream, lambda: False, progress=sizes.append)
+        self.assertEqual((sizes, stream.getvalue()), ([], b""))
+        self.assert_network_closed()
+
     def test_download_rejects_invalid_asset_or_untrusted_start_url(self):
         stream = io.BytesIO()
         bad_assets = [

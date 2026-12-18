@@ -1,6 +1,8 @@
 """The native update bridge takes no URLs, file paths or mailbox credentials."""
+import hashlib
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -9,6 +11,107 @@ import app
 from desktop import updates, update_service
 from desktop.service import DesktopService
 from desktop.version import REPOSITORY, VERSION
+
+
+class WindowsDownloadTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.folder = Path(self.temp.name)
+        self.started = threading.Event()
+        self.resume = threading.Event()
+        self.closed = threading.Event()
+        self.opened = []
+        self.jobs = []
+        self.service = update_service.UpdateService("windows", None, self.opened.append, None, self.closed.is_set)
+        self.request = self.service.request
+        self.name = "Foldmail-1.0.0-Windows-x64-Setup.exe"
+        url = f"https://github.com/{REPOSITORY}/releases/download/v1.0.0/{self.name}"
+        self.asset = updates.Asset(self.name, 6, url, hashlib.sha256(b"abcdef").hexdigest())
+        release = updates.Release("1.0.0", "v1.0.0", False, True, self.asset)
+        with patch.object(updates, "check", return_value=release):
+            self.request("checkUpdates", {})
+        self.attempt = 0
+        for target, attr, kwargs in [
+                (update_service, "_downloads", dict(return_value=self.folder)),
+                (update_service, "_mark_download", {}),
+                (updates, "_send", dict(side_effect=self.send))]:
+            patcher = patch.object(target, attr, **kwargs)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.addCleanup(self.drain)
+
+    def send(self, *args):
+        self.attempt += 1
+        response = Mock(status=200)
+        response.getheader.return_value = "6"
+        response.read.side_effect = [b"abcdef", b""]
+
+        def chunks():
+            yield b"ab"
+            self.started.set()
+            if not self.resume.wait(5):
+                raise TimeoutError()
+            yield b"cdef"
+            yield b""
+
+        response.read1.side_effect = chunks() if self.attempt == 1 else [b"abcdef", b""]
+        return Mock(), response
+
+    def drain(self):
+        self.resume.set()
+        for job in self.jobs:
+            job.join(5)
+            self.assertFalse(job.is_alive())
+
+    def start(self):
+        info = self.request("downloadUpdate", {"version": "1.0.0"})
+        self.assertEqual(info["status"], "downloading")
+        self.jobs.append(self.service.job)
+        return {"id": info["id"]}
+
+    def test_progress_cancel_retry_and_late_completion_are_isolated(self):
+        first = self.start()
+        self.assertTrue(self.started.wait(3))
+        self.assertEqual(self.request("downloadStatus", first)["received"], 2)
+        self.request("openReleases", {})
+        self.assertEqual(self.opened, [f"https://github.com/{REPOSITORY}/releases/tag/v1.0.0"])
+        for method, data in [("downloadUpdate", {"version": "1.0.0"}), ("checkUpdates", {}),
+                             ("setUpdateChannel", {"channel": "preview"}), ("cancelDownload", {"id": True}),
+                             ("downloadStatus", dict(first, url="https://example.invalid"))]:
+            with self.assertRaises(app.RequestError):
+                self.request(method, data)
+        self.assertEqual(self.request("cancelDownload", first)["status"], "cancelled")
+        second = self.start()
+        self.assertNotEqual(first, second)
+        with self.assertRaises(app.RequestError):
+            self.request("cancelDownload", first)
+        self.drain()
+        self.assertEqual(self.request("downloadStatus", second)["status"], "saved")
+        self.assertEqual(list(self.folder.iterdir()), [self.folder / self.name])
+        self.assertEqual((self.folder / self.name).read_bytes(), b"abcdef")
+        with self.assertRaises(app.RequestError):
+            self.request("downloadUpdate", {"version": "1.0.0"})
+
+    def test_no_progress_times_out_even_while_read_is_blocked(self):
+        with patch.object(update_service.time, "monotonic", return_value=10) as clock:
+            first = self.start()
+            self.assertTrue(self.started.wait(3))
+            clock.return_value = 41
+            with self.assertRaisesRegex(app.RequestError, "超时"):
+                self.request("downloadStatus", first)
+            self.drain()
+        self.assertEqual(list(self.folder.iterdir()), [])
+        second = self.start()
+        self.drain()
+        self.assertEqual(self.request("downloadStatus", second)["status"], "saved")
+
+    def test_closing_application_cannot_publish_a_late_download(self):
+        self.start()
+        self.assertTrue(self.started.wait(3))
+        self.closed.set()
+        self.drain()
+        self.assertEqual(list(self.folder.iterdir()), [])
 
 
 class Preferences(dict):
