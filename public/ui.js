@@ -788,7 +788,7 @@
       else if (state.sideOpen) setSide(false);
       else if (state.mobile && state.page === 'read') $('backBtn').click();
       else if (state.q) clearSearch();
-      else if (state.demo && !F.settings().real.length) F.showDemo(false);
+      else if (F.snapshot().demo && !F.settings().real.length) F.showDemo(false);
       else return false;
       return true;
     };

@@ -38,7 +38,11 @@ public class PhoneTest {
             if ("true".equals(js(screen, "!!(" + check + ")"))) return;
             SystemClock.sleep(200);
         } while (SystemClock.elapsedRealtime() < end);
-        fail("Phone state not reached: " + check);
+        if (Python.isStarted()) Python.getInstance().getModule("android_backend");
+        String state = js(screen, "[document.readyState,window.foldmailPlatform,typeof window.foldmailAndroid,"
+                + "window.Foldmail?.snapshot().starting,document.querySelectorAll('.row-main').length,"
+                + "document.querySelector('#bannerText')?.textContent,document.querySelector('.fm-error')?.textContent]");
+        fail("Phone state not reached: " + check + ", debug fixture state: " + state);
     }
 
     @Test public void loginHistoryAndOfflineRelaunch() throws Exception {

@@ -246,9 +246,11 @@
       const flags = changes.get(accountId);
       flags.set(id, { ...flags.get(id), ...delta });
       if (desktop) {
-        // Promise chaining preserves the order of rapid toggles and archive/undo.
+        // Android accepts every edit immediately into its ordered local queue so
+        // that destroying the WebView can't strand edits behind a pending reply.
         const prev = pendingWrites.get(accountId) || Promise.resolve();
-        const next = prev.then(() => api("patch", { accountId, id, fields: delta }))
+        const write = () => api("patch", { accountId, id, fields: delta });
+        const next = (window.foldmailPlatform === "android" ? write() : prev.then(write))
           .catch(error => {
             if (!live.accounts.some(a => a.id === accountId)) return;
             live.errors[accountId] = error.message;

@@ -30,12 +30,37 @@ public final class Device {
     private static final int IV_BYTES = 12;
     private final File directory;
     private final SharedPreferences preferences;
-    private final WeakReference<Activity> owner;
+    private volatile WeakReference<Activity> owner;
+    volatile boolean cancelled;
+    volatile Thread loginThread;
+    private boolean retired;
 
     Device(Activity activity) {
-        owner = new WeakReference<>(activity);
+        attach(activity);
         directory = new File(activity.getNoBackupFilesDir(), "mailboxes");
         preferences = activity.getSharedPreferences("foldmail", Context.MODE_PRIVATE);
+    }
+
+    void attach(Activity activity) {
+        owner = new WeakReference<>(activity);
+    }
+
+    boolean detach(Activity activity) {
+        if (owner.get() != activity) return false;
+        owner.clear();
+        return true;
+    }
+
+    synchronized void retire() {
+        retired = true;
+    }
+
+    public boolean isLoginCancelled() {
+        return cancelled;
+    }
+
+    private void checkWritable() throws IOException {
+        if (retired || (cancelled && Thread.currentThread() == loginThread)) throw new IOException();
     }
 
     public boolean autoReceive() {
@@ -101,6 +126,7 @@ public final class Device {
     }
 
     public synchronized void saveRecord(String id, String raw) throws GeneralSecurityException, IOException {
+        checkWritable();
         AtomicFile destination = file(id);
         if (!directory.isDirectory() && !directory.mkdirs()) throw new IOException();
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
@@ -114,6 +140,7 @@ public final class Device {
             output.write(iv);
             output.write(ciphertext);
             output.getFD().sync();
+            checkWritable();
             destination.finishWrite(output);
         } catch (IOException | RuntimeException failure) {
             destination.failWrite(output);
@@ -122,6 +149,7 @@ public final class Device {
     }
 
     public synchronized void removeRecord(String id) throws IOException {
+        checkWritable();
         file(id).delete();
         if (Arrays.asList(listRecords()).contains(id)) throw new IOException();
     }

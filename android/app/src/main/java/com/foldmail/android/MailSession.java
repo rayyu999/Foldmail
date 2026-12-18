@@ -1,0 +1,102 @@
+package com.foldmail.android;
+
+import android.app.Activity;
+import android.content.Context;
+
+import com.chaquo.python.PyObject;
+import com.chaquo.python.Python;
+import com.chaquo.python.android.AndroidPlatform;
+
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/** One service per running task. A browser handoff can outlive its Activity. */
+final class MailSession {
+    // All local mutations, teardown and the next service's startup share one queue.
+    // No network call can delay it or write back after a new session has loaded.
+    private static final ExecutorService LOCAL = Executors.newSingleThreadExecutor();
+    private static final ExecutorService NETWORK = Executors.newFixedThreadPool(6);
+    private static final ExecutorService LOGIN = Executors.newSingleThreadExecutor();
+    private static MailSession current;
+
+    final Device device;
+    private PyObject service;
+    private CompletableFuture<Void> login;
+
+    private MailSession(Activity activity) {
+        device = new Device(activity);
+    }
+
+    // Called on the main thread. The session never holds a strong Activity reference.
+    static MailSession attach(Activity activity) {
+        if (current == null) current = new MailSession(activity);
+        current.device.attach(activity);
+        return current;
+    }
+
+    void start(Context context, java.util.function.Consumer<PyObject> ready) {
+        LOCAL.execute(() -> {
+            try {
+                if (!Python.isStarted()) Python.start(new AndroidPlatform(context));
+                if (service == null) {
+                    service = Python.getInstance().getModule("android_backend").callAttr("AndroidBridge", device);
+                }
+            } catch (RuntimeException failure) {
+                ready.accept(null);
+                return;
+            }
+            ready.accept(service);
+        });
+    }
+
+    boolean awaitingLogin() {
+        return login != null && !login.isDone();
+    }
+
+    void afterLogin(Runnable resume) {
+        login.thenRun(resume);
+    }
+
+    void dispatch(String method, Runnable request) {
+        switch (method) {
+            case "oauth":
+                if (awaitingLogin()) return;
+                device.cancelled = false;
+                login = CompletableFuture.runAsync(() -> {
+                    device.loginThread = Thread.currentThread();
+                    try {
+                        request.run();
+                    } finally {
+                        device.loginThread = null;
+                    }
+                }, LOGIN);
+                break;
+            case "cancelLogin":
+                device.cancelled = true;
+                LOCAL.execute(request);
+                break;
+            case "inbox":
+            case "connect":
+            case "send":
+                NETWORK.execute(request);
+                break;
+            default:
+                LOCAL.execute(request);
+        }
+    }
+
+    void finishAfterWrites(Runnable finish) {
+        LOCAL.execute(finish);
+    }
+
+    void detach(Activity activity) {
+        if (!device.detach(activity) || !activity.isFinishing()) return;
+        current = null;
+        device.cancelled = true;
+        LOCAL.execute(() -> {
+            device.retire();
+            if (service != null) service.callAttr("close");
+        });
+    }
+}

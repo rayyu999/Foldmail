@@ -63,16 +63,21 @@ class Callback(BaseHTTPRequestHandler):
 
 
 class DesktopService:
-    def __init__(self, open_url, port=8765, vault=None, preferences=None, config=None):
+    def __init__(self, open_url, port=8765, vault=None, preferences=None, config=None, cancelled=None):
         self.open_url = open_url
         self.port = port
         self.login_lock = threading.Lock()
         self.cancel_login = threading.Event()
+        self.device_cancelled = cancelled
         self.closed = threading.Event()
         self.session = Mailboxes(vault, self.closed)
         self.preferences = preferences
         self.config = config
         self.config_keys = set()
+
+    def login_cancelled(self):
+        return (self.closed.is_set() or self.cancel_login.is_set()
+                or (self.device_cancelled is not None and self.device_cancelled()))
 
     def reload_configuration(self):
         app.require(self.config is not None)
@@ -126,9 +131,11 @@ class DesktopService:
             app.require(self.login_lock.acquire(blocking=False), "请先完成或取消上一次登录。")
             try:
                 self.cancel_login.clear()
+                app.require(not self.login_cancelled(), "已取消授权。")
                 profile = self.login(provider)
-                app.require(not self.cancel_login.is_set(), "已取消授权。")
-                return self.session.connect(profile, data)
+                with self.session.lock:
+                    app.require(not self.login_cancelled(), "已取消授权。")
+                    return self.session.connect(profile, data)
             finally:
                 self.login_lock.release()
         if method == "connect":
@@ -150,13 +157,13 @@ class DesktopService:
             verifier = secrets.token_urlsafe(64)
             self.open_url(providers.auth_url(provider, callback, listener.state, verifier))
             while listener.code is None and time.monotonic() < listener.deadline:
-                app.require(not self.cancel_login.is_set() and not self.closed.is_set(), "已取消授权。")
+                app.require(not self.login_cancelled(), "已取消授权。")
                 listener.handle_request()
             code = listener.code
         app.require(code is not None, "登录超时。请重试。")
-        app.require(code and not self.cancel_login.is_set(), "已取消授权。")
+        app.require(code and not self.login_cancelled(), "已取消授权。")
         profile = providers.exchange(provider, callback, code, verifier)
-        app.require(not self.closed.is_set() and not self.cancel_login.is_set(), "已取消授权。")
+        app.require(not self.login_cancelled(), "已取消授权。")
         return profile
 
     def close(self):

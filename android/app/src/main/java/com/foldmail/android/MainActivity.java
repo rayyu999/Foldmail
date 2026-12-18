@@ -15,6 +15,7 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
@@ -24,23 +25,21 @@ import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 
 import com.chaquo.python.PyObject;
-import com.chaquo.python.Python;
-import com.chaquo.python.android.AndroidPlatform;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 public final class MainActivity extends Activity {
     private static final String ORIGIN = "https://appassets.androidplatform.net";
     private static final String HOME = ORIGIN + "/index.html";
     private static final String POLICY = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
             + "img-src 'self' data:; base-uri 'none'; frame-src 'none'; form-action 'none'; frame-ancestors 'none'";
-    private final ExecutorService workers = Executors.newFixedThreadPool(6);
+    private MailSession session;
     private FrameLayout root;
     private volatile boolean closed;
     private boolean backing;
@@ -66,25 +65,31 @@ public final class MainActivity extends Activity {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                     android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::goBack);
         }
-        workers.execute(() -> {
-            try {
-                synchronized (Python.class) {
-                    if (!Python.isStarted()) Python.start(new AndroidPlatform(getApplicationContext()));
-                }
-                PyObject backend = Python.getInstance().getModule("android_backend")
-                        .callAttr("AndroidBridge", new Device(this));
-                runOnUiThread(() -> {
-                    if (closed) {
-                        backend.callAttr("close");
-                        return;
-                    }
-                    bridge = backend;
-                    showMailbox();
-                });
-            } catch (RuntimeException failure) {
-                runOnUiThread(() -> showFailure("邮件服务无法启动。请检查可用存储空间并重新打开 Foldmail。"));
+        session = MailSession.attach(this);
+        session.start(getApplicationContext(), backend -> runOnUiThread(() -> {
+            if (closed) return;
+            if (backend == null) {
+                showFailure("邮件服务无法启动。请检查可用存储空间并重新打开 Foldmail。");
+                return;
             }
-        });
+            bridge = backend;
+            if (!session.awaitingLogin()) {
+                showMailbox();
+                return;
+            }
+            // The original page was destroyed while the user was in the browser.
+            Button cancel = new Button(this);
+            cancel.setText("等待浏览器授权… 取消登录");
+            cancel.setOnClickListener(v -> {
+                session.device.cancelled = true;
+                cancel.setEnabled(false);
+            });
+            root.removeAllViews();
+            root.addView(cancel, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+            session.afterLogin(() -> runOnUiThread(() -> {
+                if (!closed) showMailbox();
+            }));
+        }));
     }
 
     private void showFailure(String message) {
@@ -135,7 +140,10 @@ public final class MainActivity extends Activity {
                     if (closed || !mainFrame || !ORIGIN.equals(origin.toString()) || !HOME.equals(view.getUrl())) return;
                     String packet = message.getData();
                     if (packet == null || packet.length() > 512 * 1024) return;
-                    workers.execute(() -> respond(packet, reply));
+                    try {
+                        String method = new JSONObject(packet).getString("method");
+                        session.dispatch(method, () -> respond(packet, reply));
+                    } catch (JSONException ignored) { /* Invalid requests have no reply channel. */ }
                 });
         root.removeAllViews();
         root.addView(web);
@@ -165,7 +173,7 @@ public final class MainActivity extends Activity {
     }
 
     private void respond(String packet, JavaScriptReplyProxy reply) {
-        if (closed) return;
+        // A submitted edit belongs to the service even if its page has gone away.
         try {
             PyObject result = bridge.callAttr("reply", packet);
             if (result == null) return;
@@ -183,8 +191,13 @@ public final class MainActivity extends Activity {
         if (web == null) { finish(); return; }
         backing = true;
         web.evaluateJavascript("typeof window.foldmailBack === 'function' && window.foldmailBack()", result -> {
-            backing = false;
-            if ("false".equals(result) && !closed) finish();
+            if ("false".equals(result) && !closed) {
+                session.finishAfterWrites(() -> runOnUiThread(() -> {
+                    if (!closed) finish();
+                }));
+            } else {
+                backing = false;
+            }
         });
     }
 
@@ -204,8 +217,7 @@ public final class MainActivity extends Activity {
         closed = true;
         root.removeAllViews();
         if (web != null) web.destroy();
-        if (bridge != null) workers.execute(() -> bridge.callAttr("close"));
-        workers.shutdown();
+        session.detach(this);
         super.onDestroy();
     }
 }

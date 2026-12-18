@@ -56,7 +56,8 @@ class PhoneStorage:
 class AndroidBridge:
     def __init__(self, device):
         storage = PhoneStorage(device)
-        self.service = DesktopService(device.openUrl, vault=storage, preferences=storage)
+        self.service = DesktopService(device.openUrl, vault=storage, preferences=storage,
+                                      cancelled=device.isLoginCancelled)
 
     def reply(self, raw):
         if not isinstance(raw, str) or len(raw) > 512 * 1024:
