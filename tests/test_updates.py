@@ -352,6 +352,11 @@ class UpdatesTest(unittest.TestCase):
         self.http.request_error = OSError("offline")
         self.assert_check_error()
 
+    def test_rate_limit_is_reported_separately_from_an_empty_release_list(self):
+        for code in (403, 429):
+            self.http.responses.append(FakeResponse(code, headers={"X-RateLimit-Remaining": "0"}))
+            self.assertIn("请求次数", str(self.assert_check_error()))
+
     def test_rejects_invalid_channel_and_platform(self):
         for channel, platform in (("beta", "macos"), ("stable", "linux"),
                                   ("preview", "ios"), (None, "macos")):

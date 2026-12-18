@@ -12,6 +12,14 @@ function bridge(preset) {
     calls: [],
     serial: 0,
     session: Object.assign({ accounts: [], oauth: { outlook: true, gmail: false }, storageWarning: '', autoReceive: true }, preset.session),
+    // Simulated update service; `gate` holds every reply until the test releases it. As in the app, only one update request runs at a time.
+    updates: Object.assign({
+      version: '0.3.4-beta.2', channel: 'stable', prerelease: true,
+      check: { status: 'available', version: '0.3.5', prerelease: false, filename: 'Foldmail-0.3.5.dmg', size: 48234496 },
+      download: { status: 'saved', filename: 'Foldmail-0.3.5.dmg', location: '下载目录' },
+      gate: null,
+      busy: false,
+    }, preset.updates),
   };
   const mail = (account) => ({ id: 'm-' + account.id, accountId: account.id, fromName: '模拟桌面桥', fromEmail: 'sender@example.org',
     to: account.email, date: new Date().toISOString(), subject: '桥接邮件', body: '这封邮件由模拟桌面桥生成。',
@@ -62,6 +70,25 @@ function bridge(preset) {
     patch: () => ({}),
     badge: () => ({}),
     send: () => ({ message: {} }),
+    updateSettings: () => ({ version: state.updates.version, channel: state.updates.channel, prerelease: state.updates.prerelease }),
+    setUpdateChannel: ({ channel }) => {
+      if (state.updates.channelError) throw new Error(state.updates.channelError);
+      state.updates.channel = channel;
+      return methods.updateSettings();
+    },
+    checkUpdates: () => {
+      if (state.updates.checkError) throw new Error(state.updates.checkError);
+      return { ...state.updates.check };
+    },
+    downloadUpdate: ({ version }) => {
+      if (state.updates.downloadError) throw new Error(state.updates.downloadError);
+      if (version !== state.updates.check.version) throw new Error('下载的版本与上次检查不一致，请重新检查。');
+      return { ...state.updates.download };
+    },
+    openReleases: () => {
+      if (state.updates.releasesError) throw new Error(state.updates.releasesError);
+      return {};
+    },
   };
   const listeners = [];
   const receive = (id, result, error) => {
@@ -73,10 +100,16 @@ function bridge(preset) {
   const channel = { postMessage(packet) {
     const { id, method, data } = JSON.parse(packet);
     state.calls.push({ method, data });
+    const exclusive = /^(setUpdateChannel|checkUpdates|downloadUpdate|openReleases)$/.test(method);
+    const locked = exclusive && state.updates.busy;
+    if (exclusive && !locked) state.updates.busy = true;
+    const settle = (result, error) => { if (exclusive && !locked) state.updates.busy = false; receive(id, result, error); };
     Promise.resolve().then(() => {
+      if (locked) throw new Error('正在检查或下载更新，请稍候。');
       if (!methods[method]) throw new Error('未模拟的桥接方法：' + method);
       return methods[method](data);
-    }).then(result => receive(id, result), error => receive(id, null, error.message));
+    }).then(result => state.updates.gate ? state.updates.gate.then(() => result) : result)
+      .then(result => settle(result), error => settle(null, error.message));
   } };
   if (platform === 'android') {
     window.foldmailAndroid = channel;
@@ -104,6 +137,10 @@ function bridge(preset) {
     assert.ok(await rows.count() >= 8);
     assert.equal(await page.locator('#accounts li').count(), 3);
     assert.ok(await page.locator('#mail').isVisible());
+    // A plain browser page has no native bridge, so it offers no update entry at all.
+    assert.ok(await page.locator('#settingsBtn').isHidden());
+    assert.ok(await page.locator('#welcomeSettings').isHidden());
+    assert.equal(await page.evaluate(() => typeof window.foldmailMenu), 'undefined');
     const art = await page.locator('.mail-art img').boundingBox();
     assert.ok(Math.abs(art.width / art.height - 2.35) < 0.04);
     await page.locator('#search').fill('产品评审');
@@ -347,6 +384,202 @@ function bridge(preset) {
       await app.close();
     }
 
+    // Update settings: the page sends no address, and a running check is tracked across close and reopen.
+    const updateCalls = (page) => page.evaluate(() => window.__bridge.calls.filter(c =>
+      /^(updateSettings|setUpdateChannel|checkUpdates|downloadUpdate|openReleases)$/.test(c.method)));
+    const shown = (page, pattern) => page.waitForFunction(source =>
+      new RegExp(source).test((document.querySelector('#updateSettings') || {}).innerText || ''), pattern.source);
+    const holdReplies = (page) => page.evaluate(() => {
+      window.__bridge.updates.gate = new Promise(resolve => { window.__release = resolve; });
+    });
+    const releaseReplies = (page) => page.evaluate(() => {
+      const open = window.__release;
+      window.__bridge.updates.gate = null;
+      window.__release = null;
+      open();
+    });
+    {
+      const { page: app, pageErrors } = await openDesktop();
+      const settings = app.locator('#updateSettings');
+      const github = settings.getByRole('button', { name: '前往 GitHub 发布页' });
+      await app.locator('#welcome').waitFor({ state: 'visible' });
+      await app.locator('#welcomeSettings').click();
+      await settings.waitFor({ state: 'visible' });
+      assert.match(await settings.innerText(), /版本 0\.3\.4-beta\.2 · 预发布版/);
+      assert.equal(await settings.getByRole('button', { name: '正式版' }).getAttribute('aria-pressed'), 'true');
+      assert.equal(await settings.getByRole('button', { name: '预发布版' }).getAttribute('aria-pressed'), 'false');
+      assert.deepEqual(await updateCalls(app), [{ method: 'updateSettings', data: {} }]);
+
+      // The running check is not repeated by a second click and survives the window being closed.
+      await holdReplies(app);
+      await settings.getByRole('button', { name: '检查更新', exact: true }).click();
+      assert.match(await settings.innerText(), /正在检查更新/);
+      assert.ok(await settings.getByRole('button', { name: '正在检查…' }).isDisabled());
+      await app.evaluate(() => { const b = document.querySelector('#updateSettings .fm-update-actions button'); b.click(); b.click(); });
+      await settings.getByRole('button', { name: '关闭' }).click();
+      await settings.waitFor({ state: 'hidden' });
+      await app.evaluate(() => window.foldmailMenu('settings'));
+      await settings.waitFor({ state: 'visible' });
+      assert.match(await settings.innerText(), /正在检查更新/);
+      await releaseReplies(app);
+      await shown(app, /发现新版本 0\.3\.5/);
+      assert.match(await settings.innerText(), /正式版 · Foldmail-0\.3\.5\.dmg · 46\.0 MB/);
+      assert.equal(await github.count(), 0);
+      assert.equal((await updateCalls(app)).filter(c => c.method === 'checkUpdates').length, 1);
+
+      if (process.env.CI) await settings.screenshot({ path: 'desktop-update.png' });
+      // A verified download needs no manual page.
+      await settings.getByRole('button', { name: '下载更新' }).click();
+      await shown(app, /下载完成/);
+      assert.match(await settings.innerText(), /Foldmail-0\.3\.5\.dmg · 已保存到 下载目录/);
+      assert.equal(await github.count(), 0);
+      assert.deepEqual((await updateCalls(app)).find(c => c.method === 'downloadUpdate').data, { version: '0.3.5' });
+      assert.ok((await updateCalls(app)).every(c => !/https?:/i.test(JSON.stringify(c.data))));
+      assert.deepEqual(pageErrors, []);
+      await app.close();
+    }
+
+    // Sidebar entry: switching channel drops the old result, and the release page appears only when a download cannot be guaranteed.
+    {
+      const account = { id: 'real', email: 'reader@example.org', provider: 'outlook', remembered: true, lastSync: '' };
+      const { page: app, pageErrors } = await openDesktop({ accounts: [account] });
+      const settings = app.locator('#updateSettings');
+      const github = settings.getByRole('button', { name: '前往 GitHub 发布页' });
+      const check = settings.getByRole('button', { name: '检查更新', exact: true });
+      const setCheck = (value) => app.evaluate(v => { window.__bridge.updates.check = v; }, value);
+      const nothing = { version: '', prerelease: false, filename: '', size: 0 };
+      await app.locator('#rows .row-main').first().waitFor({ state: 'visible' });
+      await app.locator('#settingsBtn').click();
+      await settings.waitFor({ state: 'visible' });
+
+      // While a request is running every other update request is locked, as the app accepts only one at a time.
+      await holdReplies(app);
+      await check.click();
+      assert.ok(await settings.getByRole('button', { name: '正式版' }).isDisabled());
+      assert.ok(await settings.getByRole('button', { name: '预发布版' }).isDisabled());
+      await releaseReplies(app);
+      await shown(app, /发现新版本 0\.3\.5/);
+      assert.ok(await settings.getByRole('button', { name: '预发布版' }).isEnabled());
+
+      // Switching channel drops the result of the previous channel.
+      await settings.getByRole('button', { name: '预发布版' }).click();
+      await app.waitForFunction(() => document.querySelector('#updateSettings [data-channel="preview"]').getAttribute('aria-pressed') === 'true');
+      assert.doesNotMatch(await settings.innerText(), /0\.3\.5/);
+      assert.equal(await settings.getByRole('button', { name: '下载更新' }).count(), 0);
+      assert.deepEqual((await updateCalls(app)).find(c => c.method === 'setUpdateChannel').data, { channel: 'preview' });
+
+      // Current and empty channels offer neither a download nor a manual page.
+      await setCheck({ status: 'current', ...nothing });
+      await check.click();
+      await shown(app, /当前已是最新版本/);
+      assert.equal(await settings.getByRole('button', { name: '下载更新' }).count(), 0);
+      assert.equal(await github.count(), 0);
+      await setCheck({ status: 'empty', ...nothing });
+      await check.click();
+      await shown(app, /还没有发布版本/);
+      assert.equal(await github.count(), 0);
+
+      // A missing package leaves the release page as the only way.
+      await setCheck({ ...nothing, status: 'unavailable', version: '0.4.0', prerelease: true });
+      await check.click();
+      await shown(app, /发现新版本 0\.4\.0，但没有适用于这台设备的安装包/);
+      assert.equal(await settings.getByRole('button', { name: '下载更新' }).count(), 0);
+      assert.equal(await github.count(), 1);
+      await github.click();
+      await app.waitForFunction(() => window.__bridge.calls.some(c => c.method === 'openReleases'));
+      assert.deepEqual((await updateCalls(app)).find(c => c.method === 'openReleases').data, {});
+
+      // A failed check can be retried.
+      await app.evaluate(() => { window.__bridge.updates.checkError = '网络连接失败'; });
+      await check.click();
+      await shown(app, /检查更新失败：网络连接失败/);
+      assert.equal(await settings.getByRole('button', { name: '重试' }).count(), 1);
+      assert.equal(await github.count(), 1);
+      await app.evaluate(() => { window.__bridge.updates.checkError = ''; });
+      await setCheck({ status: 'current', ...nothing });
+      await settings.getByRole('button', { name: '重试' }).click();
+      await shown(app, /当前已是最新版本/);
+
+      // A failed download can be retried; a download handed to the browser keeps the manual page.
+      await setCheck({ status: 'available', version: '0.3.6', prerelease: false, filename: 'Foldmail-0.3.6.dmg', size: 1048576 });
+      await app.evaluate(() => {
+        window.__bridge.updates.download = { status: 'browser', filename: 'Foldmail-0.3.6.apk', location: '' };
+        window.__bridge.updates.downloadError = '下载中断';
+      });
+      await check.click();
+      await shown(app, /发现新版本 0\.3\.6/);
+      assert.equal(await github.count(), 0);
+      await settings.getByRole('button', { name: '下载更新' }).click();
+      await shown(app, /下载失败：下载中断/);
+      assert.equal(await settings.getByRole('button', { name: '下载更新' }).count(), 0);
+      assert.equal(await settings.getByRole('button', { name: '重试' }).count(), 1);
+      assert.equal(await github.count(), 1);
+      await app.evaluate(() => { window.__bridge.updates.downloadError = ''; });
+      await settings.getByRole('button', { name: '重试' }).click();
+      await shown(app, /已交给浏览器下载/);
+      assert.match(await settings.innerText(), /Foldmail-0\.3\.6\.apk/);
+      assert.equal(await github.count(), 1);
+
+      // Failures of the page itself are reported without offering a page that cannot help.
+      await app.evaluate(() => { window.__bridge.updates.releasesError = '没有可用的浏览器'; });
+      await github.click();
+      await shown(app, /无法打开发布页：没有可用的浏览器/);
+      await app.evaluate(() => { window.__bridge.updates.channelError = '无法保存更新渠道'; });
+      await settings.getByRole('button', { name: '正式版' }).click();
+      await shown(app, /切换渠道失败：无法保存更新渠道/);
+      assert.equal(await github.count(), 0);
+      assert.equal(await settings.getByRole('button', { name: '预发布版' }).getAttribute('aria-pressed'), 'true');
+      assert.ok((await updateCalls(app)).every(c => !/https?:/i.test(JSON.stringify(c.data))));
+      assert.deepEqual(pageErrors, []);
+      await app.close();
+    }
+
+    // A phone: the same window opens from both pages, closes with Back and keeps touch targets large.
+    {
+      const phone = await browser.newPage({ viewport: { width: 360, height: 740 }, isMobile: true, hasTouch: true });
+      phone.setDefaultTimeout(8000);
+      const errors = [], outside = [];
+      phone.on('pageerror', e => errors.push(e.message));
+      await phone.route('**/*', route => {
+        const url = new URL(route.request().url());
+        if (url.origin !== 'https://appassets.androidplatform.net') {
+          outside.push(url.href);
+          return route.abort();
+        }
+        return route.fulfill({ path: path.join('public', url.pathname) });
+      });
+      await phone.addInitScript(bridge, { platform: 'android', session: {},
+        updates: { download: { status: 'browser', filename: 'Foldmail-0.3.5.apk', location: '' } } });
+      await phone.goto('https://appassets.androidplatform.net/index.html');
+      const back = () => phone.evaluate(() => window.foldmailBack());
+      const settings = phone.locator('#updateSettings');
+      const check = settings.getByRole('button', { name: '检查更新', exact: true });
+      await phone.locator('#welcome').waitFor();
+      await phone.locator('#welcomeSettings').click();
+      await settings.waitFor({ state: 'visible' });
+      for (const button of [check, settings.getByRole('button', { name: '预发布版' }), settings.getByRole('button', { name: '关闭' })]) {
+        assert.ok((await button.boundingBox()).height >= 44);
+      }
+      assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+      if (process.env.CI) await phone.screenshot({ path: 'phone-update.png' });
+      assert.equal(await back(), true);
+      await settings.waitFor({ state: 'hidden' });
+      await phone.locator('#tryDemo').click();
+      await phone.locator('.row-main').first().waitFor();
+      await phone.locator('#menuBtn').click();
+      await phone.locator('#settingsBtn').click();
+      await settings.waitFor({ state: 'visible' });
+      await check.click();
+      await settings.getByRole('button', { name: '下载更新' }).click();
+      await shown(phone, /已交给浏览器下载/);
+      assert.equal(await settings.getByRole('button', { name: '前往 GitHub 发布页' }).count(), 1);
+      assert.equal(await back(), true);
+      await settings.waitFor({ state: 'hidden' });
+      assert.deepEqual(outside, []);
+      assert.deepEqual(errors, []);
+      await phone.close();
+    }
+
     // Simulated WebView2 bridge at the app's own origin: no server, provider or real mailbox is contacted.
     const openWindows = async (preset) => {
       const app = await browser.newPage({ viewport: { width: 1280, height: 800 } });
@@ -383,6 +616,11 @@ function bridge(preset) {
       assert.ok(await app.evaluate(() => document.documentElement.classList.contains('is-windows')));
       assert.match(await app.evaluate(() => getComputedStyle(document.body).fontFamily), /Microsoft YaHei UI/);
 
+      await app.locator('#welcomeSettings').click();
+      await app.locator('#updateSettings').getByRole('button', { name: '检查更新' }).click();
+      await shown(app, /发现新版本/);
+      await app.keyboard.press('Escape');
+      await app.locator('#updateSettings').waitFor({ state: 'detached' });
       // A temporary connection: the save option is on by default and names the current Windows user.
       await app.locator('#welcome [data-provider="qq"]').click();
       const remember = app.locator('#fm-remember');
@@ -477,6 +715,18 @@ function bridge(preset) {
       await noMacCopy(dialog);
       await dialog.getByRole('button', { name: '断开连接', exact: true }).click();
       await app.waitForFunction(() => document.querySelectorAll('#accounts li').length === 1);
+
+      // The settings window is shared with macOS and Android; checking for updates stays inside the app.
+      const settings = app.locator('#updateSettings');
+      await dialog.getByRole('button', { name: '关闭' }).click();
+      await dialog.waitFor({ state: 'hidden' });
+      await app.evaluate(() => window.foldmailMenu('settings'));
+      await settings.waitFor({ state: 'visible' });
+      assert.match(await settings.innerText(), /版本 0\.3\.4-beta\.2 · 预发布版/);
+      await settings.getByRole('button', { name: '检查更新', exact: true }).click();
+      await settings.getByRole('button', { name: '下载更新' }).waitFor();
+      await settings.getByRole('button', { name: '关闭' }).click();
+      await settings.waitFor({ state: 'hidden' });
       assert.deepEqual(outside, []);
       assert.deepEqual(pageErrors, []);
       await app.close();

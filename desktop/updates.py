@@ -219,6 +219,9 @@ def _fetch_releases(deadline):
                     raise UpdateError(UNSAFE_URL)
                 url = target
                 continue
+            if response.status == 429 or (response.status == 403 and
+                                          response.getheader("X-RateLimit-Remaining") == "0"):
+                raise UpdateError("此网络的 GitHub 请求次数已达上限。请稍后重试，或到发布页下载。")
             if response.status != 200:
                 raise UpdateError(CHECK_FAILED)
             return _read_api(response, deadline)

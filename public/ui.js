@@ -539,6 +539,11 @@
     try { run(F[which]()); } catch (err) { fail(err); }
   }
 
+  function openSettings() {
+    if (state.sideOpen) setSide(false);
+    if (typeof F.openSettings === 'function') F.openSettings();
+  }
+
   // ───────── 写信与回复 ─────────
 
   function showError(text, field) {
@@ -724,6 +729,8 @@
   $('composeBtn2').addEventListener('click', compose);
   $('addBtn').addEventListener('click', () => openAccounts('add'));
   $('manageBtn').addEventListener('click', () => openAccounts('manage'));
+  $('settingsBtn').addEventListener('click', openSettings);
+  $('welcomeSettings').addEventListener('click', openSettings);
   $('exitDemo').addEventListener('click', () => {
     try { run(F.showDemo(false)); } catch (err) { fail(err); }
   });
@@ -877,11 +884,12 @@
   if (window.foldmailRequest) {
     window.foldmailMenu = (action) => {
       if (document.querySelector('dialog[open]')) return;
-      if (viewMode !== 'app' && action !== 'add' && action !== 'manage') return;
+      if (viewMode !== 'app' && action !== 'add' && action !== 'manage' && action !== 'settings') return;
       if (state.sideOpen) setSide(false);
       if (action === 'compose') compose();
       else if (action === 'refresh') $('refreshBtn').click();
       else if (action === 'manage' || action === 'add') openAccounts(action);
+      else if (action === 'settings') openSettings();
       else if (action === 'search') {
         state.page = 'list';
         applyView();

@@ -419,6 +419,6 @@
       error, action, button("取消", manage, "secondary"));
   }
 
-  Object.assign(box, { add, manage });
+  Object.assign(box, { add, manage, ui: { node, button } });
   welcome();
 })();

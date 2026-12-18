@@ -39,6 +39,19 @@ def schedule():
           if (window.Foldmail?.settings().desktop && window.Foldmail.settings().available
               && window.Foldmail.snapshot().welcome && document.querySelector('#welcome')?.clientWidth
               && document.querySelectorAll('#welcome [data-provider]').length === 5) {
+            if (!window.openedSettings) {
+              window.openedSettings = true;
+              window.foldmailMenu('settings');
+              return false;
+            }
+            if (!window.checkedSettings) {
+              const settings = document.querySelector('#updateSettings[open]');
+              if (!settings?.querySelector('[data-channel="stable"][aria-pressed="true"]') ||
+                  !settings.textContent.includes('检查更新')) return false;
+              window.checkedSettings = true;
+              settings.close();
+              return false;
+            }
             if (!window.checkedOutlook) {
               const oauth = window.Foldmail.settings().oauth;
               if (!oauth.outlook || oauth.gmail) return false;
