@@ -85,7 +85,7 @@ def package(output, cache, work):
                 archive.extractall(stdlib / "site-packages")
     for path in (stdlib / "site-packages").rglob("*.so"):
         path.chmod(0o755)
-    for name in ("app.py", "providers.py"):
+    for name in ("app.py", "providers.py", "mail_content.py"):
         shutil.copyfile(PROJECT / name, resources / name)
     shutil.copyfile(PROJECT / ".env.example", resources / "settings.example")
     shutil.copyfile(HERE / "boot.py", resources / "__boot__.py")

@@ -4,6 +4,7 @@
   'use strict';
 
   const F = window.Foldmail;
+  const body = window.FoldmailBody;
   const $ = (id) => document.getElementById(id);
   const app = $('app');
   const dlg = $('compose');
@@ -269,10 +270,10 @@
           h('button', { class: 'link-btn', type: 'button', 'data-retry': a.id, 'data-f': 'retry:' + a.id }, '重试')) : null);
     }));
 
-    $('mode').textContent = snap.demo ? '示例模式' : '真实邮箱';
+    $('mode').hidden = !snap.demo;
     $('sideNote').textContent = snap.demo
       ? '示例邮件不会外发。点击刷新，体验新邮件到达。'
-      : '每个账号同步最近 30 封收件箱邮件。阅读标记、归档和已发送列表只保存在本机。';
+      : '阅读标记、归档和已发送列表只保存在本机。';
     const settings = F.settings();
     $('exitDemo').hidden = !(snap.demo && settings.desktop && !settings.real.length);
   }
@@ -288,7 +289,7 @@
     h('span', { class: 'row-text' },
       h('span', { class: 'from' }, m.fromName || m.fromEmail || '（未知发件人）'),
       h('span', { class: 'subject' }, m.subject || '（无主题）'),
-      h('span', { class: 'snippet' }, String(m.body == null ? '' : m.body).slice(0, 240).replace(/\s+/g, ' ').trim())),
+      h('span', { class: 'snippet' }, body.text(m, true).slice(0, 240).replace(/\s+/g, ' ').trim())),
     h('span', { class: 'date' }, fmtList(m.date)));
     const star = h('button', {
       class: 'row-star' + (m.starred ? ' is-starred' : ''), type: 'button', tabindex: -1, 'data-f': 'star:' + key,
@@ -367,32 +368,21 @@
 
   function bodyEl(m) {
     const el = h('div', { class: 'mail-body' });
-    const paragraphs = String(m.body == null ? '' : m.body).replace(/\r\n?/g, '\n').split(/\n{2,}/)
-      .map((s) => s.trim()).filter(Boolean);
-    let art = null;
-    const src = localPath(m.art);
+    body.render(el, m);
+    const src = state.demo && localPath(m.art);
     if (src) {
-      const img = h('img', { src: src, alt: '海岸风景插画', width: 1128, height: 480 });
-      art = h('figure', { class: 'mail-art' }, img);
+      const img = h('img', { src, alt: '海岸风景插画', width: 1128, height: 480 });
+      const art = h('figure', { class: 'mail-art' }, img);
       img.addEventListener('error', () => art.remove());
+      el.insertBefore(art, el.children[1] || null);
     }
-    paragraphs.forEach((text, i) => {
-      if (i === 1 && art) el.append(art); // 插图放在第一段和第二段之间
-      const p = h('p');
-      text.split('\n').forEach((line, j) => {
-        if (j) p.append(h('br'));
-        p.append(line);
-      });
-      el.append(p);
-    });
-    if (art && paragraphs.length < 2) el.append(art);
-    if (!art && !paragraphs.length) el.append(h('p', { class: 'addr' }, '没有可显示的文本正文。请在原邮箱中查看完整内容。'));
+    if (!el.childElementCount) el.append(h('p', { class: 'addr' }, '没有可显示的文本正文。请在原邮箱中查看完整内容。'));
     return el;
   }
 
   function renderReader(snap) {
     const m = current();
-    const sig = m ? [state.selected, m.unread, m.starred, m.folder, snap.demo, m.date, m.subject, m.body].join('\u0001') : '';
+    const sig = m ? [state.selected, m.unread, m.starred, m.folder, snap.demo, m.date, m.subject, m.fromName, m.fromEmail, m.to, m.body, JSON.stringify(m.bodyBlocks)].join('\u0001') : '';
     if (sig === readerKey) return;
     const switched = !readerKey || !m || !readerKey.startsWith(state.selected + '\u0001');
     readerKey = sig;
@@ -425,12 +415,16 @@
 
     const account = accountById.get(m.accountId);
     const sent = m.folder === 'sent';
+    const recipient = (m.to || '').trim();
+    const address = recipient.match(/^[^<>,;]*<([^<>,;]+)>$/)?.[1] || recipient;
+    const showTo = recipient && (sent || address.trim().toLowerCase() !== account?.email.toLowerCase());
+    const showFrom = m.fromName && m.fromEmail && m.fromName.toLowerCase() !== m.fromEmail.toLowerCase();
     const to = h('div', { class: 'meta-to' },
       h('span', { class: 'k' }, sent ? '发件账号' : '收信账号'),
       account ? providerIcon(account) : null,
       h('span', { class: 'addr' }, account ? account.email : '未知账号'),
-      m.to && m.to !== (account && account.email) ? h('span', { class: 'k' }, '收件人') : null,
-      m.to && m.to !== (account && account.email) ? h('span', { class: 'addr' }, m.to) : null);
+      showTo ? h('span', { class: 'k' }, '收件人') : null,
+      showTo ? h('span', { class: 'addr' }, m.to) : null);
 
     $('mail').replaceChildren(
       h('h2', { class: 'mail-subject' }, m.subject || '（无主题）'),
@@ -439,7 +433,7 @@
         h('div', { class: 'meta-main' },
           h('div', { class: 'meta-from' },
             h('strong', null, m.fromName || m.fromEmail || '（未知发件人）'),
-            m.fromEmail ? h('span', { class: 'addr' }, '<' + m.fromEmail + '>') : null),
+            showFrom ? h('span', { class: 'addr' }, '<' + m.fromEmail + '>') : null),
           to),
         h('time', { class: 'meta-date', datetime: m.date || '' }, fmtFull(m.date))),
       bodyEl(m));
@@ -597,7 +591,7 @@
   function reply() {
     const m = current();
     if (!m) return;
-    const quote = String(m.body == null ? '' : m.body).split('\n').map((line) => '> ' + line).join('\n');
+    const quote = body.text(m).split('\n').map((line) => '> ' + line).join('\n');
     openCompose({
       title: '回复',
       accountId: m.accountId, // 回复默认使用收信账号

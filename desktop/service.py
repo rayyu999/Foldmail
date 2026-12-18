@@ -10,6 +10,7 @@ from urllib.request import url2pathname
 import app
 import providers
 from desktop.mailbox import Mailboxes
+from mail_content import MAX_LINK_CHARS, contains_link
 
 SUPPORT = Path.home() / "Library" / "Application Support" / "Foldmail"
 CONFIG = SUPPORT / "settings.env"
@@ -102,6 +103,17 @@ class DesktopService:
             app.require(type(data.get("enabled")) is bool)
             if self.preferences is not None:
                 self.preferences.setBool_forKey_(not data["enabled"], "PauseAutoReceive")
+            return {}
+        if method == "openMailLink":
+            url = app.text(data, "url", MAX_LINK_CHARS, trim=False)
+            account_id = app.text(data, "accountId", 128)
+            message_id = app.text(data, "id", 2048)
+            with self.session.lock:
+                box = self.session.accounts.get(account_id)
+                app.require(box, "该账号已断开。")
+                message = box.remote.get(message_id) or next((m for m in box.sent if m["id"] == message_id), None)
+                app.require(message and contains_link(message, url), "此链接不能从应用打开。")
+            self.open_url(url)
             return {}
         if method == "external":
             url = app.text(data, "url", 2048)

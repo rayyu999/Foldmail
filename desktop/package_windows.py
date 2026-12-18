@@ -48,7 +48,7 @@ def assemble(directory):
         (BUNDLE / "WebView2-LICENSE.txt").write_bytes(package.read("LICENSE.txt"))
     backend = BUNDLE / "backend"
     (backend / "desktop").mkdir(parents=True)
-    for name in ("app.py", "providers.py", "desktop/__init__.py", "desktop/service.py",
+    for name in ("app.py", "providers.py", "mail_content.py", "desktop/__init__.py", "desktop/service.py",
                  "desktop/mailbox.py", "desktop/windows_vault.py", "desktop/windows_main.py"):
         shutil.copyfile(ROOT / name, backend / name)
     shutil.copyfile(ROOT / ".env.example", backend / "settings.example")

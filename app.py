@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
 import providers
+from mail_content import valid_blocks
 
 ROOT = Path(__file__).resolve().parent
 PUBLIC = ROOT / "public"
@@ -62,6 +63,8 @@ def public_message(message, account_id):
     item = {key: str(message.get(key) or "") for key in PUBLIC_FIELDS}
     item.update(accountId=account_id, folder="inbox", unread=bool(message.get("unread")),
                 starred=bool(message.get("starred")))
+    if valid_blocks(message.get("bodyBlocks")):
+        item["bodyBlocks"] = message["bodyBlocks"]
     return item
 
 

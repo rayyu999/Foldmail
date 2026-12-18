@@ -23,10 +23,11 @@ from email.headerregistry import Address
 from email.message import EmailMessage
 from email.parser import BytesParser
 from email.utils import getaddresses, parsedate_to_datetime
-from html.parser import HTMLParser
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import Request, urlopen
+
+from mail_content import MAX_BODY_CHARS, extract_html, valid_blocks
 
 OAUTH_PROVIDERS = ("gmail", "outlook")
 OAUTH_CONFIG_LOCK = threading.Lock()
@@ -80,7 +81,6 @@ IMAP_TIMEOUT = 20
 SMTP_TIMEOUT = 20
 
 MAX_FETCH_BYTES = 256 * 1024
-MAX_BODY_CHARS = 100000
 MAX_HTTP_BYTES = 8 * 1024 * 1024
 MAX_MESSAGE_HTTP_BYTES = 2 * 1024 * 1024
 TOKEN_MAX_BYTES = 256 * 1024
@@ -233,7 +233,7 @@ def _parse_from_value(value):
 def _format_address_list(pairs):
     items = []
     for name, addr in pairs:
-        if name and addr:
+        if name and addr and name.casefold() != addr.casefold():
             items.append(f"{name} <{addr}>")
         elif addr:
             items.append(addr)
@@ -249,62 +249,6 @@ def _parse_to_value(value):
     return _clean_header(value)
 
 
-class _HTMLTextExtractor(HTMLParser):
-    _SKIP = {"script", "style", "head", "title", "noscript", "template"}
-    _BREAK = {
-        "p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6",
-        "blockquote", "pre", "ul", "ol", "table", "section", "article",
-        "header", "footer", "hr",
-    }
-
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.parts = []
-        self._skip = 0
-
-    def handle_starttag(self, tag, attrs):
-        tag = tag.lower()
-        if tag in self._SKIP:
-            self._skip += 1
-        elif not self._skip and tag in self._BREAK:
-            self.parts.append("\n")
-
-    def handle_startendtag(self, tag, attrs):
-        tag = tag.lower()
-        if not self._skip and tag in self._BREAK and tag not in self._SKIP:
-            self.parts.append("\n")
-
-    def handle_endtag(self, tag):
-        tag = tag.lower()
-        if tag in self._SKIP:
-            if self._skip:
-                self._skip -= 1
-        elif not self._skip and tag in self._BREAK:
-            self.parts.append("\n")
-
-    def handle_data(self, data):
-        if not self._skip:
-            self.parts.append(data)
-
-
-def _html_to_text(value):
-    if not isinstance(value, str) or not value:
-        return ""
-    parser = _HTMLTextExtractor()
-    try:
-        parser.feed(value)
-        parser.close()
-    except Exception:
-        pass
-    text = "".join(parser.parts)
-    text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\xa0", " ")
-    text = re.sub(r"[ \t\f\v]+", " ", text)
-    lines = [line.strip() for line in text.split("\n")]
-    text = "\n".join(lines)
-    text = re.sub(r"\n{3,}", "\n\n", text)
-    return text.strip()
-
-
 def _clean_plain_text(value):
     if not isinstance(value, str):
         return ""
@@ -315,13 +259,12 @@ def _clean_plain_text(value):
 def _pick_body(plain_parts, html_parts):
     plain = "\n\n".join(t for t in (_clean_plain_text(p) for p in plain_parts) if t)
     if plain:
-        return plain[:MAX_BODY_CHARS]
-    html_text = "\n\n".join(t for t in (_html_to_text(h) for h in html_parts) if t)
-    return html_text[:MAX_BODY_CHARS]
+        return plain[:MAX_BODY_CHARS], []
+    return extract_html("\n<br>\n".join(html_parts))
 
 
 def _message_record(account_id, msg_id, from_name, from_email, to, subject,
-                    body, dt, unread, starred):
+                    body, dt, unread, starred, blocks=None):
     return {
         "id": str(msg_id),
         "accountId": str(account_id),
@@ -330,6 +273,7 @@ def _message_record(account_id, msg_id, from_name, from_email, to, subject,
         "to": to,
         "subject": subject,
         "body": body,
+        **({"bodyBlocks": blocks} if blocks else {}),
         "date": _iso_utc(dt),
         "unread": bool(unread),
         "starred": bool(starred),
@@ -350,7 +294,9 @@ def _account_id(account):
 
 
 def _valid_cached_record(item, account_id):
-    if not isinstance(item, dict) or set(item) != _PUBLIC_FIELD_SET:
+    if not isinstance(item, dict) or item.keys() - {"bodyBlocks"} != _PUBLIC_FIELD_SET:
+        return False
+    if "bodyBlocks" in item and not valid_blocks(item["bodyBlocks"]):
         return False
     for key in (
         "id", "accountId", "fromName", "fromEmail", "to", "date", "body",
@@ -386,6 +332,8 @@ def _cached_records(cached, account_id):
 
 def _reuse_cached_record(item, unread, starred):
     record = {key: item[key] for key in _PUBLIC_FIELDS}
+    if "bodyBlocks" in item:
+        record["bodyBlocks"] = item["bodyBlocks"]
     record["unread"] = bool(unread)
     record["starred"] = bool(starred)
     return record
@@ -937,12 +885,12 @@ def _parse_raw_message(raw, msg_id, account_id, flags):
                 html_parts.append(_part_text(part))
         except Exception:
             continue
-    body = _pick_body(plain_parts, html_parts)
+    body, blocks = _pick_body(plain_parts, html_parts)
     unread = b"\\seen" not in flags
     starred = b"\\flagged" in flags
     return _message_record(
         account_id, msg_id, from_name, from_email, to_text, subject, body,
-        dt, unread, starred,
+        dt, unread, starred, blocks,
     )
 
 
@@ -1163,14 +1111,14 @@ def _parse_gmail_message(data, account_id, fallback_id):
     plain_parts = []
     html_parts = []
     _gmail_walk(payload, plain_parts, html_parts)
-    body = _pick_body(plain_parts, html_parts)
+    body, blocks = _pick_body(plain_parts, html_parts)
     labels = data.get("labelIds") if isinstance(data.get("labelIds"), list) else []
     unread = "UNREAD" in labels
     starred = "STARRED" in labels
     msg_id = data.get("id") if isinstance(data.get("id"), str) and data.get("id") else fallback_id
     record = _message_record(
         account_id, msg_id, from_name, from_email, to_text, subject, body,
-        dt, unread, starred,
+        dt, unread, starred, blocks,
     )
     return record, dt
 
@@ -1244,9 +1192,7 @@ def _graph_recipient_display(recipient):
         return ""
     name = _clean_header(ea.get("name") if isinstance(ea.get("name"), str) else "")
     addr = _clean_header(ea.get("address") if isinstance(ea.get("address"), str) else "")
-    if name and addr:
-        return f"{name} <{addr}>"
-    return addr or name
+    return _format_address_list([(name, addr)])
 
 
 def _parse_graph_message(item, account_id):
@@ -1275,24 +1221,25 @@ def _parse_graph_message(item, account_id):
         content = item["bodyPreview"]
         ctype = "text"
     if ctype.strip().lower() == "html":
-        body = _html_to_text(content)
+        body, blocks = extract_html(content)
+        if not body and isinstance(item.get("bodyPreview"), str):
+            body = _clean_plain_text(item["bodyPreview"])[:MAX_BODY_CHARS]
     else:
-        body = _clean_plain_text(content)
-    body = body[:MAX_BODY_CHARS]
+        body, blocks = _clean_plain_text(content)[:MAX_BODY_CHARS], []
     dt = _parse_iso_datetime(item.get("receivedDateTime")) or datetime.now(timezone.utc)
     unread = not bool(item.get("isRead", False))
     flag = item.get("flag") if isinstance(item.get("flag"), dict) else {}
     starred = str(flag.get("flagStatus", "")).strip().lower() == "flagged"
     record = _message_record(
         account_id, msg_id, from_name, from_email, to_text, subject, body,
-        dt, unread, starred,
+        dt, unread, starred, blocks,
     )
     return record, dt
 
 
 def _fetch_graph(account, limit):
     account_id = _account_id(account)
-    select = "id,subject,from,toRecipients,receivedDateTime,body,isRead,flag"
+    select = "id,subject,from,toRecipients,receivedDateTime,body,bodyPreview,isRead,flag"
     query = "$top={}&$orderby={}&$select={}".format(
         limit,
         quote("receivedDateTime desc"),
@@ -1303,7 +1250,7 @@ def _fetch_graph(account, limit):
         account,
         "GET",
         url,
-        headers={"Prefer": 'outlook.body-content-type="text"'},
+        headers={"Prefer": 'outlook.body-content-type="html"'},
     )
     value = data.get("value")
     if not isinstance(value, list):

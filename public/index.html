@@ -33,7 +33,7 @@
       <div class="brand">
         <img class="brand-mark" src="logo.svg" alt="" width="28" height="28">
         <span class="brand-name">Foldmail</span>
-        <span class="mode" id="mode"></span>
+        <span class="mode" id="mode" hidden>示例模式</span>
         <button class="icon-btn side-close" id="sideClose" type="button" aria-label="收起侧栏"><i data-lucide="x"></i></button>
       </div>
       <button class="compose-btn" id="composeBtn" type="button"><i data-lucide="square-pen"></i><span>写信</span></button>
@@ -110,6 +110,17 @@
     </main>
   </div>
 
+  <dialog class="sheet" id="linkDialog" aria-labelledby="linkTitle">
+    <form method="dialog">
+      <div class="sheet-head"><h2 id="linkTitle">打开邮件中的链接？</h2></div>
+      <div class="link-target"><strong dir="ltr"></strong><p dir="ltr"></p></div>
+      <div class="sheet-foot">
+        <button class="btn" type="submit" autofocus>取消</button>
+        <button class="btn primary" type="button">在浏览器中打开</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog class="sheet" id="compose" aria-labelledby="composeTitle">
     <form id="composeForm" novalidate>
       <div class="sheet-head">
@@ -141,6 +152,7 @@
   <script src="desktop.js"></script>
   <script src="store.js"></script>
   <script src="accounts.js"></script>
+  <script src="mail-body.js"></script>
   <script src="ui.js"></script>
 </body>
 </html>
