@@ -207,6 +207,10 @@ function bridge(preset) {
       await google.click();
       const cancel = dialog.getByRole('button', { name: '取消登录' });
       assert.ok(await cancel.isVisible());
+      if (await page.evaluate(() => window.foldmailPlatform === 'android')) {
+        assert.match(await dialog.innerText(), /等待 Google 授权/);
+        assert.doesNotMatch(await dialog.innerText(), /等待浏览器/);
+      }
       await cancel.click();
       await errorShown(/已取消.*授权/);
       assert.ok(!(await cancel.isVisible()));
@@ -986,6 +990,8 @@ function bridge(preset) {
     await hosted.locator('#addBtn').click();
     await setup.locator('.fm-choice').filter({ hasText: 'Gmail' }).click();
     assert.match(await setup.innerText(), /GOOGLE_CLIENT_ID/);
+    assert.equal(await setup.locator('input[type="password"]').count(), 0);
+    await setup.getByRole('button', { name: '使用 Google 应用专用密码' }).click();
     assert.equal(await setup.locator('input[type="password"]').count(), 1);
     await setup.locator('input[type="email"]').fill('me@gmail.com');
     await setup.locator('input[type="password"]').fill('app-password');

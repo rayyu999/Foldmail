@@ -224,7 +224,7 @@
           } finally {
             cancel.hidden = true;
           }
-        }, settings.desktop ? "等待浏览器授权…" : "正在跳转…");
+        }, android && googleLogin ? "等待 Google 授权…" : settings.desktop ? "等待浏览器授权…" : "正在跳转…");
       }, "primary");
       const cancel = button("取消登录", () => {
         cancel.disabled = true;
@@ -233,11 +233,12 @@
       cancel.hidden = true;
       body.append(row(id, provider.title, "官方授权登录"),
         note("Foldmail 需要读取和发送邮件的权限。授权后会先显示最新邮件，向下滚动可加载更早的邮件。"),
-        note(android && id === "gmail" ? "将打开系统的 Google 账号选择器，授权后直接回到收件箱，无需输入密码。"
+        note(android && googleLogin ? (reconnect ? "将在系统中确认这个 Google 账号的授权。"
+          : "请在系统中选择 Google 账号。授权后会自动回到收件箱。")
           : android ? "将在系统浏览器中登录。授权成功后，请切回 Foldmail 查看收件箱。"
           : settings.desktop ? "将在默认浏览器中登录。完成后，应用会自动回到收件箱。"
           : "登录跳转会重新加载页面。请先保存需要保留的本地内容。"));
-      if (reconnect) body.append(note((android && id === "gmail" ? "请选择同一个 Google 账号（" : "请在浏览器中登录同一个邮箱（") +
+      if (reconnect) body.append(note((android && googleLogin ? "本次只会更新原账号的授权（" : "请在浏览器中登录同一个邮箱（") +
         reconnect.email + "）。已保存的邮件和本机标记会保留。"));
       const choice = saved();
       if (choice) body.append(choice);

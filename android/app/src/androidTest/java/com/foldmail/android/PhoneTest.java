@@ -21,6 +21,7 @@ import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import com.chaquo.python.Python;
+import com.google.android.gms.tasks.TaskCompletionSource;
 
 import org.json.JSONObject;
 import org.junit.Test;
@@ -305,6 +306,71 @@ public class PhoneTest {
     private static void deliver(ActivityScenario<MainActivity> screen, int requestCode, int resultCode,
                                 Intent data) {
         screen.onActivity(activity -> activity.onActivityResult(requestCode, resultCode, data));
+    }
+
+    @Test public void gmailFromWelcomeUsesNativeBridgeAndReceivesMail() throws Exception {
+        try (ActivityScenario<MainActivity> screen = ActivityScenario.launch(MainActivity.class)) {
+            await(screen, "window.Foldmail?.snapshot().welcome");
+            Device device = deviceOf(screen);
+            GoogleAuth.Gateway original = device.googleAuth.gateway;
+            FakeGoogleGateway fake = new FakeGoogleGateway();
+            fake.authorizeResult = GoogleAuth.Result.token("fixture-google-token",
+                    GoogleAuth.SCOPES, "chosen@example.org");
+            device.googleAuth.gateway = fake;
+            com.chaquo.python.PyObject fixture = Python.getInstance().getModule("device_fixture");
+            com.chaquo.python.PyObject restore = fixture.callAttr("install_google");
+            try {
+                js(screen, "document.querySelector('#welcome [data-provider=gmail]').click()");
+                await(screen, "document.querySelector('.fm-dialog .fm-primary')?.textContent === '使用 Google 继续'");
+                js(screen, "document.getElementById('fm-remember').checked = false;"
+                        + "document.querySelector('.fm-dialog .fm-primary').click()");
+                Integer code = fake.chooserRequests.poll(10, TimeUnit.SECONDS);
+                assertNotNull(code);
+                deliver(screen, code, Activity.RESULT_OK, accountIntent("chosen@example.org"));
+                await(screen, "!Foldmail.snapshot().busy && Foldmail.snapshot().accounts[0]?.email === 'chosen@example.org'"
+                        + " && Foldmail.snapshot().messages[0]?.subject === 'Gmail 模拟来信'");
+                assertEquals("false", js(screen, "JSON.stringify(Foldmail.snapshot()).includes('fixture-google-token')"));
+                assertEquals("false", js(screen, "Foldmail.snapshot().accounts[0].remembered"));
+                assertEquals(1, fake.accounts.size());
+                js(screen, "Foldmail.disconnect(Foldmail.snapshot().accounts[0].id)");
+                await(screen, "Foldmail.snapshot().welcome");
+            } finally {
+                device.googleAuth.gateway = original;
+                restore.call();
+            }
+        }
+    }
+
+    @Test public void cancellingGoogleLoginStopsWaitingForPlayServices() throws Exception {
+        try (ActivityScenario<MainActivity> screen = ActivityScenario.launch(MainActivity.class)) {
+            Device device = deviceOf(screen);
+            GoogleAuth.PlayGateway play = new GoogleAuth.PlayGateway(device);
+            TaskCompletionSource<String> late = new TaskCompletionSource<>();
+            CountDownLatch started = new CountDownLatch(1);
+            ExecutorService executor = Executors.newSingleThreadExecutor();
+            try {
+                Future<String> result = executor.submit(() -> {
+                    device.loginThread = Thread.currentThread();
+                    started.countDown();
+                    try {
+                        return play.await(late.getTask(), 30000);
+                    } catch (java.util.concurrent.CancellationException cancelled) {
+                        return "cancelled";
+                    } finally {
+                        device.loginThread = null;
+                    }
+                });
+                assertTrue(started.await(5, TimeUnit.SECONDS));
+                device.cancelled = true;
+                assertEquals("cancelled", result.get(3, TimeUnit.SECONDS));
+                late.setResult("ignored");
+                // A different mailbox's silent renewal remains independent.
+                assertEquals("ignored", play.await(late.getTask(), 1000));
+            } finally {
+                device.cancelled = false;
+                executor.shutdownNow();
+            }
+        }
     }
 
     @Test public void googleTokenSilentRenewalPinsAccountAndNeverOpensUi() throws Exception {

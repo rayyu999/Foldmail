@@ -55,7 +55,7 @@ public final class Device {
         directory = new File(activity.getNoBackupFilesDir(), "mailboxes");
         cacheDirectory = new File(activity.getCacheDir(), "updates");
         preferences = activity.getSharedPreferences("foldmail", Context.MODE_PRIVATE);
-        googleAuth = new GoogleAuth(this, context, new GoogleAuth.PlayGateway(), GoogleAuth.TIMEOUT_MS);
+        googleAuth = new GoogleAuth(this, context, new GoogleAuth.PlayGateway(this), GoogleAuth.TIMEOUT_MS);
     }
 
     Activity activity() {

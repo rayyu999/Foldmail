@@ -77,3 +77,27 @@ def install(bridge):
 
 def disconnect_network():
     providers.fetch_inbox = offline
+
+
+def install_google():
+    """Exercise the real Gmail parser and API paths without leaving the emulator."""
+    previous_http, previous_fetch = providers._http_json, providers.fetch_inbox
+
+    def google(url, *, headers, **kwargs):
+        assert headers["Authorization"] == "Bearer fixture-google-token"
+        assert url.startswith(providers.GMAIL_API_BASE + "/")
+        path = urlsplit(url).path
+        if path.endswith("/profile"):
+            return {"emailAddress": "chosen@example.org"}
+        if path.endswith("/messages"):
+            return {"messages": [{"id": "first"}]}
+        assert path.endswith("/messages/first")
+        return {"id": "first", "labelIds": ["INBOX"], "internalDate": "1797573600000",
+                "payload": {"mimeType": "text/plain", "body": {"data": "SGVsbG8"},
+                            "headers": [{"name": "Subject", "value": "Gmail 模拟来信"}]}}
+
+    def restore():
+        providers._http_json, providers.fetch_inbox = previous_http, previous_fetch
+
+    providers._http_json, providers.fetch_inbox = google, providers._fetch_gmail
+    return restore

@@ -29,6 +29,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -57,7 +58,7 @@ final class GoogleAuth {
 
     private final Device device;
     private final Context context;
-    private final AtomicInteger nextRequestCode = new AtomicInteger(0x4A00);
+    private static final AtomicInteger nextRequestCode = new AtomicInteger();
     private final ConcurrentHashMap<Integer, Interaction> waiting = new ConcurrentHashMap<>();
 
     GoogleAuth(Device device, Context context, Gateway gateway, long timeoutMs) {
@@ -359,6 +360,28 @@ final class GoogleAuth {
     }
 
     static final class PlayGateway implements Gateway {
+        private final Device device;
+
+        PlayGateway(Device device) {
+            this.device = device;
+        }
+
+        // Play services may still finish after the user has cancelled. Stop waiting
+        // on the login thread without interrupting another mailbox's silent renewal.
+        <T> T await(Task<T> task, long timeoutMs)
+                throws TimeoutException, InterruptedException, ExecutionException {
+            long deadline = SystemClock.elapsedRealtime() + timeoutMs;
+            CountDownLatch ready = new CountDownLatch(1);
+            task.addOnCompleteListener(Runnable::run, ignored -> ready.countDown());
+            while (true) {
+                if (device.stopped() || (device.cancelled && Thread.currentThread() == device.loginThread))
+                    throw new CancellationException();
+                long left = deadline - SystemClock.elapsedRealtime();
+                if (left <= 0) throw new TimeoutException();
+                if (ready.await(Math.min(left, 100), TimeUnit.MILLISECONDS)) return Tasks.await(task);
+            }
+        }
+
         @Override public boolean available(Context context) {
             try {
                 return GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(context)
@@ -373,8 +396,10 @@ final class GoogleAuth {
             try {
                 Task<Void> task = Identity.getAuthorizationClient(context)
                         .clearToken(ClearTokenRequest.builder().setToken(token).build());
-                Tasks.await(task, timeoutMs, TimeUnit.MILLISECONDS);
+                await(task, timeoutMs);
                 return null;
+            } catch (CancellationException failure) {
+                return CANCELLED;
             } catch (TimeoutException failure) {
                 return TIMEOUT;
             } catch (InterruptedException failure) {
@@ -396,10 +421,11 @@ final class GoogleAuth {
                         .setAccount(account)
                         .setRequestedScopes(requested)
                         .build();
-                AuthorizationResult result = Tasks.await(
-                        Identity.getAuthorizationClient(context).authorize(request),
-                        timeoutMs, TimeUnit.MILLISECONDS);
+                AuthorizationResult result = await(
+                        Identity.getAuthorizationClient(context).authorize(request), timeoutMs);
                 return convert(result);
+            } catch (CancellationException failure) {
+                return Result.error(CANCELLED);
             } catch (TimeoutException failure) {
                 return Result.error(TIMEOUT);
             } catch (InterruptedException failure) {

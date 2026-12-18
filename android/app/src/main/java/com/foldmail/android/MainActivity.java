@@ -80,7 +80,7 @@ public final class MainActivity extends Activity {
             }
             // The original page was destroyed while the user was in the browser.
             Button cancel = new Button(this);
-            cancel.setText("等待浏览器授权… 取消登录");
+            cancel.setText("等待授权… 取消登录");
             cancel.setOnClickListener(v -> {
                 session.device.cancelled = true;
                 cancel.setEnabled(false);
