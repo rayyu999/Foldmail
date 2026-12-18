@@ -34,6 +34,10 @@ class Device:
         self.downloads_supported = True
         self.downloads = {}
         self.publish_failure = None
+        self.stage_failure = None
+        self.staged = None
+        self.installs = 0
+        self.install_status = "opened"
         self.temps = []
         self.cache = tempfile.TemporaryDirectory()
 
@@ -75,6 +79,20 @@ class Device:
         os.close(handle)
         self.temps.append(path)
         return path
+
+    def stageUpdate(self, path, name, digest, size):
+        if self.stage_failure:
+            raise self.stage_failure
+        self.staged = (name, digest, size, self.preview, Path(path).read_bytes())
+
+    def pendingUpdate(self):
+        return self.staged[0] if self.staged and self.staged[3] == self.preview else ""
+
+    def installUpdate(self):
+        if not self.pendingUpdate():
+            return "invalid"
+        self.installs += 1
+        return self.install_status
 
     def publishUpdate(self, path, name):
         if self.publish_failure is not None:
@@ -306,7 +324,6 @@ class AndroidTest(unittest.TestCase):
         asset = Asset("https://github.com/foldmail/foldmail/releases/download/v0.3.4/Foldmail-0.3.4.apk",
                       "Foldmail-0.3.4.apk", 7, "a" * 64)
         self.device.downloads["Foldmail-0.3.4.apk"] = b"user-file"
-        self.device.cancelled = True
         seen = {}
 
         def fake_download(target, stream, cancelled):
@@ -318,29 +335,66 @@ class AndroidTest(unittest.TestCase):
         with patch.object(updates, "download", side_effect=fake_download):
             result = self.bridge.save_update(asset, self.device.isLoginCancelled)
         self.assertEqual(result, {"status": "saved", "filename": "Foldmail-0.3.4 (1).apk",
-                                  "location": "系统下载目录"})
+                                  "location": "系统下载目录", "installable": True})
         self.assertIs(seen["asset"], asset)
         self.assertTrue(seen["writable"])
-        self.assertTrue(seen["cancelled"])
+        self.assertFalse(seen["cancelled"])
         self.assertEqual(self.device.downloads["Foldmail-0.3.4.apk"], b"user-file")
         self.assertEqual(self.device.downloads["Foldmail-0.3.4 (1).apk"], b"apkdata")
         self.assertTrue(self.device.temps)
         self.assertTrue(all(not os.path.exists(path) for path in self.device.temps))
 
-    def test_old_android_hands_apk_to_browser_without_downloading(self):
-        asset = Asset("https://github.com/foldmail/foldmail/releases/download/v0.3.4/Foldmail-0.3.4.apk",
-                      "Foldmail-0.3.4.apk", 7, "a" * 64)
+    def test_android_installs_from_verified_copy_and_survives_restart(self):
+        asset = updates.Asset("Foldmail-1.0.0-Android.apk", 7,
+                              "https://github.com/rayyu999/Foldmail/releases/download/v1.0.0/Foldmail-1.0.0-Android.apk",
+                              "a" * 64)
+        release = updates.Release("1.0.0", "v1.0.0", False, True, asset)
+        with patch.object(updates, "check", return_value=release), patch.object(
+                updates, "download", side_effect=lambda a, s, c: s.write(b"apkdata")) as download:
+            with patch.object(self.bridge.service.session, "load", side_effect=AssertionError):
+                self.assertEqual(self.call("installUpdate"), {"status": "invalid"})
+                self.call("checkUpdates")
+                saved = self.call("downloadUpdate", version="1.0.0")
+                self.assertTrue(saved["installable"])
+                self.assertEqual(self.device.staged, (asset.name, asset.sha256, 7, False, b"apkdata"))
+                self.assertEqual(self.device.installs, 0)
+                self.assertEqual(self.call("installUpdate"), {"status": "opened"})
+            self.device.downloads.clear()
+            self.reopen()
+            self.assertEqual(self.call("updateSettings")["pendingInstall"], asset.name)
+            for status in ("ready", "unavailable", "opened"):
+                self.device.install_status = status
+                self.assertEqual(self.call("installUpdate"), {"status": status})
+            self.assertFalse(self.call("setUpdateChannel", channel="preview").get("pendingInstall"))
+            self.assertEqual(self.call("installUpdate"), {"status": "invalid"})
+            self.assertEqual(self.call("setUpdateChannel", channel="stable")["pendingInstall"], asset.name)
+            self.assertEqual(download.call_count, 1)
+        self.assertFalse(self.device.urls)
+        self.assertTrue(all(not os.path.exists(path) for path in self.device.temps))
+
+    def test_install_rejects_page_supplied_targets_and_overlapping_work(self):
+        with patch.object(self.device, "installUpdate") as install:
+            for key in ("uri", "url", "path", "filename", "version", "sha256"):
+                pkt = dict(id=5, method="installUpdate", data={key: "file:///other.apk"})
+                self.assertTrue(json.loads(self.bridge.reply(json.dumps(pkt)))[2])
+            packet = json.dumps(dict(id=5, method="installUpdate", data={}))
+            with self.bridge.service.updates.lock:
+                self.assertTrue(json.loads(self.bridge.reply(packet))[2])
+            install.assert_not_called()
+            install.side_effect = RuntimeError("private path")
+            self.assertEqual(self.call("installUpdate"), {"status": "unavailable"})
+
+    def test_android_8_and_9_install_in_app_without_storage_permission(self):
         self.device.downloads_supported = False
-        with patch.object(updates, "download") as download:
+        asset = Asset("https://github.com/rayyu999/Foldmail/releases/download/v1.0.0/Foldmail-1.0.0-Android.apk",
+                      "Foldmail-1.0.0-Android.apk", 7, "a" * 64)
+        with patch.object(updates, "download", side_effect=lambda a, s, c: s.write(b"apkdata")):
             result = self.bridge.save_update(asset, lambda: False)
-        self.assertEqual(result, {"status": "browser", "filename": "Foldmail-0.3.4.apk", "location": ""})
-        self.assertEqual(self.device.urls, [asset.url])
-        download.assert_not_called()
-        self.assertFalse(self.device.temps)
-        with patch.object(self.device, "openUrl", side_effect=RuntimeError("private detail")):
-            with self.assertRaises(app.RequestError) as failed:
-                self.bridge.save_update(asset, lambda: False)
-        self.assertNotIn("private", str(failed.exception))
+        self.assertTrue(result["installable"])
+        self.assertEqual(result["status"], "saved")
+        self.assertEqual(self.call("installUpdate"), {"status": "opened"})
+        self.assertFalse(self.device.urls)
+        self.assertFalse(self.device.downloads)
 
     def test_download_update_cleans_temp_and_translates_failures(self):
         asset = Asset("https://github.com/foldmail/foldmail/releases/download/v0.3.4/Foldmail-0.3.4.apk",
@@ -365,10 +419,19 @@ class AndroidTest(unittest.TestCase):
         self.assertTrue(all(not os.path.exists(path) for path in self.device.temps))
         self.assertFalse(self.device.downloads)
 
-        self.device.publish_failure = RuntimeError("private storage")
+        self.device.stage_failure = RuntimeError("private storage")
         with patch.object(updates, "download", side_effect=lambda a, s, c: s.write(b"apkdata")):
             with self.assertRaises(app.RequestError) as failed:
                 self.bridge.save_update(asset, lambda: False)
         self.assertNotIn("private", str(failed.exception))
         self.assertTrue(all(not os.path.exists(path) for path in self.device.temps))
+        self.assertFalse(self.device.downloads)
+
+        self.assertIsNone(self.device.staged)
+        self.device.stage_failure = None
+        self.device.publish_failure = RuntimeError("public copy unavailable")
+        with patch.object(updates, "download", side_effect=lambda a, s, c: s.write(b"apkdata")):
+            result = self.bridge.save_update(asset, lambda: False)
+        self.assertTrue(result["installable"])
+        self.assertEqual(self.call("installUpdate"), {"status": "opened"})
         self.assertFalse(self.device.downloads)
