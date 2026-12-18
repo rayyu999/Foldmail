@@ -54,7 +54,7 @@ import static org.junit.Assert.*;
 
 @RunWith(AndroidJUnit4.class)
 public class PhoneTest {
-    private String js(ActivityScenario<MainActivity> screen, String expression) throws Exception {
+    static String js(ActivityScenario<MainActivity> screen, String expression) throws Exception {
         ArrayBlockingQueue<String> result = new ArrayBlockingQueue<>(1);
         screen.onActivity(activity -> {
             WebView web = activity.web;
@@ -64,7 +64,7 @@ public class PhoneTest {
         return result.poll(5, TimeUnit.SECONDS);
     }
 
-    private void await(ActivityScenario<MainActivity> screen, String check) throws Exception {
+    static void await(ActivityScenario<MainActivity> screen, String check) throws Exception {
         long end = SystemClock.elapsedRealtime() + 30000;
         do {
             if ("true".equals(js(screen, "!!(" + check + ")"))) return;
