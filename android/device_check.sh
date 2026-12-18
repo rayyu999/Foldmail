@@ -47,8 +47,11 @@ if ! gradle --console=plain :app:connectedDebugAndroidTest; then
     exit 1
 fi
 # Smoke-check the unmodified release code with a throwaway, runner-only signature.
-"$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$HOME/.android/debug.keystore" \
-    --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android \
+keytool -genkeypair -noprompt -keystore "$RUNNER_TEMP/smoke.p12" -storetype PKCS12 \
+    -alias smoke -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=Foldmail CI only' \
+    -storepass android -keypass android
+"$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$RUNNER_TEMP/smoke.p12" \
+    --ks-key-alias smoke --ks-pass pass:android --key-pass pass:android \
     --out "$RUNNER_TEMP/phone.apk" app/build/outputs/apk/release/app-release-unsigned.apk
 adb install "$RUNNER_TEMP/phone.apk"
 adb shell am start -W -n com.foldmail.android/.MainActivity
