@@ -11,11 +11,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - run: 'python3 -m pip install --only-binary=:all: cryptography==51.0.1'
+      - run: python3 -m unittest discover -s tests
+  browser:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: 'python3 -m pip install --only-binary=:all: cryptography==51.0.1'
-      - run: python3 -m unittest discover -s tests
       - run: node --test tests/store.test.cjs
       - run: for script in public/*.js; do node --check "$script"; done
       - run: npm install --no-save --no-package-lock --ignore-scripts playwright@1.56.1
@@ -46,13 +50,15 @@ jobs:
           python-version: '3.12'
       - run: 'python3 -m pip install --only-binary=:all: cryptography==51.0.1'
       - run: python3 -m unittest discover -s tests -p 'test_update*.py'
+      - name: Verify mailbox transfer and native network interfaces
+        run: python -m unittest discover -s tests -p 'test_transfer*.py'
       - name: Check native image route and socket binding
         run: python3 -m unittest discover -s tests -p test_image_network.py
       - run: python3 desktop/package_macos.py
       - run: codesign --verify --deep --strict dist/Foldmail.app
       - run: python3 tests/macos_smoke.py
       - name: Package the verified Mac app
-        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/gmail-sign-in' || github.ref == 'refs/heads/feat/check-updates' || startsWith(github.ref, 'refs/heads/release/')
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/qr-account-transfer' || github.ref == 'refs/heads/feat/gmail-sign-in' || github.ref == 'refs/heads/feat/check-updates' || startsWith(github.ref, 'refs/heads/release/')
         working-directory: dist
         run: |
           version=$(plutil -extract CFBundleShortVersionString raw Foldmail.app/Contents/Info.plist)
@@ -65,7 +71,7 @@ jobs:
           hdiutil verify "$name.dmg"
           shasum -a 256 "$name.dmg" "$name.zip" > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
-        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/gmail-sign-in' || github.ref == 'refs/heads/feat/check-updates' || startsWith(github.ref, 'refs/heads/release/')
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/qr-account-transfer' || github.ref == 'refs/heads/feat/gmail-sign-in' || github.ref == 'refs/heads/feat/check-updates' || startsWith(github.ref, 'refs/heads/release/')
         with:
           name: Foldmail-macOS-arm64
           path: |
