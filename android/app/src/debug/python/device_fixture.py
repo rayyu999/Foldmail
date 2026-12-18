@@ -111,7 +111,10 @@ def install_update(path):
 
 
 def install_google():
-    """Exercise the real Gmail parser and API paths without leaving the emulator."""
+    """Gmail stays local. The only external resource is a fixed JPEG from this repository."""
+    sample = ("https://raw.githubusercontent.com/rayyu999/Foldmail/"
+              "1f0a0fb19c93b41b4e17cb56d6124b392936d461/public/assets/chen.jpg")
+    body = HTML + f'<img width="108" height="108" alt="远程示例" src="{sample}">'
     previous_http, previous_fetch = providers._http_json, providers.fetch_inbox
     previous_read = providers._GmailReader._read_once
     failures = 2
@@ -137,7 +140,7 @@ def install_google():
         message = {"id": mid, "labelIds": ["INBOX"], "internalDate": "1797573600000",
                    "payload": {"mimeType": "multipart/alternative", "parts": [
                        {"mimeType": "text/plain", "body": {"data": "SGVsbG8"}},
-                       {"mimeType": "text/html", "body": {"data": base64.urlsafe_b64encode(HTML.encode()).decode()}}],
+                       {"mimeType": "text/html", "body": {"data": base64.urlsafe_b64encode(body.encode()).decode()}}],
                                "headers": [{"name": "Subject", "value": "Gmail 模拟来信"}]}}
         return json.dumps(message).encode()
 

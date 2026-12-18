@@ -1129,6 +1129,19 @@ function bridge(preset) {
       assert.equal(await phone.evaluate(() => document.querySelector('.mail-rich').shadowRoot.querySelector('img').getAttribute('src')), null);
       assert.equal(await phone.evaluate(() => document.querySelector('.mail-rich').shadowRoot.querySelector('img').alt), '第二封图片');
 
+      // A blank response or a decode error must not leave a permanent empty placeholder.
+      const retry = phone.locator('.mail-rich').getByRole('button', { name: '重试图片' });
+      await retry.waitFor({ state: 'visible' });
+      await phone.evaluate(() => { window.__bridge.rich.images['second:0'] = 'data:image/png;base64,AAAA'; });
+      await retry.click();
+      await phone.waitForFunction(() => document.querySelector('.mail-rich')?.shadowRoot
+        ?.querySelector('.fm-bar')?.innerText.includes('解码'));
+      await phone.evaluate(() => { window.__bridge.rich.images['second:0'] = window.__bridge.rich.images['rich:1']; });
+      await retry.click();
+      await phone.waitForFunction(() => document.querySelector('.mail-rich')?.shadowRoot?.querySelector('img')?.naturalWidth === 600);
+      await retry.waitFor({ state: 'hidden' });
+      assert.equal((await images()).filter(i => i.id === 'second').length, 3);
+
       // A failed read keeps the text body.
       const seen = (await images()).length;
       await phone.locator('#backBtn').click();

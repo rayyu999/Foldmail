@@ -66,6 +66,7 @@ if ! gradle --console=plain :app:connectedDebugAndroidTest; then
     adb logcat -d -s AndroidRuntime:E TestRunner:E chromium:E | tail -90
     exit 1
 fi
+adb pull /sdcard/foldmail-remote-image.png screenshots/remote-image.png
 # Gradle reinstalls the target and resets AppOps. Run the authorized-source
 # scenario separately, after the final install, on this disposable AVD only.
 adb install -r app/build/outputs/apk/debug/app-debug.apk

@@ -71,7 +71,8 @@ public class PhoneTest {
         if (Python.isStarted()) Python.getInstance().getModule("android_backend");
         String state = js(screen, "[document.readyState,window.foldmailPlatform,typeof window.foldmailAndroid,"
                 + "window.Foldmail?.snapshot().starting,document.querySelectorAll('.row-main').length,"
-                + "document.querySelector('#bannerText')?.textContent,document.querySelector('.fm-error')?.textContent]");
+                + "document.querySelector('#bannerText')?.textContent,document.querySelector('.fm-error')?.textContent,"
+                + "document.querySelector('.mail-rich')?.shadowRoot?.querySelector('.fm-bar')?.textContent]");
         fail("Phone state not reached: " + check + ", debug fixture state: " + state);
     }
 
@@ -354,7 +355,19 @@ public class PhoneTest {
                 assertEquals(1, fake.accounts.size());
                 js(screen, "document.querySelector('.row-main').click()");
                 await(screen, "document.querySelector('.mail-rich')?.shadowRoot?.querySelector('img')?.naturalWidth === 24");
+                assertTrue(device.readerVisible());
+                assertTrue(device.autoImages());
+                String remote = "document.querySelector('.mail-rich').shadowRoot.querySelector('img[alt=远程示例]')";
+                js(screen, remote + ".scrollIntoView({block:'center'})");
+                await(screen, remote + ".complete && " + remote + ".naturalWidth === 108 && "
+                        + remote + ".naturalHeight === 108");
+                assertEquals("true", js(screen, remote + ".src.startsWith('data:image/jpeg;base64,')"));
                 assertEquals("true", js(screen, "Foldmail.snapshot().messages[0].body === 'Hello'"));
+                UiAutomation ui = InstrumentationRegistry.getInstrumentation().getUiAutomation();
+                try (InputStream capture = new android.os.ParcelFileDescriptor.AutoCloseInputStream(
+                        ui.executeShellCommand("screencap -p /sdcard/foldmail-remote-image.png"))) {
+                    assertEquals(-1, capture.read());
+                }
                 js(screen, "Foldmail.disconnect(Foldmail.snapshot().accounts[0].id)");
                 await(screen, "Foldmail.snapshot().welcome");
             } finally {
