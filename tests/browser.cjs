@@ -776,6 +776,11 @@ function bridge(preset) {
       assert.match(await settings.innerText(), /浏览器/);
       assert.equal(await settings.getByRole('button', { name: '重试' }).count(), 1);
       assert.equal(await github.count(), 1);
+      await settings.getByRole('button', { name: '关闭' }).click();
+      await settings.waitFor({ state: 'hidden' });
+      await phone.locator('#welcomeSettings').click();
+      await shown(phone, /无法打开系统安装器/);
+      assert.equal(await github.count(), 1);
       await setInstall({ status: 'opened' });
       await settings.getByRole('button', { name: '重试' }).click();
       await shown(phone, /已打开系统安装器/);
@@ -881,6 +886,14 @@ function bridge(preset) {
       await settings.getByRole('button', { name: '预发布版' }).click();
       await pressed(phone, 'preview');
       assert.equal(await installNow.count(), 0);
+      assert.deepEqual(await installCalls(phone), []);
+      // The previous Activity finished a download after this page had already opened.
+      await phone.evaluate(() => {
+        window.__bridge.updates.pending = 'Foldmail-0.3.8-Android.apk';
+        window.dispatchEvent(new Event('foldmailUpdateReady'));
+      });
+      await shown(phone, /Foldmail-0\.3\.8-Android\.apk/);
+      assert.equal(await installNow.count(), 1);
       assert.deepEqual(await installCalls(phone), []);
       assert.deepEqual(outside, []);
       assert.deepEqual(errors, []);

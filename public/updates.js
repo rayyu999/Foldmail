@@ -27,11 +27,30 @@
   let dialog = null;
   let title, version, status, actions;
   const channels = [];
+  let refreshPending = false;
 
   function set(patch) {
     Object.assign(state, patch);
     render();
+    if (refreshPending && !state.busy) refreshInstall();
   }
+
+  // A previous Android Activity may finish downloading after this page loaded.
+  // Refresh only the local state. Never open an installer from a notification.
+  async function refreshInstall() {
+    if (!android || !dialog?.open) { refreshPending = false; return; }
+    if (state.busy) { refreshPending = true; return; }
+    refreshPending = false;
+    const info = state.info;
+    const previous = state.ready;
+    try {
+      const result = await request("updateSettings");
+      if (state.busy || state.info !== info || state.ready !== previous || result.channel !== info?.channel) return;
+      const ready = staged(result);
+      if (ready && ready.name !== previous?.name) set({ ready, install: null, done: null });
+    } catch (_) { /* The existing settings and manual check remain usable. */ }
+  }
+  if (android) window.addEventListener("foldmailUpdateReady", refreshInstall);
 
   function problem(scope, error) {
     return { scope, message: (error && error.message) || "操作未完成，请稍后重试。" };
@@ -310,13 +329,15 @@
       dialog = null;
       channels.length = 0;
       // 重开时不再声称安装器已打开，只保留可安装入口。
-      state.install = null;
+      if (["opened", "ready"].includes(state.install?.status)) state.install = null;
     });
+    const refresh = android && state.info && !state.busy && !state.ready;
     if (!state.info && !state.busy) load();
     render();
     document.body.append(dialog);
     dialog.showModal();
     title.focus({ preventScroll: true });
+    if (refresh) refreshInstall();
   }
 
   document.getElementById("settingsBtn").hidden = false;

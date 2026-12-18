@@ -150,7 +150,7 @@ public final class MainActivity extends Activity {
                             reply.postMessage("[" + request.getLong("id") + ",{},null]");
                             return;
                         }
-                        session.dispatch(method, () -> respond(packet, reply));
+                        session.dispatch(method, () -> respond(method, packet, reply));
                     } catch (JSONException ignored) { /* Invalid requests have no reply channel. */ }
                 });
         root.removeAllViews();
@@ -180,14 +180,22 @@ public final class MainActivity extends Activity {
                 Collections.emptyMap(), new ByteArrayInputStream(new byte[0]));
     }
 
-    private void respond(String packet, JavaScriptReplyProxy reply) {
+    private void respond(String method, String packet, JavaScriptReplyProxy reply) {
         // A submitted edit belongs to the service even if its page has gone away.
         try {
             PyObject result = bridge.callAttr("reply", packet);
             if (result == null) return;
             String json = result.toJava(String.class);
             runOnUiThread(() -> {
-                if (!closed && HOME.equals(web.getUrl())) reply.postMessage(json);
+                if (!closed && HOME.equals(web.getUrl())) {
+                    reply.postMessage(json);
+                } else if ("downloadUpdate".equals(method)
+                        && session.device.activity() instanceof MainActivity current
+                        && current != this && !current.closed && current.web != null
+                        && HOME.equals(current.web.getUrl())) {
+                    // The new page owns a different request sequence. Only tell it to refresh.
+                    current.web.evaluateJavascript("window.dispatchEvent(new Event('foldmailUpdateReady'))", null);
+                }
             });
         } catch (RuntimeException failure) {
             runOnUiThread(() -> showFailure("邮件服务中断，请重新打开 Foldmail。"));
