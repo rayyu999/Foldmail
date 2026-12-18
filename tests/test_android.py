@@ -7,11 +7,12 @@ import tempfile
 import unittest
 from dataclasses import dataclass
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import app
 import providers
 from gmail_transport import mail_server
+from test_mail_images import address, server
 from desktop import updates
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "android/app/src/main/python"))
@@ -62,6 +63,9 @@ class Device:
 
     def openUrl(self, url):
         self.urls.append(url)
+
+    def imageVpn(self):
+        return None
 
     def autoImages(self):
         return self.images
@@ -223,6 +227,40 @@ class AndroidTest(unittest.TestCase):
             self.call("disconnect", accountId=args["accountId"])
             reply = self.bridge.reply(json.dumps(dict(id=1, method="mailImage", data=dict(photo, manual=True))))
             self.assertNotIn("data:image", reply)
+
+    def test_android_image_uses_the_active_fake_ip_vpn_and_checks_tls(self):
+        args, _ = self.rich_gmail()
+        photo = dict(args, view=self.call("mailContent", **args)["view"], ref=1, manual=False)
+        vpn = Mock()
+        self.device.imageVpn = Mock(return_value=vpn)
+        self.device.bindImageVpn = Mock(return_value=True)
+        def answer(host):
+            result = Mock()
+            result.getHostAddress.return_value = "198.18.0.42" if host == "img.example.org" else "198.18.0.9"
+            return [result]
+        vpn.getAllByName.side_effect = answer
+        with patch("socket.getaddrinfo", return_value=[address("198.18.0.42")]) as dns, \
+                patch("socket.socket") as tcp, patch("ssl.SSLContext.wrap_socket", autospec=True) as wrap:
+            tcp.return_value.__enter__.return_value = tcp.return_value
+            wrap.return_value = server(base64.b64decode(self.png))
+            result = self.call("mailImage", **photo)
+            self.assertTrue(result["dataUrl"].startswith("data:image/png;base64,"))
+            self.device.bindImageVpn.assert_called_once_with(vpn, tcp.return_value.fileno.return_value)
+            tcp.return_value.connect.assert_called_once_with(("198.18.0.42", 443))
+            self.assertEqual(wrap.call_args.kwargs["server_hostname"], "img.example.org")
+            self.assertTrue(wrap.call_args.args[0].check_hostname)
+            dns.assert_not_called()
+
+    def test_android_image_failures_are_categorized_without_network_details(self):
+        args, _ = self.rich_gmail()
+        photo = dict(args, view=self.call("mailContent", **args)["view"], ref=1, manual=False)
+        for addresses, code in (([address("198.18.0.42")], "address"),
+                                ([address("10.0.0.5")], "address")):
+            with patch("socket.getaddrinfo", return_value=addresses), patch("socket.socket") as tcp:
+                self.assertEqual(self.call("mailImage", **photo), {"dataUrl": "", "reason": code})
+                tcp.assert_not_called()
+        with patch("socket.getaddrinfo", side_effect=OSError("private network detail")):
+            self.assertEqual(self.call("mailImage", **photo), {"dataUrl": "", "reason": "network"})
 
     def test_legacy_mail_refetches_only_selected_gmail_then_uses_cache(self):
         args, route = self.rich_gmail()

@@ -23,9 +23,11 @@
 - [ ] 在 Android 的 device_fixture.py 和 PhoneTest.java 中加入仓库 JPEG。确认原生下载到 WebView 解码的实际结果。
 - [ ] 在 tests/test_mail_images.py、tests/test_android.py 和 tests/browser.cjs 中复现图片失败。保存远程检查结果，区分网络环境与应用缺陷。
 
+- [ ] 用模拟 VPN 验证合成地址、网络中断、私网跳转和证书错误。检查真实 Android 网络绑定接口。
+
 ### 任务 2　修复
 
-- [ ] 根据证据调整 mail_images.py 和 mail_reader.py。保持公开 HTTPS 和图片上限。仅向页面返回固定类别的错误。
+- [ ] 根据证据调整 Device.java、mail_images.py 和 mail_reader.py。增加读取系统网络状态的普通权限。保持公开 HTTPS 和图片上限。仅向页面返回固定类别的错误。
 - [ ] 在 public/rich-mail.js 处理加载、解码和重试。验证回到列表、换信和关闭自动加载后的行为。
 
 ### 任务 3　交付
