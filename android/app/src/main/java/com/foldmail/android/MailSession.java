@@ -83,6 +83,7 @@ final class MailSession {
             case "transferConfirm":
             case "transferOffer":
             case "transferAccept":
+            case "transferCancelLogin":
             case "transferCancel":
                 TRANSFER.execute(request);
                 break;
@@ -102,6 +103,13 @@ final class MailSession {
                 LOCAL.execute(request);
         }
         return true;
+    }
+
+    void screenOff() {
+        TRANSFER.execute(() -> {
+            if (service != null) service.callAttr("screen_off");
+            device.transferNetwork.reset();
+        });
     }
 
     void hide() {

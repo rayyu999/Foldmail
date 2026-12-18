@@ -107,6 +107,7 @@ class DesktopService:
         self.port = port
         self.login_lock = threading.Lock()
         self.cancel_login = threading.Event()
+        self.authorization_cancel = self.cancel_login
         self.device_cancelled = cancelled
         self.closed = threading.Event()
         self.android = platform == "android"
@@ -121,7 +122,7 @@ class DesktopService:
         self.updates = UpdateService(platform, preferences, open_url, save_update, self.closed.is_set)
 
     def login_cancelled(self):
-        return (self.closed.is_set() or self.cancel_login.is_set()
+        return (self.closed.is_set() or self.authorization_cancel.is_set()
                 or (self.device_cancelled is not None and self.device_cancelled()))
 
     def oauth_options(self):
@@ -223,12 +224,14 @@ class DesktopService:
         return result
 
     @contextmanager
-    def authorization(self, provider, email):
+    def authorization(self, provider, email, cancelled=None):
         """Keep the login slot until the caller checks identity and commits the account."""
         app.require(self.oauth_options().get(provider), "此邮箱的官方登录不可用。")
         app.require(self.login_lock.acquire(blocking=False), "请先完成或取消上一次登录。")
         try:
-            self.cancel_login.clear()
+            if cancelled is None:
+                self.cancel_login.clear()
+            self.authorization_cancel = cancelled if cancelled is not None else self.cancel_login
             app.require(not self.login_cancelled(), "已取消授权。")
             if provider == "gmail" and self.android:
                 profile = self.android_google.login(email)
@@ -237,6 +240,7 @@ class DesktopService:
             app.require(not self.login_cancelled(), "已取消授权。")
             yield profile
         finally:
+            self.authorization_cancel = self.cancel_login
             self.login_lock.release()
 
     def login(self, provider):

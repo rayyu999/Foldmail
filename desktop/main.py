@@ -92,6 +92,8 @@ class FoldmailDelegate(NSObject, protocols=[objc.protocolNamed("WKUIDelegate")])
         self.web.setUIDelegate_(self)
         NSDistributedNotificationCenter.defaultCenter().addObserver_selector_name_object_(
             self, "screenLocked:", "com.apple.screenIsLocked", None)
+        NSDistributedNotificationCenter.defaultCenter().addObserver_selector_name_object_(
+            self, "screenUnlocked:", "com.apple.screenIsUnlocked", None)
         self.web.setAutoresizingMask_(Mac.NSViewWidthSizable | Mac.NSViewHeightSizable)
         self.window.setContentView_(self.web)
         self.window.makeFirstResponder_(self.web)
@@ -119,7 +121,11 @@ class FoldmailDelegate(NSObject, protocols=[objc.protocolNamed("WKUIDelegate")])
 
     @objc.typedSelector(b"v@:@")
     def screenLocked_(self, notification):
-        self.service.transfer.hide()
+        self.service.transfer.screen_locked(True)
+
+    @objc.typedSelector(b"v@:@")
+    def screenUnlocked_(self, notification):
+        self.service.transfer.screen_locked(False)
 
     def applicationWillTerminate_(self, notification):
         NSDistributedNotificationCenter.defaultCenter().removeObserver_(self)

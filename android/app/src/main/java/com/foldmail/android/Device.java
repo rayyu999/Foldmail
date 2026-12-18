@@ -112,7 +112,16 @@ public final class Device {
     }
 
     public boolean transferVisible() {
-        return visible && !stopped() && context.getSystemService(PowerManager.class).isInteractive()
+        return visible && transferUnlocked();
+    }
+
+    public void cancelTransferLogin() {
+        // The Python session checks the attempt before signalling this login worker.
+        cancelled = true;
+    }
+
+    public boolean transferUnlocked() {
+        return !stopped() && context.getSystemService(PowerManager.class).isInteractive()
                 && !context.getSystemService(KeyguardManager.class).isKeyguardLocked();
     }
 

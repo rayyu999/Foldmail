@@ -134,7 +134,7 @@ class _OversizedMessage(ProviderError):
 # 通用工具
 # ---------------------------------------------------------------------------
 
-def _is_valid_email(value):
+def is_valid_email(value):
     if not isinstance(value, str):
         return False
     if not value or len(value) > 254 or not value.isascii():
@@ -562,7 +562,7 @@ def _id_token_email(token):
         value = claims.get(key)
         if isinstance(value, str):
             value = value.strip()
-            if _is_valid_email(value):
+            if is_valid_email(value):
                 return value
     return ""
 
@@ -584,7 +584,7 @@ def _fetch_userinfo_email(provider, access_token):
         value = data.get(key)
         if isinstance(value, str):
             value = value.strip()
-            if _is_valid_email(value):
+            if is_valid_email(value):
                 return value
     return ""
 
@@ -635,7 +635,7 @@ def exchange(provider, redirect_uri, code, verifier, google_desktop=False):
         email = _id_token_email(payload.get("id_token"))
         if not email:
             email = _fetch_userinfo_email(provider, access_token)
-    if not _is_valid_email(email):
+    if not is_valid_email(email):
         raise ProviderError("无法获取邮箱地址，请重新连接邮箱")
     token_type = payload.get("token_type")
     profile = {
@@ -672,13 +672,13 @@ def _gmail_profile_email(token):
     except _TooLarge:
         raise ProviderError("邮件服务返回了无法解析的数据") from None
     email = data.get("emailAddress")
-    if not isinstance(email, str) or not _is_valid_email(email.strip()):
+    if not isinstance(email, str) or not is_valid_email(email.strip()):
         raise ProviderError("邮件服务返回了无法解析的数据")
     return email.strip()
 
 
 def _verified_android_profile(token, expected_email):
-    if not isinstance(expected_email, str) or not _is_valid_email(expected_email.strip()):
+    if not isinstance(expected_email, str) or not is_valid_email(expected_email.strip()):
         raise ProviderError("邮箱地址格式不正确")
     email = _gmail_profile_email(token)
     if email.lower() != expected_email.strip().lower():
@@ -717,7 +717,7 @@ def _android_request_token(account, email, stale):
 
 def _android_access_token(account, force):
     email = account.get("email")
-    if not isinstance(email, str) or not _is_valid_email(email):
+    if not isinstance(email, str) or not is_valid_email(email):
         raise ProviderError("账号凭据不完整，请重新连接邮箱")
     token = account.get("access_token")
     if not force and isinstance(token, str) and token:
@@ -819,7 +819,7 @@ def _api(account, method, url, payload=None, headers=None, max_bytes=MAX_HTTP_BY
 def _password_credentials(account):
     email = account.get("email")
     password = account.get("password")
-    if not isinstance(email, str) or not _is_valid_email(email):
+    if not isinstance(email, str) or not is_valid_email(email):
         raise ProviderError("账号凭据不完整，请重新连接邮箱")
     if not isinstance(password, str) or not password:
         raise ProviderError("账号凭据不完整，请重新连接邮箱")
@@ -917,7 +917,7 @@ def connect_password(provider, email, password):
     if not isinstance(email, str):
         raise ProviderError("邮箱地址格式不正确")
     email = email.strip()
-    if not _is_valid_email(email):
+    if not is_valid_email(email):
         raise ProviderError("邮箱地址格式不正确")
     if (
         not isinstance(password, str)
@@ -1713,7 +1713,7 @@ def _validate_recipient(to):
     name, addr = pairs[0]
     name = _clean_header(name)
     addr = (addr or "").strip()
-    if not _is_valid_email(addr) or len(name) > 200:
+    if not is_valid_email(addr) or len(name) > 200:
         raise ProviderError("收件地址无效")
     return name, addr
 
@@ -1748,7 +1748,7 @@ def _format_recipient(name, addr):
 
 
 def _build_mime(from_email, to_name, to_addr, subject, body):
-    if not _is_valid_email(from_email):
+    if not is_valid_email(from_email):
         raise ProviderError("发件账号无效")
     msg = EmailMessage(policy=policy.SMTP)
     msg["From"] = from_email

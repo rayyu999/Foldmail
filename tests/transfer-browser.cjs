@@ -11,7 +11,7 @@ function simulate(invitation) {
     { id: 'e4', email: 'four@icloud.com', provider: 'icloud', method: 'password', credential: false },
     { id: 'e5', email: 'five@outlook.com', provider: 'outlook', method: 'oauth', credential: false },
   ];
-  let current, serial = 0, remember;
+  let current, serial = 0, remember, attempt = 0;
   const set = (phase, fields) => current = { session: current.session, direction: current.direction, phase, ...fields };
   const connected = item => {
     const account = { id: 'new-' + item.id, provider: item.provider, email: item.email, remembered: remember };
@@ -28,7 +28,7 @@ function simulate(invitation) {
     transferStart: data => {
       if (data.invitation && data.invitation !== invitation) throw new Error('邀请无效。');
       current = { session: 'pair-' + (++serial), direction: data.direction };
-      const reply = data.address ? set('inviting', { remaining: 120, invitation }) : set('connecting');
+      const reply = !data.invitation ? set('inviting', { remaining: 120, invitation }) : set('connecting');
       if (native.delay) return new Promise(resolve => { native.release = () => resolve(reply); });
       return reply;
     },
@@ -51,16 +51,24 @@ function simulate(invitation) {
       if (current.phase === 'importing') {
         const items = [connected(entries[0]), { ...entries[1], status: 'login' },
           { ...entries[2], status: 'failed', message: '验证失败，请重新输入。' }, { ...entries[3], status: 'skipped' }];
-        return set('results', { items });
+        return set('results', { items, attempt: String(++attempt) });
       }
       return current;
     },
     transferConfirm: () => set('waiting'),
     transferOffer: () => { native.sent = true; return set('waiting'); },
     transferAccept: data => { remember = data.remember; return set('importing'); },
-    transferLogin: ({ id }) => {
+    transferCancelLogin: data => {
+      if (native.login && data.session === current.session && data.attempt === current.attempt) {
+        native.login.resolve(set('results', { items: current.items, message: '已取消授权。', attempt: String(++attempt) }));
+        native.login = null;
+      }
+      return {};
+    },
+    transferLogin: ({ id, attempt: token }) => {
+      if (token !== current.attempt) throw new Error('旧请求');
       if (native.hold) return new Promise((resolve, reject) => { native.login = { resolve, reject }; });
-      return set('results', { items: current.items.map(item => item.id === id ? connected(item) : item) });
+      return set('results', { attempt: String(++attempt), items: current.items.map(item => item.id === id ? connected(item) : item) });
     },
     transferCancel: () => ({}),
   };
@@ -149,7 +157,7 @@ module.exports = async function verifyTransfer({ openDesktop, openWindows, openP
   assert.deepEqual(await calls(win, 'transferStart'), []);
   await file.setInputFiles(imageFile(qr));
   await current(win, 'verify');
-  assert.deepEqual(await calls(win, 'transferStart'), [{ direction: 'receive', invitation }]);
+  assert.deepEqual(await calls(win, 'transferStart'), [{ direction: 'receive', invitation, localAddress: '192.168.2.1' }]);
   await mac.evaluate(() => { window.__bridge.paired = true; });
   await current(mac, 'verify');
   for (const page of [mac, win]) {
@@ -223,9 +231,11 @@ module.exports = async function verifyTransfer({ openDesktop, openWindows, openP
   await oauth.click();
   await win.locator('#accounts li').nth(2).waitFor();
   assert.deepEqual(await calls(win, 'transferLogin'), [
-    { session: 'pair-1', id: 'e3', password: 'synthetic-retry' },
-    { session: 'pair-1', id: 'e2' }, { session: 'pair-1', id: 'e2' },
+    { session: 'pair-1', id: 'e3', password: 'synthetic-retry', attempt: '1' },
+    { session: 'pair-1', id: 'e2', attempt: '2' }, { session: 'pair-1', id: 'e2', attempt: '3' },
   ]);
+  assert.deepEqual(await calls(win, 'transferCancelLogin'), [{ session: 'pair-1', attempt: '2' }]);
+  assert.deepEqual(await calls(win, 'cancelLogin'), []);
   assert.deepEqual((await calls(win, 'inbox')).map(d => d.accountId), ['new-e1', 'new-e3', 'new-e2']);
   await win.locator('#transferDone').click();
   await win.locator('#transferDialog').waitFor({ state: 'detached' });

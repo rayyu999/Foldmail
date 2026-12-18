@@ -137,6 +137,12 @@ def serve(bridge, source, output):
                 raw = line.rstrip(b"\r\n").decode("utf-8-sig")
             except UnicodeDecodeError:
                 continue
+            if raw == "#network:changed":
+                bridge.service.transfer.network_changed()
+                continue
+            if raw in ("#screen:locked", "#screen:unlocked"):
+                bridge.service.transfer.screen_locked(raw == "#screen:locked")
+                continue
             if raw in ("#window:hidden", "#window:visible"):
                 bridge.service.reader.device.visible = raw == "#window:visible"
                 if raw == "#window:hidden":

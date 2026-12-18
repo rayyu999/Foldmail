@@ -2,7 +2,6 @@
 import json
 import os
 import re
-from ipaddress import IPv4Address
 
 import app
 import providers
@@ -162,6 +161,10 @@ class AndroidBridge:
     def hide(self):
         self.service.transfer.hide()
 
+    def screen_off(self):
+        # New requests must pass Device.transferVisible(), including the keyguard check.
+        self.service.transfer.close()
+
     def transfer_scan(self, data, scanned):
         # Only the native callback can supply a result. Never echo arbitrary QR text to the page.
         app.require(data.keys() == {"source"} and data["source"] in ("camera", "image"))
@@ -173,13 +176,10 @@ class AndroidBridge:
         if scanned == "cancelled":
             raise app.RequestError("已取消扫码。")
         invalid = "未识别到 Foldmail 邀请。请重试或选择清晰、完整的二维码图片。"
-        match = transfer_transport._INVITATION.fullmatch(scanned) if isinstance(scanned, str) else None
-        app.require(match, invalid)
         try:
-            address = IPv4Address(match[1])
-        except ValueError:
+            transfer_transport.parse_invitation(scanned)
+        except transfer_transport.TransportError:
             raise app.RequestError(invalid) from None
-        app.require(transfer_transport._private(address) and 1024 <= int(match[2]) <= 65535, invalid)
         return {"invitation": scanned}
 
     def reply(self, raw, scanned=None):
@@ -205,7 +205,7 @@ class AndroidBridge:
                 result = self.install_update(data)
             else:
                 app.require(method in METHODS)
-                if method in Transfer.METHODS and method not in ("transferCancel", "transferStatus"):
+                if method in Transfer.METHODS and method not in ("transferCancel", "transferCancelLogin", "transferStatus"):
                     app.require(self.device.transferVisible(), "请在应用前台继续迁移。")
                 result = self.service.request(method, data)
                 if method in ("updateSettings", "setUpdateChannel"):

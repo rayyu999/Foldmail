@@ -133,7 +133,7 @@
       const cancel = dialog.querySelector("#transferCancelLogin");
       if (!cancel || cancel.disabled) return;
       cancel.disabled = true;
-      request("cancelLogin").catch(e => {
+      request("transferCancelLogin", { session, attempt: results.attempt }).catch(e => {
         if (cancel.isConnected) {
           cancel.disabled = false;
           error.textContent = e.message;
@@ -156,10 +156,15 @@
       }).catch(() => box.toast("请重新打开 Foldmail，检查已导入的邮箱。"));
     }
 
+    function onPageHide() {
+      // Android can recreate the WebView while the system handles sign-in.
+      if (!android || !results) finish();
+    }
+
     function finish() {
       release();
       document.removeEventListener("visibilitychange", onVisibility);
-      window.removeEventListener("pagehide", finish);
+      window.removeEventListener("pagehide", onPageHide);
       dialog.close();
       dialog.remove();
     }
@@ -211,6 +216,11 @@
         if (!active(key)) return;
         info = data;
         lock("");
+        if (data.resume?.phase === "results") {
+          session = data.resume.session;
+          direction = data.resume.direction;
+          return present(data.resume);
+        }
         chooseDirection();
       } catch (e) {
         if (active(key)) fail(e.message);
@@ -294,6 +304,9 @@
             throw new Error("两台设备选择的方向相同。请让一台设备发送，另一台设备接收。");
           }
           data.invitation = invitation;
+          if (source === "file" && info.interfaces.length > 1) {
+            data.localAddress = dialog.querySelector("#transferAddress").value;
+          }
           lock("start", "正在连接另一台设备…");
         }
         const state = await request("transferStart", data);
@@ -320,6 +333,7 @@
       clearTimeout(timer);
       if (!polling) lock(method === "transferLogin" && !("password" in data) ? "oauth" : method, message);
       try {
+        if (method === "transferLogin") data.attempt = results.attempt;
         const state = await request(method, { session, ...data });
         if (!active(key)) return;
         if (!polling) lock("");
@@ -329,6 +343,16 @@
       } catch (e) {
         if (!active(key)) return;
         if (polling) return fail(e.message);
+        if (method === "transferLogin") {
+          try {
+            const state = await request("transferStatus", { session });
+            if (!active(key)) return;
+            if (state.phase === "error") return fail(state.message);
+          } catch (_) {
+            if (active(key)) fail(e.message);
+            return;
+          }
+        }
         lock("");
         error.textContent = e.message;
         poll();
@@ -500,6 +524,7 @@
     function showResults(state) {
       results = state;
       page("results", "导入结果");
+      error.textContent = state.message || "";
       const list = node("div", "transfer-list");
       let pending = 0;
       for (const item of state.items) {
@@ -560,7 +585,7 @@
     });
     dialog.addEventListener("close", () => { if (dialog.isConnected) finish(); });
     document.addEventListener("visibilitychange", onVisibility);
-    window.addEventListener("pagehide", finish);
+    window.addEventListener("pagehide", onPageHide);
     document.body.append(dialog);
     dialog.showModal();
     load();

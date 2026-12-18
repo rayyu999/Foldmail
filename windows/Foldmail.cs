@@ -3,6 +3,7 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Net.NetworkInformation;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -145,18 +146,30 @@ internal sealed class Foldmail : Form
         input = new StreamWriter(mail.StandardInput.BaseStream, new UTF8Encoding(false)) { AutoFlush = true };
         ReadMail();
         SystemEvents.SessionSwitch += SessionChanged;
+        NetworkChange.NetworkAddressChanged += NetworkChanged;
+        NetworkChange.NetworkAvailabilityChanged += NetworkChanged;
         Resize += WindowVisibility;
         VisibleChanged += WindowVisibility;
         WindowVisibility(this, EventArgs.Empty);
+    }
+
+    void NetworkChanged(object sender, EventArgs args)
+    {
+        if (closing || IsDisposed || !IsHandleCreated) return;
+        try { BeginInvoke(new Action(() => SendPacket("#network:changed"))); }
+        catch (InvalidOperationException) { /* The window closed before dispatch. */ }
     }
 
     void SessionChanged(object sender, SessionSwitchEventArgs args)
     {
         if (closing || IsDisposed) return;
         if (args.Reason == SessionSwitchReason.SessionLock || args.Reason == SessionSwitchReason.RemoteDisconnect)
-            SendPacket("#window:hidden");
+            SendPacket("#screen:locked");
         else if (args.Reason == SessionSwitchReason.SessionUnlock || args.Reason == SessionSwitchReason.RemoteConnect)
+        {
             WindowVisibility(this, EventArgs.Empty);
+            SendPacket("#screen:unlocked");
+        }
     }
 
     void WindowVisibility(object sender, EventArgs args)
@@ -248,6 +261,8 @@ internal sealed class Foldmail : Form
     void Stop(object sender, FormClosedEventArgs args)
     {
         SystemEvents.SessionSwitch -= SessionChanged;
+        NetworkChange.NetworkAddressChanged -= NetworkChanged;
+        NetworkChange.NetworkAvailabilityChanged -= NetworkChanged;
         closing = true;
         if (mail == null) return;
         try

@@ -50,7 +50,7 @@ public final class MainActivity extends ComponentActivity {
         @Override public void onReceive(Context context, Intent intent) {
             if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
                 scanner.cancel();
-                session.hide();
+                session.screenOff();
             }
         }
     };

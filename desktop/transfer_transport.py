@@ -3,7 +3,7 @@
 The session worker owns all I/O. Other threads may call close() at any time.
 Only the desktop hosting an invitation needs the certificate generator.
 """
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from datetime import datetime, timedelta, timezone
 import errno
 from functools import wraps
@@ -69,6 +69,28 @@ def _mac_networks():
         libc.freeifaddrs(head)
 
 
+class _MacNetworkWatch:
+    """Observe Wi-Fi changes even when both routers assign identical addresses."""
+
+    def __init__(self):
+        import ctypes as ct
+
+        self.lib = ct.CDLL(None)
+        self.token = ct.c_int()
+        self.flag = ct.c_int()
+        if self.lib.notify_register_check(b"com.apple.system.config.network_change", ct.byref(self.token)):
+            raise TransportError(_NETWORK_ERROR)
+        self.changed()  # The first check initializes the notification counter.
+
+    def changed(self):
+        import ctypes as ct
+
+        return self.lib.notify_check(self.token, ct.byref(self.flag)) != 0 or self.flag.value != 0
+
+    def close(self):
+        self.lib.notify_cancel(self.token)
+
+
 def _windows_networks():
     import ctypes as ct
 
@@ -130,6 +152,21 @@ def _desktop_networks():
 
 def _private(ip):
     return any(ip in block for block in _PRIVATE)
+
+
+def parse_invitation(value):
+    """Validate fixed fields before consulting any local network or opening a socket."""
+    match = _INVITATION.fullmatch(value) if isinstance(value, str) and len(value) <= 180 else None
+    if not match:
+        raise TransportError(_INVALID)
+    address, port, remote, pin, token = match.groups()
+    try:
+        ip = IPv4Address(address)
+    except ValueError:
+        raise TransportError(_INVALID) from None
+    if not _private(ip) or not 1024 <= int(port) <= 65535:
+        raise TransportError(_INVALID)
+    return ip, int(port), remote, pin, token
 
 
 def _networks(device):
@@ -292,13 +329,16 @@ class Transport:
         self._paired = False
         self._listener = self._conn = None
         self._offer = None
-        self._network = None
+        self._network = self._watch = None
         self._deadline = self._next_check = 0
         self._buffer = bytearray()
 
     def close(self):
         with self._lock:
             self._closed = True
+            if self._watch is not None:
+                self._watch.close()
+                self._watch = None
             self._offer = None
             self._buffer.clear()
             for tcp in (self._listener, self._conn):
@@ -318,6 +358,10 @@ class Transport:
     def _verify(self, force=False):
         self._alive()
         if force or time.monotonic() >= self._next_check:
+            with self._lock:
+                self._alive()
+                if self._watch is not None and self._watch.changed():
+                    raise TransportError("局域网已变化，请重新扫码。")
             if self._network not in _networks(self._device):
                 raise TransportError("局域网已变化，请重新扫码。")
             self._next_check = time.monotonic() + 0.5
@@ -330,6 +374,8 @@ class Transport:
             if self._closed or self._network is not None:
                 raise TransportError(_INVALID)
             self._network = network
+            if self._device is None and sys.platform == "darwin":
+                self._watch = _MacNetworkWatch()
             self._deadline = time.monotonic() + (120 if hosting else 10)
             tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             if hosting:
@@ -356,10 +402,12 @@ class Transport:
             if any(ready):
                 return
 
-    def _io(self, tcp, operation, *args):
+    def _io(self, tcp, operation, *args, guard=nullcontext):
         while True:
             self._verify()
-            with self._lock:
+            # The mailbox version check and a single non-blocking write are atomic.
+            # Release both locks before waiting for readiness or rechecking the network.
+            with guard(), self._lock:
                 self._alive()
                 try:
                     return operation(*args)
@@ -429,25 +477,20 @@ class Transport:
         return self._finish(code)
 
     @_abort_on_failure
-    def join(self, invitation, direction):
-        if not isinstance(invitation, str) or len(invitation) > 180 or direction not in _DIRECTIONS:
-            raise TransportError(_INVALID)
-        match = _INVITATION.fullmatch(invitation)
-        if not match:
-            raise TransportError(_INVALID)
-        address, port, remote, pin, token = match.groups()
-        ip = IPv4Address(address)
-        if not _private(ip) or not 1024 <= int(port) <= 65535 or remote != _DIRECTIONS[direction]:
+    def join(self, invitation, direction, local_address=None):
+        ip, port, remote, pin, token = parse_invitation(invitation)
+        if direction not in _DIRECTIONS or remote != _DIRECTIONS[direction]:
             raise TransportError(_INVALID)
         networks = _networks(self._device)
-        matches = [item for item in networks if _peer(item[0], ip, networks)]
+        matches = [item for item in networks if _peer(item[0], ip, networks)
+                   and (local_address is None or str(item[0].ip) == local_address)]
         if len(matches) != 1:
             raise TransportError(_NETWORK_ERROR)
         raw = self._open(matches[0], False)
         self._verify(force=True)
         with self._lock:
             self._alive()
-            result = raw.connect_ex((address, int(port)))
+            result = raw.connect_ex((str(ip), port))
         if result:
             if result not in (errno.EINPROGRESS, errno.EWOULDBLOCK, errno.EALREADY, 10035):
                 raise TransportError(_NETWORK_ERROR)
@@ -482,12 +525,12 @@ class Transport:
             self._deadline = time.monotonic() + 300
             return code
 
-    def _write(self, message):
+    def _write(self, message, guard=nullcontext):
         data = memoryview(_encode(message))
         self._verify(force=True)
         tls = self._conn
         while data:
-            count = self._io(tls, tls.send, data)
+            count = self._io(tls, tls.send, data, guard=guard)
             if not count:
                 raise TransportError(_NETWORK_ERROR)
             data = data[count:]
@@ -513,10 +556,10 @@ class Transport:
         return _decode(data)
 
     @_abort_on_failure
-    def send(self, message):
+    def send(self, message, guard=nullcontext):
         if not self._paired:
             raise TransportError(_INVALID)
-        self._write(message)
+        self._write(message, guard)
 
     @_abort_on_failure
     def recv(self):
