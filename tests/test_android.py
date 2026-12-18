@@ -1,14 +1,27 @@
 """Synthetic device storage, account records and OAuth callbacks only."""
 import json
+import os
 import sys
+import tempfile
 import unittest
+from dataclasses import dataclass
 from pathlib import Path
 from unittest.mock import patch
 
+import app
 import providers
+from desktop import updates
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "android/app/src/main/python"))
-from android_backend import AndroidBridge
+from android_backend import AndroidBridge, PhoneStorage
+
+
+@dataclass(frozen=True)
+class Asset:
+    url: str
+    name: str
+    size: int
+    sha256: str
 
 
 class Device:
@@ -17,6 +30,12 @@ class Device:
         self.paused = False
         self.urls = []
         self.cancelled = False
+        self.preview = False
+        self.downloads_supported = True
+        self.downloads = {}
+        self.publish_failure = None
+        self.temps = []
+        self.cache = tempfile.TemporaryDirectory()
 
     def isLoginCancelled(self):
         return self.cancelled
@@ -42,10 +61,40 @@ class Device:
     def setAutoReceive(self, enabled):
         self.paused = not enabled
 
+    def previewUpdates(self):
+        return self.preview
+
+    def setPreviewUpdates(self, enabled):
+        self.preview = enabled
+
+    def downloadsSupported(self):
+        return self.downloads_supported
+
+    def newUpdateFile(self):
+        handle, path = tempfile.mkstemp(dir=self.cache.name, suffix=".tmp")
+        os.close(handle)
+        self.temps.append(path)
+        return path
+
+    def publishUpdate(self, path, name):
+        if self.publish_failure is not None:
+            raise self.publish_failure
+        with open(path, "rb") as stream:
+            data = stream.read()
+        base, extension = os.path.splitext(name)
+        actual = name
+        index = 1
+        while actual in self.downloads:
+            actual = f"{base} ({index}){extension}"
+            index += 1
+        self.downloads[actual] = data
+        return actual
+
 
 class AndroidTest(unittest.TestCase):
     def setUp(self):
         self.device = Device()
+        self.addCleanup(self.device.cache.cleanup)
         self.bridge = AndroidBridge(self.device)
         self.addCleanup(lambda: self.bridge.close())
 
@@ -122,3 +171,107 @@ class AndroidTest(unittest.TestCase):
             self.assertTrue(json.loads(reply)[2])
         for raw in ("[]", "bad", '{"id":true,"method":"session","data":{}}', "x" * 530000):
             self.assertIsNone(self.bridge.reply(raw))
+
+    def test_update_preferences_default_persist_and_stay_independent(self):
+        storage = PhoneStorage(self.device)
+        self.assertFalse(storage.boolForKey_("PreviewUpdates"))
+        storage.setBool_forKey_(True, "PreviewUpdates")
+        self.assertTrue(storage.boolForKey_("PreviewUpdates"))
+        storage.setBool_forKey_(True, "PauseAutoReceive")
+        self.assertTrue(storage.boolForKey_("PauseAutoReceive"))
+        self.assertFalse(self.call("session")["autoReceive"])
+        self.assertTrue(storage.boolForKey_("PreviewUpdates"))
+        storage.setBool_forKey_(False, "PauseAutoReceive")
+        self.assertFalse(storage.boolForKey_("PauseAutoReceive"))
+        self.assertTrue(storage.boolForKey_("PreviewUpdates"))
+        self.assertTrue(self.reopen()["autoReceive"])
+        self.call("autoReceive", enabled=False)
+        self.assertFalse(self.call("session")["autoReceive"])
+        self.assertTrue(PhoneStorage(self.device).boolForKey_("PreviewUpdates"))
+
+    def test_update_methods_route_through_service(self):
+        def echo(method, data):
+            return {"method": method, "data": data}
+
+        with patch.object(self.bridge.service, "request", side_effect=echo):
+            self.assertEqual(self.call("updateSettings"),
+                             {"method": "updateSettings", "data": {}})
+            self.assertEqual(self.call("setUpdateChannel", channel="preview"),
+                             {"method": "setUpdateChannel", "data": {"channel": "preview"}})
+            self.assertEqual(self.call("checkUpdates"),
+                             {"method": "checkUpdates", "data": {}})
+            self.assertEqual(self.call("downloadUpdate", version="0.3.4-beta.2"),
+                             {"method": "downloadUpdate", "data": {"version": "0.3.4-beta.2"}})
+            self.assertEqual(self.call("openReleases"),
+                             {"method": "openReleases", "data": {}})
+
+    def test_download_update_publishes_new_file_without_overwriting(self):
+        asset = Asset("https://github.com/foldmail/foldmail/releases/download/v0.3.4/Foldmail-0.3.4.apk",
+                      "Foldmail-0.3.4.apk", 7, "a" * 64)
+        self.device.downloads["Foldmail-0.3.4.apk"] = b"user-file"
+        self.device.cancelled = True
+        seen = {}
+
+        def fake_download(target, stream, cancelled):
+            seen["asset"] = target
+            seen["writable"] = stream.writable()
+            seen["cancelled"] = cancelled()
+            stream.write(b"apkdata")
+
+        with patch.object(updates, "download", side_effect=fake_download):
+            result = self.bridge.save_update(asset, self.device.isLoginCancelled)
+        self.assertEqual(result, {"status": "saved", "filename": "Foldmail-0.3.4 (1).apk",
+                                  "location": "系统下载目录"})
+        self.assertIs(seen["asset"], asset)
+        self.assertTrue(seen["writable"])
+        self.assertTrue(seen["cancelled"])
+        self.assertEqual(self.device.downloads["Foldmail-0.3.4.apk"], b"user-file")
+        self.assertEqual(self.device.downloads["Foldmail-0.3.4 (1).apk"], b"apkdata")
+        self.assertTrue(self.device.temps)
+        self.assertTrue(all(not os.path.exists(path) for path in self.device.temps))
+
+    def test_old_android_hands_apk_to_browser_without_downloading(self):
+        asset = Asset("https://github.com/foldmail/foldmail/releases/download/v0.3.4/Foldmail-0.3.4.apk",
+                      "Foldmail-0.3.4.apk", 7, "a" * 64)
+        self.device.downloads_supported = False
+        with patch.object(updates, "download") as download:
+            result = self.bridge.save_update(asset, lambda: False)
+        self.assertEqual(result, {"status": "browser", "filename": "Foldmail-0.3.4.apk", "location": ""})
+        self.assertEqual(self.device.urls, [asset.url])
+        download.assert_not_called()
+        self.assertFalse(self.device.temps)
+        with patch.object(self.device, "openUrl", side_effect=RuntimeError("private detail")):
+            with self.assertRaises(app.RequestError) as failed:
+                self.bridge.save_update(asset, lambda: False)
+        self.assertNotIn("private", str(failed.exception))
+
+    def test_download_update_cleans_temp_and_translates_failures(self):
+        asset = Asset("https://github.com/foldmail/foldmail/releases/download/v0.3.4/Foldmail-0.3.4.apk",
+                      "Foldmail-0.3.4.apk", 7, "a" * 64)
+
+        def corrupted(target, stream, cancelled):
+            stream.write(b"partial")
+            raise updates.UpdateError("安装包校验失败。")
+
+        with patch.object(updates, "download", side_effect=corrupted):
+            with self.assertRaises(updates.UpdateError) as raised:
+                self.bridge.save_update(asset, lambda: False)
+        self.assertEqual(str(raised.exception), "安装包校验失败。")
+        self.assertTrue(self.device.temps)
+        self.assertTrue(all(not os.path.exists(path) for path in self.device.temps))
+        self.assertFalse(self.device.downloads)
+
+        with patch.object(updates, "download", side_effect=RuntimeError("private path")):
+            with self.assertRaises(app.RequestError) as failed:
+                self.bridge.save_update(asset, lambda: False)
+        self.assertNotIn("private", str(failed.exception))
+        self.assertTrue(all(not os.path.exists(path) for path in self.device.temps))
+        self.assertFalse(self.device.downloads)
+
+        self.device.publish_failure = RuntimeError("private storage")
+        with patch.object(updates, "download", side_effect=lambda a, s, c: s.write(b"apkdata")):
+            with self.assertRaises(app.RequestError) as failed:
+                self.bridge.save_update(asset, lambda: False)
+        self.assertNotIn("private", str(failed.exception))
+        self.assertTrue(all(not os.path.exists(path) for path in self.device.temps))
+        self.assertFalse(self.device.downloads)
