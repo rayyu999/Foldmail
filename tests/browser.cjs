@@ -18,6 +18,8 @@ function bridge(preset) {
       version: '0.3.4-beta.2', channel: 'stable', prerelease: true,
       check: { status: 'available', version: '0.3.5', prerelease: false, filename: 'Foldmail-0.3.5.dmg', size: 48234496 },
       download: { status: 'saved', filename: 'Foldmail-0.3.5.dmg', location: '下载目录' },
+      // `pending` is the verified package the native side still holds; `install` is what installUpdate answers.
+      pending: '', install: { status: 'opened' }, installError: '',
       gate: null,
       busy: false,
     }, preset.updates),
@@ -75,7 +77,8 @@ function bridge(preset) {
     patch: () => ({}),
     badge: () => ({}),
     send: () => ({ message: {} }),
-    updateSettings: () => ({ version: state.updates.version, channel: state.updates.channel, prerelease: state.updates.prerelease }),
+    updateSettings: () => ({ version: state.updates.version, channel: state.updates.channel, prerelease: state.updates.prerelease,
+      pendingInstall: state.updates.pending }),
     setUpdateChannel: ({ channel }) => {
       if (state.updates.channelError) throw new Error(state.updates.channelError);
       state.updates.channel = channel;
@@ -89,6 +92,10 @@ function bridge(preset) {
       if (state.updates.downloadError) throw new Error(state.updates.downloadError);
       if (version !== state.updates.check.version) throw new Error('下载的版本与上次检查不一致，请重新检查。');
       return { ...state.updates.download };
+    },
+    installUpdate: () => {
+      if (state.updates.installError) throw new Error(state.updates.installError);
+      return { ...state.updates.install };
     },
     openReleases: () => {
       if (state.updates.releasesError) throw new Error(state.updates.releasesError);
@@ -105,7 +112,7 @@ function bridge(preset) {
   const channel = { postMessage(packet) {
     const { id, method, data } = JSON.parse(packet);
     state.calls.push({ method, data });
-    const exclusive = /^(setUpdateChannel|checkUpdates|downloadUpdate|openReleases)$/.test(method);
+    const exclusive = /^(setUpdateChannel|checkUpdates|downloadUpdate|installUpdate|openReleases)$/.test(method);
     const locked = exclusive && state.updates.busy;
     if (exclusive && !locked) state.updates.busy = true;
     const settle = (result, error) => { if (exclusive && !locked) state.updates.busy = false; receive(id, result, error); };
@@ -485,9 +492,11 @@ function bridge(preset) {
 
     // Update settings: the page sends no address, and a running check is tracked across close and reopen.
     const updateCalls = (page) => page.evaluate(() => window.__bridge.calls.filter(c =>
-      /^(updateSettings|setUpdateChannel|checkUpdates|downloadUpdate|openReleases)$/.test(c.method)));
+      /^(updateSettings|setUpdateChannel|checkUpdates|downloadUpdate|installUpdate|openReleases)$/.test(c.method)));
     const shown = (page, pattern) => page.waitForFunction(source =>
       new RegExp(source).test((document.querySelector('#updateSettings') || {}).innerText || ''), pattern.source);
+    const pressed = (page, channel) => page.waitForFunction(value =>
+      document.querySelector('#updateSettings [data-channel="' + value + '"]').getAttribute('aria-pressed') === 'true', channel);
     const holdReplies = (page) => page.evaluate(() => {
       window.__bridge.updates.gate = new Promise(resolve => { window.__release = resolve; });
     });
@@ -496,6 +505,12 @@ function bridge(preset) {
       window.__bridge.updates.gate = null;
       window.__release = null;
       open();
+    });
+    const installCalls = (page) => page.evaluate(() => window.__bridge.calls.filter(c => c.method === 'installUpdate'));
+    const tapTwice = (page) => page.evaluate(() => {
+      const b = document.querySelector('#updateSettings .fm-update-actions button');
+      b.click();
+      b.click();
     });
     {
       const { page: app, pageErrors } = await openDesktop();
@@ -523,6 +538,8 @@ function bridge(preset) {
       await releaseReplies(app);
       await shown(app, /发现新版本 0\.3\.5/);
       assert.match(await settings.innerText(), /正式版 · Foldmail-0\.3\.5\.dmg · 46\.0 MB/);
+      // Desktop keeps the plain download: no installer hand-over and no system prompt wording.
+      assert.doesNotMatch(await settings.innerText(), /系统会请求确认/);
       assert.equal(await github.count(), 0);
       assert.equal((await updateCalls(app)).filter(c => c.method === 'checkUpdates').length, 1);
 
@@ -533,6 +550,7 @@ function bridge(preset) {
       assert.match(await settings.innerText(), /Foldmail-0\.3\.5\.dmg · 已保存到 下载目录/);
       assert.equal(await github.count(), 0);
       assert.deepEqual((await updateCalls(app)).find(c => c.method === 'downloadUpdate').data, { version: '0.3.5' });
+      assert.equal((await updateCalls(app)).filter(c => c.method === 'installUpdate').length, 0);
       assert.ok((await updateCalls(app)).every(c => !/https?:/i.test(JSON.stringify(c.data))));
       assert.deepEqual(pageErrors, []);
       await app.close();
@@ -634,7 +652,7 @@ function bridge(preset) {
     }
 
     // A phone: the same window opens from both pages, closes with Back and keeps touch targets large.
-    {
+    const openPhone = async (updates) => {
       const phone = await browser.newPage({ viewport: { width: 360, height: 740 }, isMobile: true, hasTouch: true });
       phone.setDefaultTimeout(8000);
       const errors = [], outside = [];
@@ -647,13 +665,20 @@ function bridge(preset) {
         }
         return route.fulfill({ path: path.join('public', url.pathname) });
       });
-      await phone.addInitScript(bridge, { platform: 'android', session: {},
-        updates: { download: { status: 'browser', filename: 'Foldmail-0.3.5.apk', location: '' } } });
+      await phone.addInitScript(bridge, { platform: 'android', session: {}, updates });
       await phone.goto('https://appassets.androidplatform.net/index.html');
-      const back = () => phone.evaluate(() => window.foldmailBack());
-      const settings = phone.locator('#updateSettings');
-      const check = settings.getByRole('button', { name: '检查更新', exact: true });
       await phone.locator('#welcome').waitFor();
+      return { phone, settings: phone.locator('#updateSettings'), errors, outside };
+    };
+    // An Android release and what a verified download of it answers.
+    const androidUpdate = (version) => ({
+      check: { status: 'available', version, prerelease: false, filename: `Foldmail-${version}.apk`, size: 12582912 },
+      download: { status: 'saved', installable: true, filename: `Foldmail-${version}.apk`, location: '应用缓存' },
+    });
+    {
+      const { phone, settings, errors, outside } = await openPhone({ download: { status: 'browser', filename: 'Foldmail-0.3.5.apk', location: '' } });
+      const back = () => phone.evaluate(() => window.foldmailBack());
+      const check = settings.getByRole('button', { name: '检查更新', exact: true });
       await phone.locator('#welcomeSettings').click();
       await settings.waitFor({ state: 'visible' });
       for (const button of [check, settings.getByRole('button', { name: '预发布版' }), settings.getByRole('button', { name: '关闭' })]) {
@@ -669,11 +694,191 @@ function bridge(preset) {
       await phone.locator('#settingsBtn').click();
       await settings.waitFor({ state: 'visible' });
       await check.click();
-      await settings.getByRole('button', { name: '下载更新' }).click();
+      await settings.getByRole('button', { name: '下载并安装' }).click();
       await shown(phone, /已交给浏览器下载/);
       assert.equal(await settings.getByRole('button', { name: '前往 GitHub 发布页' }).count(), 1);
+      assert.deepEqual(await installCalls(phone), []);
       assert.equal(await back(), true);
       await settings.waitFor({ state: 'hidden' });
+      assert.deepEqual(outside, []);
+      assert.deepEqual(errors, []);
+      await phone.close();
+    }
+
+    // Android install: a verified download goes straight to the system installer, and the entry stays for another try.
+    {
+      const { phone, settings, errors, outside } = await openPhone(androidUpdate('0.3.5'));
+      const installNow = settings.getByRole('button', { name: '立即安装' });
+      const download = settings.getByRole('button', { name: '下载并安装' });
+      const check = settings.getByRole('button', { name: '检查更新', exact: true });
+      const github = settings.getByRole('button', { name: '前往 GitHub 发布页' });
+      const setInstall = (value) => phone.evaluate(v => { window.__bridge.updates.install = v; }, value);
+      await phone.locator('#welcomeSettings').click();
+      await settings.waitFor({ state: 'visible' });
+      await check.click();
+      await shown(phone, /发现新版本 0\.3\.5/);
+      // The prompt says what the system will ask before anything starts.
+      assert.match(await settings.innerText(), /系统会请求确认[\s\S]*允许此来源/);
+      assert.equal(await settings.getByRole('button', { name: '下载更新' }).count(), 0);
+      assert.equal(await download.count(), 1);
+      assert.deepEqual(await installCalls(phone), []);
+
+      // Extra taps neither download nor hand over twice, and the hand-over carries nothing but the method.
+      await holdReplies(phone);
+      await download.click();
+      assert.match(await settings.innerText(), /正在下载 0\.3\.5/);
+      await tapTwice(phone);
+      await releaseReplies(phone);
+      await shown(phone, /已打开系统安装器/);
+      assert.match(await settings.innerText(), /请按系统提示确认/);
+      assert.doesNotMatch(await settings.innerText(), /已安装|安装完成/);
+      assert.equal((await updateCalls(phone)).filter(c => c.method === 'downloadUpdate').length, 1);
+      assert.deepEqual(await installCalls(phone), [{ method: 'installUpdate', data: {} }]);
+      assert.ok((await updateCalls(phone)).every(c => !/https?:/i.test(JSON.stringify(c.data))));
+      assert.equal(await github.count(), 0);
+      // After a cancellation the same package can be installed again, once per tap.
+      assert.equal(await installNow.count(), 1);
+      assert.ok((await installNow.boundingBox()).height >= 44);
+      await holdReplies(phone);
+      await installNow.click();
+      assert.ok(await settings.getByRole('button', { name: '正在安装…' }).isDisabled());
+      await tapTwice(phone);
+      await releaseReplies(phone);
+      await phone.waitForFunction(() => window.__bridge.calls.filter(c => c.method === 'installUpdate').length === 2);
+      await phone.waitForFunction(() => !document.querySelector('#updateSettings .fm-update-actions button').disabled);
+      assert.deepEqual(await installCalls(phone), [{ method: 'installUpdate', data: {} }, { method: 'installUpdate', data: {} }]);
+
+      // Checking again for the same update keeps the entry and opens nothing.
+      await check.click();
+      await shown(phone, /发现新版本 0\.3\.5/);
+      assert.equal(await installNow.count(), 1);
+      assert.equal(await download.count(), 0);
+      assert.equal((await installCalls(phone)).length, 2);
+      // A newer release is offered next to the package that is already verified.
+      await phone.evaluate(v => { window.__bridge.updates.check = v.check; }, androidUpdate('0.3.6'));
+      await check.click();
+      await shown(phone, /发现新版本 0\.3\.6/);
+      assert.equal(await download.count(), 1);
+      assert.equal(await installNow.count(), 1);
+
+      // A package the system could not open yet is not reported as an open installer.
+      await setInstall({ status: 'ready' });
+      await installNow.click();
+      await shown(phone, /安装包已就绪/);
+      assert.doesNotMatch(await settings.innerText(), /已打开系统安装器/);
+      assert.equal(await installNow.count(), 1);
+
+      // The installer cannot be opened: retry, with the browser download as the fallback.
+      await setInstall({ status: 'unavailable' });
+      await installNow.click();
+      await shown(phone, /无法打开系统安装器/);
+      assert.match(await settings.innerText(), /浏览器/);
+      assert.equal(await settings.getByRole('button', { name: '重试' }).count(), 1);
+      assert.equal(await github.count(), 1);
+      await setInstall({ status: 'opened' });
+      await settings.getByRole('button', { name: '重试' }).click();
+      await shown(phone, /已打开系统安装器/);
+
+      // A failing bridge is reported the same way.
+      await phone.evaluate(() => { window.__bridge.updates.installError = '模拟桥异常'; });
+      await installNow.click();
+      await shown(phone, /模拟桥异常/);
+      assert.match(await settings.innerText(), /无法开始安装/);
+      assert.equal(await settings.getByRole('button', { name: '重试' }).count(), 1);
+      assert.equal(await github.count(), 1);
+      await phone.evaluate(() => { window.__bridge.updates.installError = ''; });
+
+      // An invalid package is gone: check again and download a new one.
+      await setInstall({ status: 'invalid' });
+      await installNow.click();
+      await shown(phone, /安装包已失效/);
+      assert.equal(await installNow.count(), 0);
+      assert.equal(await github.count(), 1);
+      await check.click();
+      await shown(phone, /发现新版本 0\.3\.6/);
+      assert.equal(await download.count(), 1);
+      await phone.evaluate(v => { window.__bridge.updates.download = v.download; }, androidUpdate('0.3.6'));
+      await download.click();
+      await shown(phone, /已打开系统安装器/);
+      assert.equal((await installCalls(phone)).length, 8);
+      assert.deepEqual(outside, []);
+      assert.deepEqual(errors, []);
+      await phone.close();
+    }
+
+    // Nothing opens by itself once the window was closed or the app was in the background.
+    {
+      const { phone, settings, errors, outside } = await openPhone(androidUpdate('0.3.5'));
+      const installNow = settings.getByRole('button', { name: '立即安装' });
+      const download = settings.getByRole('button', { name: '下载并安装' });
+      const check = settings.getByRole('button', { name: '检查更新', exact: true });
+      const visibility = (value) => phone.evaluate(v => Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => v }), value);
+      await phone.locator('#welcomeSettings').click();
+      await settings.waitFor({ state: 'visible' });
+      await check.click();
+      await shown(phone, /发现新版本 0\.3\.5/);
+
+      // Closed and reopened while the download runs.
+      await holdReplies(phone);
+      await download.click();
+      await settings.getByRole('button', { name: '关闭' }).click();
+      await settings.waitFor({ state: 'hidden' });
+      await phone.locator('#welcomeSettings').click();
+      await settings.waitFor({ state: 'visible' });
+      assert.match(await settings.innerText(), /正在下载 0\.3\.5/);
+      await releaseReplies(phone);
+      await shown(phone, /下载完成/);
+      assert.deepEqual(await installCalls(phone), []);
+      assert.equal(await installNow.count(), 1);
+
+      // In the background when the download finishes; coming back to the front opens nothing either.
+      await phone.evaluate(v => { window.__bridge.updates.check = v.check; }, androidUpdate('0.3.6'));
+      await check.click();
+      await shown(phone, /发现新版本 0\.3\.6/);
+      await holdReplies(phone);
+      await download.click();
+      await visibility('hidden');
+      await releaseReplies(phone);
+      await shown(phone, /下载完成/);
+      assert.deepEqual(await installCalls(phone), []);
+      await visibility('visible');
+      assert.equal(await installNow.count(), 1);
+      assert.deepEqual(await installCalls(phone), []);
+      assert.deepEqual(outside, []);
+      assert.deepEqual(errors, []);
+      await phone.close();
+    }
+
+    // After a restart the native side names the verified package: the entry is back, nothing opens, and channels do not mix.
+    {
+      const { phone, settings, errors, outside } = await openPhone({ pending: 'cache/Foldmail-0.3.5.apk' });
+      const installNow = settings.getByRole('button', { name: '立即安装' });
+      await phone.locator('#welcomeSettings').click();
+      await settings.waitFor({ state: 'visible' });
+      await shown(phone, /版本 0\.3\.4-beta\.2/);
+      // Only a bare .apk file name counts as an entry.
+      assert.equal(await installNow.count(), 0);
+      await phone.evaluate(() => { window.__bridge.updates.pending = { name: 'Foldmail-0.3.6.apk' }; });
+      await settings.getByRole('button', { name: '预发布版' }).click();
+      await pressed(phone, 'preview');
+      assert.equal(await installNow.count(), 0);
+      await phone.evaluate(() => { window.__bridge.updates.pending = 'Foldmail-0.3.7.apk'; });
+      await settings.getByRole('button', { name: '正式版' }).click();
+      await pressed(phone, 'stable');
+      assert.equal(await installNow.count(), 1);
+      assert.match(await settings.innerText(), /Foldmail-0\.3\.7\.apk/);
+      assert.deepEqual(await installCalls(phone), []);
+      // A failed switch changes no channel and keeps the entry.
+      await phone.evaluate(() => { window.__bridge.updates.channelError = '无法保存更新渠道'; });
+      await settings.getByRole('button', { name: '预发布版' }).click();
+      await shown(phone, /切换渠道失败/);
+      assert.equal(await installNow.count(), 1);
+      // A successful switch shows only what the new channel reports.
+      await phone.evaluate(() => { window.__bridge.updates.channelError = ''; window.__bridge.updates.pending = ''; });
+      await settings.getByRole('button', { name: '预发布版' }).click();
+      await pressed(phone, 'preview');
+      assert.equal(await installNow.count(), 0);
+      assert.deepEqual(await installCalls(phone), []);
       assert.deepEqual(outside, []);
       assert.deepEqual(errors, []);
       await phone.close();

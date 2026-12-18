@@ -11,7 +11,7 @@ from desktop.service import DesktopService
 RECORD = re.compile(r"[A-Za-z0-9_-]{22}")
 METHODS = {"session", "cached", "connect", "inbox", "send", "patch", "disconnect",
            "autoReceive", "external", "openMailLink", "oauth", "updateSettings",
-           "setUpdateChannel", "checkUpdates", "downloadUpdate", "openReleases"}
+           "setUpdateChannel", "checkUpdates", "downloadUpdate", "openReleases", "installUpdate"}
 
 
 class PhoneStorage:
@@ -111,31 +111,49 @@ class AndroidBridge:
                                       save_update=self.save_update, android_google=AndroidGoogle(device))
 
     def save_update(self, asset, cancelled):
-        if not self.device.downloadsSupported():
-            try:
-                self.device.openUrl(asset.url)
-            except Exception:
-                raise app.RequestError("无法打开浏览器，请检查系统浏览器。") from None
-            return {"status": "browser", "filename": asset.name, "location": ""}
         path = None
         try:
             path = self.device.newUpdateFile()
             with open(path, "wb") as stream:
                 updates.download(asset, stream, cancelled)
-            filename = self.device.publishUpdate(path, asset.name)
-            if not isinstance(filename, str) or not filename:
-                raise ValueError
+            if cancelled():
+                raise updates.UpdateError(updates.DOWNLOAD_CANCELLED)
+            # Only a verified app-private copy is ever passed to the installer.
+            self.device.stageUpdate(path, asset.name, asset.sha256, asset.size)
+            filename, location = asset.name, "Foldmail"
+            if self.device.downloadsSupported() and not cancelled():
+                try:
+                    published = self.device.publishUpdate(path, asset.name)
+                    if isinstance(published, str) and published:
+                        filename, location = published, "系统下载目录"
+                except Exception:
+                    # The public copy is optional. Don't make the user download twice.
+                    pass
         except updates.UpdateError:
             raise
         except Exception:
-            raise app.RequestError("更新下载未完成，请检查网络和设备存储空间后重试。") from None
+            raise app.RequestError("无法准备更新，请检查存储空间、安装包版本和签名后重试。") from None
         finally:
             if path is not None:
                 try:
                     os.remove(path)
                 except OSError:
                     pass
-        return {"status": "saved", "filename": filename, "location": "系统下载目录"}
+        return {"status": "saved", "filename": filename, "location": location, "installable": True}
+
+    def install_update(self, data):
+        app.require(not data and not self.service.closed.is_set())
+        lock = self.service.updates.lock
+        app.require(lock.acquire(blocking=False), "正在处理更新，请稍候。")
+        try:
+            status = self.device.installUpdate()
+            if status in ("opened", "ready", "invalid", "unavailable"):
+                return {"status": status}
+        except Exception:
+            pass
+        finally:
+            lock.release()
+        return {"status": "unavailable"}
 
     def reply(self, raw):
         if not isinstance(raw, str) or len(raw) > 512 * 1024:
@@ -153,9 +171,15 @@ class AndroidBridge:
         try:
             if method == "badge":
                 result = {}
+            elif method == "installUpdate":
+                result = self.install_update(data)
             else:
                 app.require(method in METHODS)
                 result = self.service.request(method, data)
+                if method in ("updateSettings", "setUpdateChannel"):
+                    name = self.device.pendingUpdate()
+                    if name:
+                        result["pendingInstall"] = name
         except (app.RequestError, providers.ProviderError) as exc:
             error = str(exc)
         except Exception:

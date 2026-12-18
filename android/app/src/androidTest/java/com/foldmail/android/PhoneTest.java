@@ -6,6 +6,9 @@ import android.accounts.AccountManager;
 import android.app.Activity;
 import android.app.Instrumentation;
 import android.app.PendingIntent;
+import android.app.UiAutomation;
+import android.accessibilityservice.AccessibilityService;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.content.ContentResolver;
 import android.content.ContentUris;
 import android.content.Context;
@@ -575,6 +578,78 @@ public class PhoneTest {
                 device.googleAuth.gateway = previousGateway;
                 device.googleAuth.timeoutMs = previousTimeout;
             }
+        }
+    }
+
+    private void setDebugInstallerPermission(UiAutomation automation, String mode) throws Exception {
+        // Only the disposable CI emulator and its debug package use this precondition.
+        try (InputStream input = new android.os.ParcelFileDescriptor.AutoCloseInputStream(
+                automation.executeShellCommand("appops set com.foldmail.android.debug REQUEST_INSTALL_PACKAGES " + mode))) {
+            assertEquals("Cannot prepare the emulator", -1, input.read());
+        }
+    }
+
+    private boolean updateButton(AccessibilityNodeInfo node) {
+        if (node == null) return false;
+        String text = String.valueOf(node.getText());
+        if (node.isClickable() && ("Update".equalsIgnoreCase(text) || "更新".equals(text))) return true;
+        for (int i = 0; i < node.getChildCount(); i++) {
+            if (updateButton(node.getChild(i))) return true;
+        }
+        return false;
+    }
+
+    @Test public void verifiedDownloadOpensSystemUpdateConfirmationAndCanBeCancelled() throws Exception {
+        org.junit.Assume.assumeTrue("true".equals(InstrumentationRegistry.getArguments().getString("installFixture")));
+        Instrumentation inst = InstrumentationRegistry.getInstrumentation();
+        Context target = inst.getTargetContext();
+        assertEquals("com.foldmail.android.debug", target.getPackageName());
+        File fixture = File.createTempFile("future-", ".apk", target.getCacheDir());
+        try (InputStream in = inst.getContext().getAssets().open("update-fixture.apk")) {
+            Files.copy(in, fixture.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        }
+        UiAutomation automation = inst.getUiAutomation();
+        try (ActivityScenario<MainActivity> screen = ActivityScenario.launch(MainActivity.class)) {
+            await(screen, "window.Foldmail?.snapshot().welcome");
+            setDebugInstallerPermission(automation, "allow");
+            assertTrue(target.getPackageManager().canRequestPackageInstalls());
+            com.chaquo.python.PyObject restore = Python.getInstance().getModule("device_fixture")
+                    .callAttr("install_update", fixture.getAbsolutePath());
+            try {
+                js(screen, "document.getElementById('welcomeSettings').click()");
+                String button = "Array.from(document.querySelectorAll('#updateSettings button')).find(b=>!b.disabled && b.textContent===";
+                String check = button + "'检查更新')";
+                String download = button + "'下载并安装')";
+                await(screen, check);
+                assertTrue(js(screen, "document.getElementById('updateSettings').innerText").contains("0.3.4-beta.4"));
+                js(screen, check + ".click()");
+                await(screen, download);
+                js(screen, download + ".click()");
+                long deadline = SystemClock.elapsedRealtime() + 20000;
+                String active = "";
+                boolean confirmed = false;
+                while (SystemClock.elapsedRealtime() < deadline) {
+                    AccessibilityNodeInfo root = automation.getRootInActiveWindow();
+                    if (root != null) {
+                        active = String.valueOf(root.getPackageName());
+                        if (active.endsWith(".packageinstaller") && updateButton(root)) {
+                            confirmed = true;
+                            break;
+                        }
+                    }
+                    SystemClock.sleep(200);
+                }
+                assertTrue("Expected the system Update button, active package: " + active, confirmed);
+                // Back only. Never press the system's Update button.
+                assertTrue(automation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK));
+                await(screen, button + "'立即安装')");
+                assertEquals("Foldmail-0.3.9-Android.apk", deviceOf(screen).pendingUpdate());
+            } finally {
+                restore.call();
+            }
+        } finally {
+            setDebugInstallerPermission(automation, "default");
+            fixture.delete();
         }
     }
 

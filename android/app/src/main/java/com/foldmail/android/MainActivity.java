@@ -217,17 +217,20 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onPause() {
+        if (session != null) session.device.setVisible(this, false);
         if (web != null) web.onPause();
         super.onPause();
     }
 
     @Override protected void onResume() {
         super.onResume();
+        if (session != null) session.device.setVisible(this, true);
         if (web != null) web.onResume();
     }
 
     @Override protected void onDestroy() {
         closed = true;
+        if (session != null) session.device.setVisible(this, false);
         root.removeAllViews();
         if (web != null) web.destroy();
         session.detach(this);

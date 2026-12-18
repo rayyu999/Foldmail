@@ -79,6 +79,30 @@ def disconnect_network():
     providers.fetch_inbox = offline
 
 
+def install_update(path):
+    """Simulate GitHub only. The APK, WebView, storage and installer are real."""
+    from desktop import updates
+    from pathlib import Path
+    body = Path(path).read_bytes()
+    name = "Foldmail-0.3.9-Android.apk"
+    asset = updates.Asset(name, len(body), "https://example.invalid/" + name, hashlib.sha256(body).hexdigest())
+    previous_check, previous_download = updates.check, updates.download
+
+    def check(channel, platform):
+        assert platform == "android"
+        return updates.Release("0.3.9", "v0.3.9", False, True, asset)
+
+    def download(target, stream, cancelled):
+        assert target == asset and not cancelled()
+        stream.write(body)
+
+    def restore():
+        updates.check, updates.download = previous_check, previous_download
+
+    updates.check, updates.download = check, download
+    return restore
+
+
 def install_google():
     """Exercise the real Gmail parser and API paths without leaving the emulator."""
     previous_http, previous_fetch = providers._http_json, providers.fetch_inbox

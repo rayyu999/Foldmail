@@ -44,9 +44,11 @@ public final class Device {
     private final File cacheDirectory;
     private final SharedPreferences preferences;
     final GoogleAuth googleAuth;
+    private final UpdateInstaller installer;
     private volatile WeakReference<Activity> owner;
     volatile boolean cancelled;
     volatile Thread loginThread;
+    private volatile boolean visible;
     private boolean retired;
 
     Device(Activity activity) {
@@ -56,6 +58,11 @@ public final class Device {
         cacheDirectory = new File(activity.getCacheDir(), "updates");
         preferences = activity.getSharedPreferences("foldmail", Context.MODE_PRIVATE);
         googleAuth = new GoogleAuth(this, context, new GoogleAuth.PlayGateway(this), GoogleAuth.TIMEOUT_MS);
+        installer = new UpdateInstaller(context, cacheDirectory, preferences);
+    }
+
+    void setVisible(Activity activity, boolean visible) {
+        if (activity() == activity) this.visible = visible;
     }
 
     Activity activity() {
@@ -187,6 +194,18 @@ public final class Device {
                 } catch (RuntimeException ignored) { /* The pending row may already be gone. */ }
             }
         }
+    }
+
+    public void stageUpdate(String path, String name, String sha256, long size) throws IOException {
+        installer.stageUpdate(path, name, sha256, size, previewUpdates());
+    }
+
+    public String pendingUpdate() {
+        return installer.pendingUpdate(previewUpdates());
+    }
+
+    public String installUpdate() {
+        return installer.installUpdate(previewUpdates(), this::activity, () -> visible);
     }
 
     public void openUrl(String value) {

@@ -5,15 +5,25 @@
   // 浏览器预览没有原生桥接，无法检查或下载更新。
   if (typeof request !== "function") return;
   const { node, button } = box.ui;
+  const android = window.foldmailPlatform === "android";
   const PREFIX = {
     settings: "读取更新设置失败：", channel: "切换渠道失败：", check: "检查更新失败：",
     download: "下载失败：", releases: "无法打开发布页：",
   };
   const STATUS = ["empty", "current", "available", "unavailable"];
+  // installUpdate 的四种回答；failed 是桥调用本身出错。
+  const INSTALL = {
+    opened: ["已打开系统安装器", "请按系统提示确认。取消后可再次安装。"],
+    ready: ["安装包已就绪", "系统安装器尚未打开，回到前台后可再次安装。"],
+    invalid: ["安装包已失效", "请重新检查更新并下载。"],
+    unavailable: ["无法打开系统安装器", "请重试，或在浏览器中下载后手动安装。"],
+    failed: ["无法开始安装", "请重试，或在浏览器中下载后手动安装。"],
+  };
 
   // 状态留在模块里：关闭窗口不会取消进行中的操作，重新打开时接着显示。
   // 同一时间只有一个请求在途（应用端同样如此），所以切换渠道时不会有旧渠道的检查结果可显示。
-  const state = { info: null, busy: "", result: null, done: null, error: null, pending: "stable" };
+  // ready 是已验证、可安装的包；install 是最近一次安装请求的回答。
+  const state = { info: null, busy: "", result: null, done: null, error: null, pending: "stable", ready: "", install: null };
   let dialog = null;
   let title, version, status, actions;
   const channels = [];
@@ -32,11 +42,18 @@
     return { version: String(result.version || ""), channel: result.channel === "preview" ? "preview" : "stable", prerelease: !!result.prerelease };
   }
 
+  // 已验证的安装包由原生端报告；页面只认纯 .apk 文件名，且从不自动打开它。
+  function staged(result) {
+    const name = result && result.pendingInstall;
+    return android && typeof name === "string" && /^[^/\\]+\.apk$/i.test(name) ? { name, version: "" } : "";
+  }
+
   async function load() {
     if (state.busy) return;
     set({ busy: "settings", error: null });
     try {
-      set({ busy: "", info: settings(await request("updateSettings")) });
+      const result = await request("updateSettings");
+      set({ busy: "", info: settings(result), ready: staged(result) });
     } catch (error) {
       set({ busy: "", error: problem("settings", error) });
     }
@@ -44,22 +61,26 @@
 
   async function choose(channel) {
     if (!state.info || state.busy || state.info.channel === channel) return;
+    const ready = state.ready;
     state.pending = channel;
-    set({ busy: "channel", error: null, result: null, done: null });
+    set({ busy: "channel", error: null, result: null, done: null, ready: "", install: null });
     try {
-      set({ busy: "", info: settings(await request("setUpdateChannel", { channel })) });
+      const result = await request("setUpdateChannel", { channel });
+      set({ busy: "", info: settings(result), ready: staged(result) });
     } catch (error) {
-      set({ busy: "", error: problem("channel", error) });
+      // 渠道没有切换，已验证的安装包仍然有效。
+      set({ busy: "", error: problem("channel", error), ready });
     }
   }
 
   async function check() {
     if (state.busy) return;
-    set({ busy: "check", error: null, result: null, done: null });
+    set({ busy: "check", error: null, result: null, done: null, install: null });
     try {
       const result = await request("checkUpdates");
       if (!result || !STATUS.includes(result.status)) throw new Error("检查结果无法识别，请重试。");
-      set({ busy: "", result });
+      // 仍有更新时保留已验证的安装包；没有更新时它已无用。
+      set({ busy: "", result, ready: result.status === "available" ? state.ready : "" });
     } catch (error) {
       set({ busy: "", error: problem("check", error) });
     }
@@ -68,14 +89,33 @@
   async function download() {
     const result = state.result;
     if (state.busy || !result || result.status !== "available") return;
+    const origin = dialog;
     set({ busy: "download", error: null });
     try {
       const done = await request("downloadUpdate", { version: result.version });
       if (!done || !["saved", "browser"].includes(done.status)) throw new Error("下载结果无法识别，请重试。");
-      set({ busy: "", done });
+      const ready = android && done.status === "saved" && done.installable === true ? { name: done.filename, version: result.version } : "";
+      set({ busy: "", done, ready, install: null });
+      // 只有本次下载发起、设置窗口一直开着且应用仍在前台时，才直接交给系统安装器。
+      if (ready && dialog && dialog === origin && dialog.open && document.visibilityState === "visible") install();
     } catch (error) {
       set({ busy: "", error: problem("download", error) });
     }
+  }
+
+  // 页面不提交路径、网址或版本，由原生端决定安装哪个包。
+  async function install() {
+    if (state.busy || !state.ready) return;
+    set({ busy: "install", error: null });
+    let outcome;
+    try {
+      const result = await request("installUpdate", {});
+      if (!result || !["opened", "ready", "invalid", "unavailable"].includes(result.status)) throw new Error("安装结果无法识别，请重试。");
+      outcome = { status: result.status };
+    } catch (error) {
+      outcome = { status: "failed", message: (error && error.message) || "" };
+    }
+    set({ busy: "", install: outcome, ...(outcome.status === "invalid" ? { ready: "" } : {}) });
   }
 
   async function releases() {
@@ -101,7 +141,9 @@
   // 只有无法保证下载成功时才给出手动发布页。
   function manual() {
     const scope = state.error ? state.error.scope : "";
+    const status = state.install ? state.install.status : "";
     return scope === "check" || scope === "download" || scope === "releases" ||
+      ["invalid", "unavailable", "failed"].includes(status) ||
       (state.result && state.result.status === "unavailable") || (state.done && state.done.status === "browser");
   }
 
@@ -127,25 +169,32 @@
     if (busy === "settings") return [spinner("正在读取更新设置…")];
     if (busy === "check") return [spinner("正在检查更新…")];
     if (busy === "download") return [spinner("正在下载 " + result.version + "…")];
+    if (state.install) {
+      const [head, tip] = INSTALL[state.install.status];
+      return [node("strong", "", head), node("span", "detail", state.install.message ? state.install.message + " " + tip : tip)];
+    }
     if (done) {
       const saved = done.status === "saved";
       return [node("strong", "", saved ? "下载完成" : "已交给浏览器下载"),
-        node("span", "detail", [done.filename, saved ? "已保存到 " + done.location + "。请手动安装。" : "请在浏览器中完成下载。"].filter(Boolean).join(" · "))];
+        node("span", "detail", [done.filename, saved ? "已保存到 " + done.location + (state.ready ? "。" : "。请手动安装。") : "请在浏览器中完成下载。"].filter(Boolean).join(" · "))];
     }
     if (result) {
       const kind = result.prerelease ? "预发布版" : "正式版";
       if (result.status === "available") {
-        return [node("strong", "", "发现新版本 " + result.version),
+        const out = [node("strong", "", "发现新版本 " + result.version),
           node("span", "detail", [kind, result.filename, sizeText(result.size)].filter(Boolean).join(" · "))];
+        if (android) out.push(node("p", "note", "安装时系统会请求确认，首次可能需要允许此来源。"));
+        return out;
       }
       if (result.status === "unavailable") return [node("p", "note", "发现新版本 " + result.version + "，但没有适用于这台设备的安装包。")];
       return [node("p", "note", result.status === "current" ? "当前已是最新版本。" : "这个渠道还没有发布版本。")];
     }
+    if (state.ready) return [node("strong", "", "安装包已就绪"), node("span", "detail", state.ready.name + " 可立即安装。")];
     return [node("p", "note", "手动检查更新，下载后由你选择何时安装。")];
   }
 
   function actionNodes() {
-    const { busy, result, done, error } = state;
+    const { busy, result, done, error, ready, install: outcome } = state;
     const out = [];
     const add = (label, action, cls) => {
       const el = button(label, action, cls);
@@ -155,15 +204,33 @@
     if (busy === "settings") add("正在读取…", null, "primary");
     else if (busy === "check") add("正在检查…", null, "primary");
     else if (busy === "download") add("正在下载…", null, "primary");
+    else if (busy === "install") add("正在安装…", null, "primary");
     else if (error) {
       add("重试", retry, "primary");
       if (["releases", "download", "channel"].includes(error.scope)) add("检查更新", check, "secondary");
+      if (ready) add("立即安装", install, "secondary");
     }
-    else if (done) add("检查更新", check, "primary");
+    else if (outcome) {
+      if (outcome.status === "invalid") add("检查更新", check, "primary");
+      else {
+        add(["opened", "ready"].includes(outcome.status) ? "立即安装" : "重试", install, "primary");
+        add("检查更新", check, "secondary");
+      }
+    }
+    else if (done) {
+      if (ready) add("立即安装", install, "primary");
+      add("检查更新", check, ready ? "secondary" : "primary");
+    }
     else if (result && result.status === "available") {
-      add("下载更新", download, "primary");
+      // 已验证的安装包就是这次检查到的版本时，不再重复下载。
+      const same = ready && (ready.version === result.version || ready.name === result.filename);
+      if (!same) add(android ? "下载并安装" : "下载更新", download, "primary");
+      if (ready) add("立即安装", install, same ? "primary" : "secondary");
       add("检查更新", check, "secondary");
-    } else add("检查更新", check, "primary");
+    } else {
+      if (ready) add("立即安装", install, "primary");
+      add("检查更新", check, ready ? "secondary" : "primary");
+    }
     if (manual() && error?.scope !== "releases") add("前往 GitHub 发布页", releases, "link");
     return out;
   }
@@ -241,6 +308,8 @@
       dialog.remove();
       dialog = null;
       channels.length = 0;
+      // 重开时不再声称安装器已打开，只保留可安装入口。
+      state.install = null;
     });
     if (!state.info && !state.busy) load();
     render();

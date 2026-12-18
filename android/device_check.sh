@@ -41,7 +41,23 @@ for name in window_animation_scale transition_animation_scale animator_duration_
 done
 mkdir -p screenshots
 export JAVA_HOME="$JAVA_HOME_17_X64"
-if ! gradle --console=plain :app:connectedDebugAndroidTest; then
+# A tiny, higher-version APK signed by the same disposable key as the debug app.
+# The fixture belongs to the instrumentation APK only. Never sign it with a release key.
+tools="$ANDROID_HOME/build-tools/35.0.0"
+mkdir -p app/src/androidTest/assets
+cat > "$RUNNER_TEMP/AndroidManifest.xml" <<'EOF'
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.foldmail.android.debug" android:versionCode="39999" android:versionName="0.3.9">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36" />
+    <application android:label="Foldmail" android:hasCode="false" />
+</manifest>
+EOF
+"$tools/aapt2" link -I "$ANDROID_HOME/platforms/android-36/android.jar" \
+    --manifest "$RUNNER_TEMP/AndroidManifest.xml" -o "$RUNNER_TEMP/fixture.apk"
+"$tools/apksigner" sign --ks "$HOME/.android/debug.keystore" --ks-key-alias androiddebugkey \
+    --ks-pass pass:android --key-pass pass:android --v4-signing-enabled false \
+    --out app/src/androidTest/assets/update-fixture.apk "$RUNNER_TEMP/fixture.apk"
+if ! gradle --console=plain -Pandroid.testInstrumentationRunnerArguments.installFixture=true :app:connectedDebugAndroidTest; then
     adb exec-out screencap -p > screenshots/test-failure.png || true
     adb logcat -d -s AndroidRuntime:E TestRunner:E chromium:E | tail -90
     exit 1

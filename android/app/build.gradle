@@ -10,8 +10,8 @@ android {
         applicationId 'com.foldmail.android'
         minSdk 26
         targetSdk 36
-        versionCode 30403
-        versionName file('../../desktop/version.py').readLines().find { it.startsWith('VERSION = ') }.split('"')[1]
+        versionCode 30404
+        versionName file('../../desktop/version.py').readLines().find { it.startsWith('ANDROID_VERSION = ') }.split('"')[1]
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         ndk { abiFilters 'arm64-v8a', 'x86_64' }
     }
@@ -53,6 +53,7 @@ tasks.configureEach {
 
 dependencies {
     implementation 'androidx.webkit:webkit:1.12.1'
+    implementation 'androidx.core:core:1.13.1'
     implementation 'com.google.android.gms:play-services-auth:22.0.0'
     androidTestImplementation 'androidx.test:runner:1.6.2'
     androidTestImplementation 'androidx.test.ext:junit:1.2.1'

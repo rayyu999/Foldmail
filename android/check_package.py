@@ -19,5 +19,5 @@ with ZipFile(sys.argv[1]) as apk:
                     "desktop/__init__", "desktop/mailbox", "desktop/service",
                     "desktop/version", "desktop/updates", "desktop/release_page", "desktop/update_service"}
         assert modules == expected, modules
-    assert not any(n.endswith((".vault", ".env", ".jks", ".keystore")) for n in names)
+    assert not any(n.endswith((".vault", ".env", ".jks", ".keystore", ".apk")) for n in names)
     print("Verified both architectures, release-only Python modules and bundled UI.")
