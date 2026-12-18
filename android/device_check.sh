@@ -16,8 +16,12 @@ if [[ ! -f "$ANDROID_AVD_HOME/foldmail.ini" ]]; then
     export ANDROID_AVD_HOME="$(dirname "$ini")"
 fi
 emulator -list-avds
+# The Pixel profile defaults to a data partition larger than the runner's free disk.
+config="$ANDROID_AVD_HOME/foldmail.avd/config.ini"
+sed -i '/^disk.dataPartition.size[[:space:]]*=/d' "$config"
+echo 'disk.dataPartition.size=2G' >> "$config"
 emulator -avd foldmail -gpu swiftshader_indirect -no-snapshot -no-window -no-audio -no-boot-anim \
-    -camera-back none -camera-front none -cores 2 -memory 2048 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+    -camera-back none -camera-front none -cores 2 -memory 2048 -partition-size 2048 > "$RUNNER_TEMP/emulator.log" 2>&1 &
 pid=$!
 trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
 for check in {1..150}; do

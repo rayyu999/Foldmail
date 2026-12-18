@@ -155,6 +155,11 @@ function bridge(preset) {
       const dialog = phone.locator('.fm-dialog');
       await phone.locator('#welcome').waitFor();
       assert.doesNotMatch(await phone.locator('#welcome').innerText(), /Mac|Windows|电脑/);
+      await phone.locator('#tryDemo').click();
+      await phone.locator('.row-main').first().waitFor();
+      assert.equal(await back(), true);
+      await phone.locator('#welcome').waitFor();
+      assert.equal(await back(), false);
       await phone.locator('#welcome [data-provider="gmail"]').click();
       assert.match(await dialog.innerText(), /应用专用密码/);
       assert.doesNotMatch(await dialog.innerText(), /Google Cloud|localhost|配置文件|Mac|Windows/);
