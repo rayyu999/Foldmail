@@ -10,6 +10,7 @@ from urllib.request import url2pathname
 import app
 import providers
 from desktop.mailbox import Mailboxes
+from desktop.update_service import UpdateService
 from mail_content import MAX_LINK_CHARS, contains_link
 
 SUPPORT = Path.home() / "Library" / "Application Support" / "Foldmail"
@@ -63,7 +64,8 @@ class Callback(BaseHTTPRequestHandler):
 
 
 class DesktopService:
-    def __init__(self, open_url, port=8765, vault=None, preferences=None, config=None, cancelled=None):
+    def __init__(self, open_url, port=8765, vault=None, preferences=None, config=None, cancelled=None,
+                 platform=None, save_update=None):
         self.open_url = open_url
         self.port = port
         self.login_lock = threading.Lock()
@@ -74,6 +76,7 @@ class DesktopService:
         self.preferences = preferences
         self.config = config
         self.config_keys = set()
+        self.updates = UpdateService(platform, preferences, open_url, save_update, self.closed.is_set)
 
     def login_cancelled(self):
         return (self.closed.is_set() or self.cancel_login.is_set()
@@ -92,6 +95,8 @@ class DesktopService:
 
     def request(self, method, data):
         app.require(not self.closed.is_set() and isinstance(data, dict))
+        if method in UpdateService.METHODS:
+            return self.updates.request(method, data)
         if method == "cancelLogin":
             self.cancel_login.set()
             return {}

@@ -1,4 +1,5 @@
 """The native update bridge takes no URLs, file paths or mailbox credentials."""
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -111,6 +112,20 @@ class UpdateBridgeTests(unittest.TestCase):
             return self.release
         with patch.object(updates, "check", side_effect=busy):
             self.assertEqual(self.request("checkUpdates", {})["status"], "available")
+
+    @unittest.skipUnless(sys.platform in ("win32", "darwin"), "Desktop OS metadata")
+    def test_native_download_metadata(self):
+        with tempfile.TemporaryDirectory() as raw:
+            path = Path(raw) / "foldmail-test.part"
+            path.write_bytes(b"test")
+            update_service._mark_download(path, self.asset.url)
+            if sys.platform == "win32":
+                self.assertIn("ZoneId=3", Path(str(path) + ":Zone.Identifier").read_text())
+                self.assertTrue(update_service._downloads().is_absolute())
+            else:
+                import subprocess
+                value = subprocess.check_output(["/usr/bin/xattr", "-p", "com.apple.quarantine", str(path)])
+                self.assertIn(b"Foldmail", value)
 
     def test_save_file_collision_marks_download_and_cleans_up_on_failure(self):
         with tempfile.TemporaryDirectory() as raw:

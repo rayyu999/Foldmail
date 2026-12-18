@@ -31,7 +31,9 @@ def asset_payload(name, body=b"installer", **overrides):
 
 
 def release_payload(tag, assets=(), draft=False, prerelease=False):
-    return {"tag_name": tag, "draft": draft, "prerelease": prerelease, "assets": list(assets)}
+    assets = [dict(a, browser_download_url=download_url(a["name"], tag))
+              if a.get("browser_download_url") == download_url(a["name"]) else a for a in assets]
+    return {"tag_name": tag, "draft": draft, "prerelease": prerelease, "assets": assets}
 
 
 class FakeResponse:
@@ -233,7 +235,8 @@ class UpdatesTest(unittest.TestCase):
         mac = self.check_with("stable", "macos", release)
         self.assertEqual(mac.asset.name, f"{name}-macOS-arm64.dmg")
         self.assertEqual(mac.asset.size, len(dmg_body))
-        self.assertEqual(mac.asset.url, download_url(f"{name}-macOS-arm64.dmg"))
+        self.assertEqual(mac.asset.url, download_url(f"{name}-macOS-arm64.dmg", "v0.3.4"))
+        self.assertTrue(mac.newer)
         self.assertEqual(mac.asset.sha256, hashlib.sha256(dmg_body).hexdigest())
 
         windows = self.check_with("stable", "windows", release)
@@ -278,6 +281,9 @@ class UpdatesTest(unittest.TestCase):
             {"browser_download_url": download_url(name, repo="other/repo")},
             {"browser_download_url": f"https://github.com/{REPOSITORY}/releases/download/../{name}"},
             {"browser_download_url": None},
+            {"browser_download_url": download_url(name, tag="v9.0.0")},
+            {"browser_download_url": download_url("another.apk")},
+            {"state": "starter"},
         ]
         for change in changes:
             with self.subTest(change=change):

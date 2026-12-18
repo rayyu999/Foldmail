@@ -37,7 +37,8 @@ def menu_bar(delegate):
     product = submenu("Foldmail")
     menu_item(product, "关于 Foldmail", "orderFrontStandardAboutPanel:")
     product.addItem_(Mac.NSMenuItem.separatorItem())
-    menu_item(product, "管理邮箱…", "manageAccounts:", ",", delegate)
+    menu_item(product, "设置…", "showSettings:", ",", delegate)
+    menu_item(product, "管理邮箱…", "manageAccounts:", "", delegate)
     menu_item(product, "打开官方登录配置…", "editConfiguration:", "", delegate)
     product.addItem_(Mac.NSMenuItem.separatorItem())
     menu_item(product, "隐藏 Foldmail", "hide:", "h")
@@ -127,6 +128,10 @@ class FoldmailDelegate(NSObject):
     @objc.IBAction
     def findMessage_(self, sender):
         self.command("search")
+
+    @objc.IBAction
+    def showSettings_(self, sender):
+        self.command("settings")
 
     @objc.IBAction
     def manageAccounts_(self, sender):

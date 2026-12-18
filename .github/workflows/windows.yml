@@ -1,7 +1,7 @@
 name: Windows installer
 on:
   push:
-    branches: [main, 'feat/windows-desktop', 'release/*']
+    branches: [main, 'feat/check-updates', 'feat/windows-desktop', 'release/*']
   pull_request:
   workflow_dispatch:
 permissions:
@@ -21,6 +21,8 @@ jobs:
           architecture: x64
       - name: Test Windows DPAPI and desktop bridge
         run: python -m unittest discover -v -s tests -p 'test_windows*.py'
+      - name: Verify update downloads and Windows security metadata
+        run: python -m unittest discover -v -s tests -p 'test_update*.py'
       - name: Check login callback and mail protocols
         run: |
           python -m unittest discover -s tests -p test_desktop.py

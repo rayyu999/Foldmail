@@ -1,7 +1,14 @@
 package com.foldmail.android;
 
+import android.annotation.TargetApi;
 import android.app.Instrumentation;
+import android.content.ContentResolver;
+import android.content.ContentUris;
+import android.database.Cursor;
+import android.net.Uri;
+import android.os.Build;
 import android.os.SystemClock;
+import android.provider.MediaStore;
 import android.webkit.WebView;
 
 import androidx.test.core.app.ActivityScenario;
@@ -12,6 +19,8 @@ import com.chaquo.python.Python;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -138,6 +147,76 @@ public class PhoneTest {
             js(screen, "Foldmail.disconnect(Foldmail.snapshot().accounts[0].id)");
             await(screen, "Foldmail.snapshot().welcome");
             assertFalse(files[0].exists());
+        }
+    }
+
+    @TargetApi(29)
+    private void checkPublishedDownload(Device device) throws Exception {
+        byte[] expected = "apk-bytes".getBytes(StandardCharsets.UTF_8);
+        String temp = device.newUpdateFile();
+        Uri item = null;
+        try {
+            try (FileOutputStream output = new FileOutputStream(temp)) {
+                output.write(expected);
+            }
+            String name = device.publishUpdate(temp, "Foldmail-0.3.4-beta.2.apk");
+            assertTrue(name.endsWith(".apk"));
+            ContentResolver resolver = InstrumentationRegistry.getInstrumentation().getTargetContext()
+                    .getContentResolver();
+            Uri collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+            try (Cursor cursor = resolver.query(collection, new String[]{
+                    MediaStore.MediaColumns._ID, MediaStore.MediaColumns.IS_PENDING},
+                    MediaStore.MediaColumns.DISPLAY_NAME + "=?", new String[]{name}, null)) {
+                assertNotNull(cursor);
+                assertTrue(cursor.moveToFirst());
+                assertEquals(0, cursor.getInt(
+                        cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.IS_PENDING)));
+                item = ContentUris.withAppendedId(collection, cursor.getLong(
+                        cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)));
+            }
+            try (InputStream input = resolver.openInputStream(item)) {
+                assertNotNull(input);
+                byte[] actual = new byte[expected.length];
+                int offset = 0;
+                while (offset < actual.length) {
+                    int read = input.read(actual, offset, actual.length - offset);
+                    if (read < 0) break;
+                    offset += read;
+                }
+                assertEquals(expected.length, offset);
+                assertArrayEquals(expected, actual);
+            }
+        } finally {
+            if (item != null) {
+                InstrumentationRegistry.getInstrumentation().getTargetContext().getContentResolver()
+                        .delete(item, null, null);
+            }
+            new File(temp).delete();
+        }
+    }
+
+    @Test public void updatePreferencesAndDownloadPublishingStayLocal() throws Exception {
+        try (ActivityScenario<MainActivity> screen = ActivityScenario.launch(MainActivity.class)) {
+            AtomicReference<Device> ref = new AtomicReference<>();
+            screen.onActivity(activity -> ref.set(new Device(activity)));
+            Device device = ref.get();
+            boolean preview = device.previewUpdates();
+            boolean receive = device.autoReceive();
+            try {
+                device.setPreviewUpdates(false);
+                device.setAutoReceive(true);
+                assertFalse(device.previewUpdates());
+                device.setPreviewUpdates(true);
+                assertTrue(device.previewUpdates());
+                assertTrue(device.autoReceive());
+                device.setAutoReceive(false);
+                assertTrue(device.previewUpdates());
+                assertFalse(device.autoReceive());
+                if (Build.VERSION.SDK_INT >= 29) checkPublishedDownload(device);
+            } finally {
+                device.setPreviewUpdates(preview);
+                device.setAutoReceive(receive);
+            }
         }
     }
 }

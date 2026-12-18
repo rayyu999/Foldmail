@@ -1,17 +1,27 @@
 package com.foldmail.android;
 
+import android.annotation.TargetApi;
 import android.app.Activity;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.database.Cursor;
 import android.net.Uri;
+import android.os.Build;
+import android.os.Environment;
+import android.provider.MediaStore;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.AtomicFile;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.lang.ref.WeakReference;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
@@ -27,8 +37,11 @@ import javax.crypto.spec.GCMParameterSpec;
 public final class Device {
     private static final String ALIAS = "foldmail.vault.v1";
     private static final Pattern ID = Pattern.compile("[A-Za-z0-9_-]{22}");
+    private static final Pattern UPDATE_NAME = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]*\\.apk");
     private static final int IV_BYTES = 12;
+    private final Context context;
     private final File directory;
+    private final File cacheDirectory;
     private final SharedPreferences preferences;
     private volatile WeakReference<Activity> owner;
     volatile boolean cancelled;
@@ -37,7 +50,9 @@ public final class Device {
 
     Device(Activity activity) {
         attach(activity);
+        context = activity.getApplicationContext();
         directory = new File(activity.getNoBackupFilesDir(), "mailboxes");
+        cacheDirectory = new File(activity.getCacheDir(), "updates");
         preferences = activity.getSharedPreferences("foldmail", Context.MODE_PRIVATE);
     }
 
@@ -69,6 +84,95 @@ public final class Device {
 
     public void setAutoReceive(boolean enabled) {
         preferences.edit().putBoolean("autoReceive", enabled).apply();
+    }
+
+    public boolean previewUpdates() {
+        return preferences.getBoolean("previewUpdates", false);
+    }
+
+    public void setPreviewUpdates(boolean enabled) {
+        preferences.edit().putBoolean("previewUpdates", enabled).apply();
+    }
+
+    public boolean downloadsSupported() {
+        return Build.VERSION.SDK_INT >= 29;
+    }
+
+    public String newUpdateFile() throws IOException {
+        if (!cacheDirectory.isDirectory() && !cacheDirectory.mkdirs()) throw new IOException();
+        return File.createTempFile("foldmail-update-", ".tmp", cacheDirectory).getAbsolutePath();
+    }
+
+    @TargetApi(29)
+    private static boolean downloadExists(ContentResolver resolver, Uri collection, String relative, String name) {
+        try (Cursor cursor = resolver.query(collection,
+                new String[]{MediaStore.MediaColumns.DISPLAY_NAME},
+                MediaStore.MediaColumns.DISPLAY_NAME + "=? AND " + MediaStore.MediaColumns.RELATIVE_PATH + "=?",
+                new String[]{name, relative}, null)) {
+            return cursor != null && cursor.moveToFirst();
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    private static String displayName(ContentResolver resolver, Uri item, String fallback) {
+        try (Cursor cursor = resolver.query(item, new String[]{MediaStore.MediaColumns.DISPLAY_NAME},
+                null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                String value = cursor.getString(0);
+                if (value != null && !value.isEmpty()) return value;
+            }
+        } catch (RuntimeException ignored) { /* The file is already published; keep the requested name. */ }
+        return fallback;
+    }
+
+    @TargetApi(29)
+    public String publishUpdate(String path, String name) throws IOException {
+        if (Build.VERSION.SDK_INT < 29) throw new IOException();
+        if (path == null || name == null || name.length() > 128 || !UPDATE_NAME.matcher(name).matches())
+            throw new IllegalArgumentException();
+        File source = new File(path);
+        String root = cacheDirectory.getCanonicalPath() + File.separator;
+        if (!source.isFile() || !source.getCanonicalPath().startsWith(root)) throw new IOException();
+        ContentResolver resolver = context.getContentResolver();
+        Uri collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+        String relative = Environment.DIRECTORY_DOWNLOADS + "/";
+        String base = name.substring(0, name.length() - 4);
+        String chosen = name;
+        int index = 0;
+        while (downloadExists(resolver, collection, relative, chosen)) {
+            index++;
+            if (index > 999) throw new IOException();
+            chosen = base + " (" + index + ").apk";
+        }
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.MediaColumns.DISPLAY_NAME, chosen);
+        values.put(MediaStore.MediaColumns.MIME_TYPE, "application/vnd.android.package-archive");
+        values.put(MediaStore.MediaColumns.RELATIVE_PATH, relative);
+        values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+        Uri item = resolver.insert(collection, values);
+        if (item == null) throw new IOException();
+        boolean published = false;
+        try {
+            try (InputStream input = new FileInputStream(source);
+                 OutputStream output = resolver.openOutputStream(item, "w")) {
+                if (output == null) throw new IOException();
+                byte[] buffer = new byte[64 * 1024];
+                int read;
+                while ((read = input.read(buffer)) != -1) output.write(buffer, 0, read);
+            }
+            ContentValues ready = new ContentValues();
+            ready.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            if (resolver.update(item, ready, null, null) != 1) throw new IOException();
+            published = true;
+            return displayName(resolver, item, chosen);
+        } finally {
+            if (!published) {
+                try {
+                    resolver.delete(item, null, null);
+                } catch (RuntimeException ignored) { /* The pending row may already be gone. */ }
+            }
+        }
     }
 
     public void openUrl(String value) {

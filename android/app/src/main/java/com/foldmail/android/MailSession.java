@@ -75,6 +75,8 @@ final class MailSession {
             case "inbox":
             case "connect":
             case "send":
+            case "checkUpdates":
+            case "downloadUpdate":
                 NETWORK.execute(request);
                 break;
             default:

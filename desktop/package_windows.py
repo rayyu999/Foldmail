@@ -49,6 +49,7 @@ def assemble(directory):
     backend = BUNDLE / "backend"
     (backend / "desktop").mkdir(parents=True)
     for name in ("app.py", "providers.py", "mail_content.py", "desktop/__init__.py", "desktop/service.py",
+                 "desktop/version.py", "desktop/updates.py", "desktop/update_service.py",
                  "desktop/mailbox.py", "desktop/windows_vault.py", "desktop/windows_main.py"):
         shutil.copyfile(ROOT / name, backend / name)
     shutil.copyfile(ROOT / ".env.example", backend / "settings.example")

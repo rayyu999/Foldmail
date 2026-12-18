@@ -15,7 +15,8 @@ with ZipFile(sys.argv[1]) as apk:
     with ZipFile(BytesIO(apk.read(packages[0]))) as source:
         modules = {str(Path(name).with_suffix("")) for name in source.namelist() if not name.endswith("/")}
         expected = {"android_backend", "app", "providers", "mail_content",
-                    "desktop/__init__", "desktop/mailbox", "desktop/service"}
+                    "desktop/__init__", "desktop/mailbox", "desktop/service",
+                    "desktop/version", "desktop/updates", "desktop/update_service"}
         assert modules == expected, modules
     assert not any(n.endswith((".vault", ".env", ".jks", ".keystore")) for n in names)
     print("Verified both architectures, release-only Python modules and bundled UI.")

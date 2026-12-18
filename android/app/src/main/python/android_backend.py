@@ -1,14 +1,17 @@
 """Android adapter. All account and mail operations stay inside the app process."""
 import json
+import os
 import re
 
 import app
 import providers
+from desktop import updates
 from desktop.service import DesktopService
 
 RECORD = re.compile(r"[A-Za-z0-9_-]{22}")
 METHODS = {"session", "cached", "connect", "inbox", "send", "patch", "disconnect",
-           "autoReceive", "external", "openMailLink", "oauth"}
+           "autoReceive", "external", "openMailLink", "oauth", "updateSettings",
+           "setUpdateChannel", "checkUpdates", "downloadUpdate", "openReleases"}
 
 
 class PhoneStorage:
@@ -47,17 +50,51 @@ class PhoneStorage:
             raise OSError from None
 
     def boolForKey_(self, key):
+        if key == "PreviewUpdates":
+            return self.device.previewUpdates()
         return not self.device.autoReceive()
 
     def setBool_forKey_(self, paused, key):
-        self.device.setAutoReceive(not paused)
+        if key == "PreviewUpdates":
+            self.device.setPreviewUpdates(paused)
+        else:
+            self.device.setAutoReceive(not paused)
 
 
 class AndroidBridge:
     def __init__(self, device):
+        self.device = device
         storage = PhoneStorage(device)
         self.service = DesktopService(device.openUrl, vault=storage, preferences=storage,
-                                      cancelled=device.isLoginCancelled)
+                                      cancelled=device.isLoginCancelled, platform="android",
+                                      save_update=self.save_update)
+
+    def save_update(self, asset, cancelled):
+        if not self.device.downloadsSupported():
+            try:
+                self.device.openUrl(asset.url)
+            except Exception:
+                raise app.RequestError("无法打开浏览器，请检查系统浏览器。") from None
+            return {"status": "browser", "filename": asset.name, "location": ""}
+        path = None
+        try:
+            path = self.device.newUpdateFile()
+            with open(path, "wb") as stream:
+                updates.download(asset, stream, cancelled)
+            filename = self.device.publishUpdate(path, asset.name)
+            if not isinstance(filename, str) or not filename:
+                raise ValueError
+        except updates.UpdateError:
+            raise
+        except Exception:
+            raise app.RequestError("更新下载未完成，请检查网络和设备存储空间后重试。") from None
+        finally:
+            if path is not None:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+        return {"status": "saved", "filename": filename, "location": "系统下载目录"}
 
     def reply(self, raw):
         if not isinstance(raw, str) or len(raw) > 512 * 1024:

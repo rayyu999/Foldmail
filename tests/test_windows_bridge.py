@@ -31,6 +31,17 @@ class WindowsBridgeTests(unittest.TestCase):
     def call(self, *args, **kw):
         return self.bridge.reply(self.packet(*args, **kw))
 
+    def test_update_channel_is_independent_and_persists(self):
+        self.assertEqual(self.call("updateSettings")[1]["channel"], "stable")
+        self.assertEqual(self.call("setUpdateChannel", {"channel": "preview"})[1]["channel"], "preview")
+        self.bridge.service.close()
+        self.make_bridge()
+        self.assertEqual(self.call("updateSettings")[1]["channel"], "preview")
+        self.assertTrue(self.call("session")[1]["autoReceive"])
+        self.call("autoReceive", {"enabled": False})
+        self.call("setUpdateChannel", {"channel": "stable"})
+        self.assertFalse(self.call("session")[1]["autoReceive"])
+
     def test_session_and_preferences_survive_restart_without_mailbox_files(self):
         self.assertEqual(self.call("session")[1]["accounts"], [])
         self.assertEqual(self.call("autoReceive", {"enabled": False}), [1, {}, None])

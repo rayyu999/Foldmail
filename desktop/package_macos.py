@@ -25,7 +25,7 @@ INFO = {
     "CFBundleDevelopmentRegion": "zh_CN",
     "CFBundleLocalizations": ["zh_CN", "en"],
     "CFBundleShortVersionString": "0.3.4",
-    "CFBundleVersion": "6",
+    "CFBundleVersion": "7",
     "NSHighResolutionCapable": True,
     "NSPrincipalClass": "NSApplication",
     "NSSupportsAutomaticGraphicsSwitching": True,
@@ -91,7 +91,8 @@ def package(output, cache, work):
     shutil.copyfile(HERE / "boot.py", resources / "__boot__.py")
     shutil.copyfile(HERE / "Foldmail.icns", resources / "Foldmail.icns")
     (resources / "desktop").mkdir()
-    for name in ("__init__.py", "main.py", "service.py", "mailbox.py", "vault.py"):
+    for name in ("__init__.py", "main.py", "service.py", "mailbox.py", "vault.py",
+                 "version.py", "updates.py", "update_service.py"):
         shutil.copyfile(HERE / name, resources / "desktop" / name)
     for asset in (PROJECT / "public").rglob("*"):
         if asset.is_symlink() or asset.name.startswith("."):

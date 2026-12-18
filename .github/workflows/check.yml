@@ -29,6 +29,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - run: 'python3 -m pip install --only-binary=:all: cryptography==51.0.1'
+      - run: python3 -m unittest discover -s tests -p 'test_update*.py'
       - run: python3 desktop/package_macos.py
       - run: codesign --verify --deep --strict dist/Foldmail.app
       - run: python3 tests/macos_smoke.py

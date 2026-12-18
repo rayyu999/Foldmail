@@ -15,22 +15,24 @@ MAX_PACKET = 512 * 1024
 
 
 class Preferences:
-    """Keep the single non-sensitive preference separate from encrypted mail."""
+    """Keep app preferences separate from encrypted mail."""
     def __init__(self, root):
-        self.paused = root / "pause-auto-receive"
+        self.paths = {"PauseAutoReceive": root / "pause-auto-receive",
+                      "PreviewUpdates": root / "preview-updates"}
 
     def boolForKey_(self, key):
-        return self.paused.is_file()
+        return self.paths[key].is_file()
 
-    def setBool_forKey_(self, paused, key):
+    def setBool_forKey_(self, value, key):
+        path = self.paths[key]
         try:
-            if paused:
-                self.paused.parent.mkdir(parents=True, exist_ok=True)
-                self.paused.touch()
+            if value:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
             else:
-                self.paused.unlink(missing_ok=True)
+                path.unlink(missing_ok=True)
         except OSError:
-            raise app.RequestError("无法保存自动收信设置，请检查目录权限。") from None
+            raise app.RequestError("无法保存应用设置，请检查目录权限。") from None
 
 
 def open_link(url):
