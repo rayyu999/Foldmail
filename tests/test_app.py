@@ -102,6 +102,22 @@ class ServiceTest(unittest.TestCase):
             self.assertFalse(result["hasMore"])
             self.assertEqual(result["messages"][0]["id"], "b")
 
+    def test_two_views_of_one_browser_account_advance_independently(self):
+        profile = {"provider": "qq", "email": "one@qq.com", "password": "fake"}
+        with patch.object(app.providers, "connect_password", return_value=profile.copy()):
+            _, result, _ = self.request("/api/connect", profile, self.cookie)
+        key = result["account"]["id"]
+        first, second = [{"accountId": key, "viewId": self.request("/api/session", cookie=self.cookie)[1]["viewId"]}
+                         for _ in range(2)]
+        self.assertNotEqual(first, second)
+        page = app.providers.InboxPage
+        with patch.object(app.providers, "fetch_inbox", side_effect=[
+                page([{"id": "a"}], "next1"), page([{"id": "b"}], "tail"),
+                page([{"id": "a"}], "next2"), page([{"id": "b"}]), page([{"id": "c"}])]) as fetch:
+            for data in (first, dict(first, more=True), second, dict(second, more=True), dict(first, more=True)):
+                self.assertEqual(self.request("/api/inbox", data, self.cookie)[0], 200)
+            self.assertEqual([c.kwargs["cursor"] for c in fetch.call_args_list], [None, "next1", None, "next2", "tail"])
+
     def test_disconnect_during_refresh_discards_incoming_data(self):
         profile = {"provider": "qq", "email": "one@qq.com", "password": "fake"}
         with patch.object(app.providers, "connect_password", return_value=profile.copy()):

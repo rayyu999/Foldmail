@@ -114,6 +114,20 @@ class MailboxTest(unittest.TestCase):
                 self.request("inbox", dict(req, more=True))
             self.assertEqual(fetch.call_count, 5)
 
+    def test_new_imap_epoch_replaces_obsolete_ids_but_keeps_local_archive(self):
+        req = {"accountId": self.connect()}
+        with patch.object(providers, "fetch_inbox", side_effect=[
+            providers.InboxPage([{"id": "5:2"}, {"id": "5:1"}], "5:1:1", source="imap:5"),
+            providers.InboxPage([{"id": "6:2"}], "6:2:1", source="imap:6"),
+        ]):
+            self.request("inbox", req)
+            self.request("patch", dict(req, id="5:1", fields={"folder": "archive"}))
+            self.start()
+            refreshed = self.request("inbox", req)
+            self.assertFalse(refreshed["partial"])
+            self.assertTrue(refreshed["hasMore"])
+            self.assertEqual({m["id"] for m in refreshed["messages"]}, {"5:1", "6:2"})
+
     def test_only_confirmed_web_links_in_this_message_can_be_opened(self):
         req = {"accountId": self.connect(), "id": "one"}
         url = "https://shop.example/go?t=123"

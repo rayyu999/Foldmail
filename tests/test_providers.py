@@ -1073,6 +1073,34 @@ class ProviderTestCase(unittest.TestCase):
             self.assertFalse(page.cursor)
             self.assertEqual(page[0]["id"], "b")
 
+    def test_graph_numeric_offset_does_not_skip_after_deletion_and_preserves_ties(self):
+        endpoint = providers.GRAPH_BASE + "/me/mailFolders/inbox/messages?"
+        def entry(n):
+            return {"id": str(n), "receivedDateTime": f"2026-12-18T08:00:{n:02d}Z"}
+        with mock.patch.object(providers, "_api", side_effect=[
+            {"value": [entry(4), entry(3)], "@odata.nextLink": endpoint + "$skip=2"},
+            {"value": [entry(3), dict(entry(3), id="tied")], "@odata.nextLink": endpoint + "$skip=2&tie=1"},
+            {"value": [entry(2), entry(1)]}
+        ]) as call:
+            first = providers.fetch_inbox(self._outlook_account(), limit=2)
+            tied = providers.fetch_inbox(self._outlook_account(), limit=2, cursor=first.cursor)
+            query = parse_qs(urlsplit(call.call_args.args[2]).query)
+            self.assertEqual(query["$filter"], ["receivedDateTime le 2026-12-18T08:00:03Z"])
+            self.assertNotIn("$skip", query)
+            last = providers.fetch_inbox(self._outlook_account(), limit=2, cursor=tied.cursor)
+            self.assertEqual(call.call_args.args[2], endpoint + "$skip=2&tie=1")
+            self.assertEqual([m["id"] for m in last], ["2", "1"])
+
+    def test_graph_large_html_response_reduces_page_size_then_uses_single_preview(self):
+        error = providers._OversizedMessage("too large")
+        with mock.patch.object(providers, "_api", side_effect=[error, error, {
+                "value": [{"id": "large", "bodyPreview": "可读预览"}]}]) as call:
+            page = providers.fetch_inbox(self._outlook_account(), limit=2)
+            queries = [parse_qs(urlsplit(c.args[2]).query) for c in call.call_args_list]
+            self.assertEqual([q["$top"][0] for q in queries], ["2", "1", "1"])
+            self.assertNotIn("body", queries[-1]["$select"][0].split(","))
+            self.assertEqual(page[0]["body"], "可读预览")
+
     def test_imap_history_precedes_uid_even_when_new_mail_arrives(self):
         imap = FakeIMAP()
         imap.uidvalidity = b"55"
