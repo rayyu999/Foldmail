@@ -86,6 +86,22 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(exchange.call_args.args[2], "fake")
         self.assertEqual(len(self.request("/api/session", cookie=self.cookie)[1]["accounts"]), 1)
 
+    def test_history_keeps_provider_cursor_private(self):
+        profile = {"provider": "qq", "email": "one@qq.com", "password": "fake"}
+        with patch.object(app.providers, "connect_password", return_value=profile.copy()):
+            _, response, _ = self.request("/api/connect", profile, self.cookie)
+        data = {"accountId": response["account"]["id"]}
+        with patch.object(app.providers, "fetch_inbox", side_effect=[
+                app.providers.InboxPage([{"id": "a"}], "private-next"), app.providers.InboxPage([{"id": "b"}], None)
+        ]) as fetch:
+            _, result, _ = self.request("/api/inbox", data, self.cookie)
+            self.assertTrue(result["hasMore"])
+            self.assertNotIn("private-next", json.dumps(result))
+            _, result, _ = self.request("/api/inbox", dict(data, more=True), self.cookie)
+            self.assertEqual(fetch.call_args.kwargs["cursor"], "private-next")
+            self.assertFalse(result["hasMore"])
+            self.assertEqual(result["messages"][0]["id"], "b")
+
     def test_disconnect_during_refresh_discards_incoming_data(self):
         profile = {"provider": "qq", "email": "one@qq.com", "password": "fake"}
         with patch.object(app.providers, "connect_password", return_value=profile.copy()):

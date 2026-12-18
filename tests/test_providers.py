@@ -965,7 +965,7 @@ class ProviderTestCase(unittest.TestCase):
         self.assertEqual(query["$orderby"], ["receivedDateTime desc"])
         self.assertIn("body", query["$select"][0])
         self.assertIn("toRecipients", query["$select"][0])
-        self.assertIn("outlook.body-content-type", req.get_header("Prefer"))
+        self.assertEqual(req.get_header("Prefer"), 'outlook.body-content-type="html"')
         self.assertEqual(req.get_header("Authorization"), "Bearer tok-o")
         self.assertEqual([m["id"] for m in messages], ["gm1", "gm2"])
         m1, m2 = messages
@@ -1013,6 +1013,81 @@ class ProviderTestCase(unittest.TestCase):
             {"address": "zhang@example.com", "name": "张三"},
         )
         self.assertTrue(payload["saveToSentItems"])
+
+    def test_html_layout_is_safe_readable_and_cacheable(self):
+        url = "https://shop.example/go?t=" + "x" * 900
+        html = (
+            '<head><title>hidden</title></head><div style="display: none!important">hidden</div>'
+            '<table><tr><td><h1>今日推荐</h1><p>查看 <strong>特价</strong> 商品</p>'
+            '<a href="' + url + '"><img src="https://tracker.example/1" alt="打开商店"></a>'
+            '<br><a href="' + url + '">打开商店</a></td></tr></table>'
+            '<img width="1" height="1" alt="hidden" src="https://tracker.example/pixel">'
+            '<ul><li>第一项</li></ul><blockquote><p>引用</p></blockquote>'
+            '<script>hidden</script><a href="javascript:alert(1)">普通文字</a>'
+            '<a href="https://name:pw@example.org/">危险</a><pre>  code  1</pre>')
+        record, _ = providers._parse_graph_message({
+            "id": "g", "body": {"contentType": "HTML", "content": html},
+            "toRecipients": [{"emailAddress": {"name": "A@EXAMPLE.ORG", "address": "a@example.org"}}],
+        }, "account")
+        self.assertEqual(record["to"], "a@example.org")
+        self.assertEqual(record["body"].count("打开商店"), 1)
+        self.assertIn("查看 特价 商品", record["body"])
+        self.assertNotIn("https://", record["body"])
+        self.assertNotRegex(json.dumps(record), "hidden|javascript|tracker|name:pw")
+        blocks = record["bodyBlocks"]
+        self.assertTrue({"heading", "item", "quote", "pre"} <= {b["kind"] for b in blocks})
+        self.assertEqual([r["href"] for b in blocks for r in b["runs"] if "href" in r], [url])
+        self.assertEqual(providers._reuse_cached_record(record, False, True)["bodyBlocks"], blocks)
+        self.assertTrue(providers._valid_cached_record(record, "account"))
+        broken = dict(record, bodyBlocks=[{"kind": "script", "runs": []}])
+        self.assertFalse(providers._valid_cached_record(broken, "account"))
+        self.assertNotIn("bodyBlocks", providers._parse_graph_message({
+            "id": "plain", "body": {"contentType": "text", "content": "<p>literal</p>"}}, "account")[0])
+        self.assertLessEqual(len(providers._parse_graph_message({
+            "id": "big", "body": {"contentType": "html", "content": "<p>" + "x"*120000}}, "account")[0]["body"]),
+            providers.MAX_BODY_CHARS)
+
+    def test_graph_and_gmail_continue_only_on_provider_endpoints(self):
+        url = providers.GRAPH_BASE + "/me/mailFolders/inbox/messages?$skip=30&$top=30"
+        with mock.patch.object(providers, "_api", side_effect=[
+            {"value": [{"id": "a"}], "@odata.nextLink": url}, {"value": [{"id": "b"}]},
+        ]) as call:
+            first = providers.fetch_inbox(self._outlook_account())
+            page = providers.fetch_inbox(self._outlook_account(), cursor=first.cursor)
+            self.assertEqual(call.call_args.args[2], url)
+            self.assertEqual(page[0]["id"], "b")
+            self.assertFalse(page.cursor)
+        for bad in ("https://graph.microsoft.com.evil.org/v1.0/me", "file:///tmp/a",
+                    "https://graph.microsoft.com@evil.org/v1.0/me"):
+            with mock.patch.object(providers, "_api") as call:
+                with self.assertRaises(providers.ProviderError):
+                    providers.fetch_inbox(self._outlook_account(), cursor=bad)
+                call.assert_not_called()
+        with mock.patch.object(providers, "_api", side_effect=[
+            {"messages": [{"id": "a"}], "nextPageToken": "a+/="}, _gmail_message("a"),
+            {"messages": [{"id": "b"}]}, _gmail_message("b"),
+        ]) as call:
+            first = providers.fetch_inbox(self._gmail_account())
+            page = providers.fetch_inbox(self._gmail_account(), cursor=first.cursor)
+            self.assertEqual(parse_qs(urlsplit(call.call_args_list[2].args[2]).query)["pageToken"], ["a+/="])
+            self.assertFalse(page.cursor)
+            self.assertEqual(page[0]["id"], "b")
+
+    def test_imap_history_precedes_uid_even_when_new_mail_arrives(self):
+        imap = FakeIMAP()
+        imap.uidvalidity = b"55"
+        imap.search_data = b"7 42 100 105"
+        imap.messages = {str(i): (_raw_mail(body="body"), "") for i in (7, 42, 100, 105)}
+        account = dict(id="a", provider="qq", email="a@qq.com", password="fake")
+        with mock.patch.object(providers.imaplib, "IMAP4_SSL", return_value=imap):
+            head = providers.fetch_inbox(account, limit=2)
+            imap.search_data += b" 106"
+            tail = providers.fetch_inbox(account, limit=2, cursor=head.cursor)
+            self.assertEqual({m["id"] for m in tail}, {"55:7", "55:42"})
+            self.assertFalse(tail.cursor)
+            imap.uidvalidity = b"56"
+            with self.assertRaises(providers.ProviderError):
+                providers.fetch_inbox(account, limit=2, cursor=head.cursor)
 
     def test_graph_ignores_cached_and_rejects_incomplete_response(self):
         account = self._outlook_account()

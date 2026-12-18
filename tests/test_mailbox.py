@@ -83,6 +83,56 @@ class MailboxTest(unittest.TestCase):
         self.request("disconnect", req)
         self.assertEqual(self.start()["accounts"], [])
 
+    def test_history_survives_refresh_failure_overlap_and_restart(self):
+        req = {"accountId": self.connect()}
+        def page(ids, cursor):
+            return providers.InboxPage([{"id": str(i), "body": str(i)} for i in ids], cursor)
+        with patch.object(providers, "fetch_inbox", side_effect=[
+                page(range(60, 30, -1), "private-next"), page(range(31, 1, -1), "private-tail"),
+                page(range(61, 31, -1), "new-head"), providers.ProviderError("offline"), page([1], None),
+        ]) as fetch:
+            head = self.request("inbox", req)
+            self.assertTrue(head["hasMore"])
+            self.assertNotIn("private-next", json.dumps(head))
+            self.request("inbox", dict(req, more=True))
+            self.assertEqual(fetch.call_args.kwargs["cursor"], "private-next")
+            self.request("patch", dict(req, id="5", fields={"starred": True, "unread": False}))
+            self.request("inbox", req)
+            self.start()
+            cached = self.request("cached", req)
+            self.assertTrue(cached["hasMore"])
+            self.assertEqual(len(cached["messages"]), 60)
+            with self.assertRaises(providers.ProviderError):
+                self.request("inbox", dict(req, more=True))
+            self.assertEqual(self.request("cached", req), cached)
+            self.assertFalse(self.request("inbox", dict(req, more=True))["hasMore"])
+            self.assertEqual(fetch.call_args.kwargs["cursor"], "private-tail")
+            by_id = {m["id"]: m for m in self.request("cached", req)["messages"]}
+            self.assertEqual(len(by_id), 61)
+            self.assertTrue(by_id["5"]["starred"])
+            with self.assertRaises(app.RequestError):
+                self.request("inbox", dict(req, more=True))
+            self.assertEqual(fetch.call_count, 5)
+
+    def test_only_confirmed_web_links_in_this_message_can_be_opened(self):
+        req = {"accountId": self.connect(), "id": "one"}
+        url = "https://shop.example/go?t=123"
+        record, _ = providers._parse_graph_message({"id": "one", "body": {
+            "contentType": "html", "content": '<p><a href="' + url + '">打开</a></p>'}}, req["accountId"])
+        with patch.object(providers, "fetch_inbox", return_value=[record]):
+            self.request("inbox", req)
+        self.start()
+        opened = []
+        self.service.open_url = opened.append
+        self.assertEqual(self.request("cached", req)["messages"][0]["bodyBlocks"], record["bodyBlocks"])
+        for bad in ("file:///tmp/a", "javascript:alert(1)", "https://shop.example/go", "https://other.example"):
+            with self.assertRaises(app.RequestError):
+                self.request("openMailLink", dict(req, url=bad))
+        with self.assertRaises(app.RequestError):
+            self.request("external", {"url": url})
+        self.request("openMailLink", dict(req, url=url))
+        self.assertEqual(opened, [url])
+
     def test_end_to_end_encrypted_storage_and_corrupt_account_isolation(self):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp) / "Mailboxes"

@@ -45,8 +45,10 @@ function bridge(preset) {
     connect: data => connect(data, data.email),
     oauth: data => connect(data, 'me@' + data.provider + '.example'),
     cached: ({ accountId }) => { const account = find(accountId); return { messages: [mail(account)], lastSync: account.lastSync }; },
-    inbox: ({ accountId }) => {
+    openMailLink: () => ({}),
+    inbox: ({ accountId, more }) => {
       const account = find(accountId);
+      if (state.session.pages) return state.session.pages[more ? 1 : 0];
       account.lastSync = new Date().toISOString();
       return { messages: [mail(account)], lastSync: account.lastSync };
     },
@@ -448,6 +450,51 @@ function bridge(preset) {
       await dialog.getByRole('button', { name: '关闭' }).click();
       assert.deepEqual(outside, []);
       assert.deepEqual(pageErrors, []);
+      await app.close();
+    }
+
+    // Mixed rich and legacy mail. Do not contact a sender until the user confirms a link.
+    {
+      const account = { id: 'real', email: 'reader@example.org', provider: 'outlook' };
+      const href = 'https://shop.example/view?t=' + 'a'.repeat(600);
+      const mail = { id: 'rich', date: '2026-12-10T00:00:00Z', folder: 'inbox', fromName: '商店',
+        fromEmail: 'shop@example.org', to: 'Reader <READER@example.org>', subject: '促销邮件', body: '好消息\n打开商店',
+        bodyBlocks: [{ kind: 'heading', runs: [{ text: '好消息' }] },
+          { kind: 'p', runs: [{ text: '打开商店', href }, { text: '不安全', href: 'javascript:alert(1)' }] }] };
+      const legacy = { ...mail, id: 'legacy', date: '2026-12-09T00:00:00Z', subject: '旧缓存',
+        bodyBlocks: null, body: '[查看详情]<' + href + '>\n[查看详情]<' + href + '>\n\n验证码 9821' };
+      const pages = [{ messages: [mail, legacy, ...Array.from({ length: 28 }, (_, i) =>
+        ({ ...legacy, id: 'old-' + i, subject: '旧邮件 ' + i, body: 'hi' }))], hasMore: true },
+        { messages: [{ ...legacy, id: 'earlier', subject: '更早邮件', date: '2024-01-01T00:00:00Z' }], hasMore: false }];
+      const { page: app, calls, outside, pageErrors } = await openWindows({ accounts: [account], pages });
+      await app.locator('.mail-body h3').waitFor();
+      assert.ok(await app.locator('#mode').isHidden());
+      assert.doesNotMatch(await app.locator('#sideNote').innerText(), /30/);
+      assert.equal(await app.locator('.meta-to .addr').count(), 1);
+      assert.equal(await app.locator('.mail-body button').count(), 1);
+      await app.locator('.mail-body button').click();
+      assert.match(await app.locator('#linkDialog').innerText(), /shop\.example/);
+      await app.locator('#linkDialog').getByText('取消').click();
+      assert.ok(!(await calls()).some(c => c.method === 'openMailLink'));
+      await app.locator('.mail-body button').click();
+      await app.locator('#linkDialog').getByText('在浏览器中打开').click();
+      assert.equal((await calls()).find(c => c.method === 'openMailLink').data.url, href);
+      await app.locator('.row-main').filter({ hasText: '旧缓存' }).click();
+      assert.equal(await app.locator('.mail-body button').count(), 1);
+      assert.doesNotMatch(await app.locator('#mail').innerText(), /aaaaa/);
+      assert.match(await app.locator('#mail').innerText(), /验证码 9821/);
+      assert.doesNotMatch(await app.locator('#rows').innerText(), /aaaaa/);
+      await app.locator('#tReply').click();
+      assert.doesNotMatch(await app.locator('#cBody').inputValue(), /aaaaa/);
+      await app.locator('#cCancel').click();
+      await app.locator('#rows').evaluate(el => { el.scrollTop = el.scrollHeight; });
+      await app.locator('.row-main').filter({ hasText: '更早邮件' }).waitFor();
+      assert.equal(await app.locator('.row-main').count(), 31);
+      assert.equal((await calls()).filter(c => c.data.more).length, 1);
+      assert.equal(await app.locator('#loadMore').count(), 0);
+      assert.equal(await app.locator('.mail-subject').innerText(), '旧缓存');
+      assert.deepEqual(pageErrors, []);
+      assert.deepEqual(outside, []);
       await app.close();
     }
 

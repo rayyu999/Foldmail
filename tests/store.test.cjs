@@ -139,3 +139,27 @@ test("desktop sends use the persisted record and reconnect replaces the old iden
   assert.equal(box.snapshot().messages[0].id, "s1");
   assert.equal(calls.filter(x => x === "send").length, 1);
 });
+
+test("history is account-scoped, guarded while loading and merged by id", async () => {
+  let release;
+  const { box, calls } = client([a, b], (_, { more }) => {
+    if (more) return new Promise(resolve => { release = resolve; });
+    return { messages: [mail], hasMore: true };
+  });
+  await box.init();
+  box.patch(a.id, mail.id, { starred: true });
+  const pending = box.loadMore(a.id);
+  await box.loadMore(a.id);
+  assert.equal(calls.filter(c => c.data.more).length, 1);
+  assert.equal(calls.at(-1).data.accountId, a.id);
+  release({ messages: [mail, { ...mail, id: "older" }], hasMore: false });
+  await pending;
+  await box.loadMore(a.id);
+  const { messages } = box.snapshot();
+  assert.equal(calls.filter(c => c.data.more).length, 1);
+  assert.equal(messages.length, 3);
+  assert.equal(messages.find(m => m.accountId === a.id && m.id === mail.id).starred, true);
+  box.showDemo(true);
+  await box.loadMore();
+  assert.equal(calls.filter(c => c.data.more).length, 1);
+});
