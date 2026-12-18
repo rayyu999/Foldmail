@@ -4,9 +4,11 @@ Foldmail 支持 Android、Windows 和 macOS。你可以在一个收件箱中收�
 
 ## Android 安装
 
-Android 0.3.4 测试包适用于 Android 8.0 及以上的 64 位 ARM 手机和 x86_64 模拟器。请使用最新版 Android System WebView 或 Chrome。手机可以直接收发邮件，无需连接电脑。
+**[下载 Android 0.3.4-beta.4 APK](https://github.com/rayyu999/Foldmail/releases/download/v0.3.4-beta.4/Foldmail-0.3.4-beta.4-Android.apk)** · [发布说明](https://github.com/rayyu999/Foldmail/releases/tag/v0.3.4-beta.4) · [SHA-256 校验值](https://github.com/rayyu999/Foldmail/releases/download/v0.3.4-beta.4/SHA256SUMS.txt)
 
-1. 从 [GitHub 预发布页](https://github.com/rayyu999/Foldmail/releases/tag/v0.3.4-beta.4) 下载 Android APK。核对来源和校验值，在手机上打开 APK。按系统提示安装。升级时直接覆盖旧版，保留原有账号和邮件。
+Android 预发布版适用于 Android 8.0 及以上的 64 位 ARM 手机和 x86_64 模拟器。请使用最新版 Android System WebView 或 Chrome。手机可以直接收发邮件，无需连接电脑。
+
+1. 在手机上下载 APK。核对来源和校验值后，点浏览器的下载完成通知，按系统提示安装。从旧版升级时，请先保存草稿，再点「更新」。不要卸载旧版，以免删除本机账号和邮件。
 2. 打开 Foldmail。选择 Outlook，点击“使用 Microsoft 继续”。完成浏览器授权后切回应用。在 0.3.4-beta.3 及以上版本中，选择 Gmail，点击“使用 Google 继续”，选择设备上的 Google 账号。没有 Google Play 服务时，可改用应用专用密码。QQ、网易 163 和 iCloud 的接入方式见下表。
 3. 点击左上角菜单切换账号。向下滚动加载更早的邮件。系统返回手势可退出阅读、关闭侧栏或返回编辑。发送前请核对收件人。应用仅在前台自动收信，暂不支持后台推送。
 4. 记住账号后，应用使用 Android Keystore 中的密钥加密凭据、邮件和本地标记。关闭临时会话或由系统结束进程后，临时账号需要重新连接。卸载会删除应用中的本机数据，不会删除服务商中的邮件。
