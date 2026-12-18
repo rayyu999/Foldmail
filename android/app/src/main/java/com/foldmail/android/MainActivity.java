@@ -1,7 +1,9 @@
 package com.foldmail.android;
 
-import android.app.Activity;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.net.Uri;
@@ -21,6 +23,8 @@ import android.widget.FrameLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 
+import androidx.activity.ComponentActivity;
+import androidx.core.content.ContextCompat;
 import androidx.webkit.JavaScriptReplyProxy;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
@@ -35,12 +39,21 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 
-public final class MainActivity extends Activity {
+public final class MainActivity extends ComponentActivity {
     private static final String ORIGIN = "https://appassets.androidplatform.net";
     private static final String HOME = ORIGIN + "/index.html";
     private static final String POLICY = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
             + "img-src 'self' data:; base-uri 'none'; frame-src 'none'; form-action 'none'; frame-ancestors 'none'";
     private MailSession session;
+    private TransferScanner scanner;
+    private final BroadcastReceiver screenOff = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
+                scanner.cancel();
+                session.hide();
+            }
+        }
+    };
     private FrameLayout root;
     private volatile boolean closed;
     private boolean backing;
@@ -67,6 +80,9 @@ public final class MainActivity extends Activity {
                     android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::goBack);
         }
         session = MailSession.attach(this);
+        scanner = new TransferScanner(this);
+        ContextCompat.registerReceiver(this, screenOff, new IntentFilter(Intent.ACTION_SCREEN_OFF),
+                ContextCompat.RECEIVER_NOT_EXPORTED);
         session.start(getApplicationContext(), backend -> runOnUiThread(() -> {
             if (closed) return;
             if (backend == null) {
@@ -150,7 +166,19 @@ public final class MainActivity extends Activity {
                             reply.postMessage("[" + request.getLong("id") + ",{},null]");
                             return;
                         }
-                        session.dispatch(method, () -> respond(method, packet, reply));
+                        if ("transferScan".equals(method)) {
+                            JSONObject data = request.optJSONObject("data");
+                            String source = data != null && data.length() == 1 ? data.optString("source") : "";
+                            if (session.device.transferVisible() && ("camera".equals(source) || "image".equals(source))) {
+                                scanner.start(source, scanned -> {
+                                    if (!closed) session.dispatch(method, () -> respond(method, packet, reply, scanned));
+                                });
+                                return;
+                            }
+                        }
+                        if (!session.dispatch(method, () -> respond(method, packet, reply, null))) {
+                            reply.postMessage("[" + request.getLong("id") + ",null,\"请先完成或取消当前登录。\"]");
+                        }
                     } catch (JSONException ignored) { /* Invalid requests have no reply channel. */ }
                 });
         root.removeAllViews();
@@ -180,10 +208,10 @@ public final class MainActivity extends Activity {
                 Collections.emptyMap(), new ByteArrayInputStream(new byte[0]));
     }
 
-    private void respond(String method, String packet, JavaScriptReplyProxy reply) {
+    private void respond(String method, String packet, JavaScriptReplyProxy reply, String scanned) {
         // A submitted edit belongs to the service even if its page has gone away.
         try {
-            PyObject result = bridge.callAttr("reply", packet);
+            PyObject result = bridge.callAttr("reply", packet, scanned);
             if (result == null) return;
             String json = result.toJava(String.class);
             runOnUiThread(() -> {
@@ -225,7 +253,9 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onPause() {
-        if (session != null) session.device.setVisible(this, false);
+        session.device.setVisible(this, false);
+        scanner.pause();
+        session.hide();
         if (web != null) web.onPause();
         super.onPause();
     }
@@ -234,10 +264,13 @@ public final class MainActivity extends Activity {
         super.onResume();
         if (session != null) session.device.setVisible(this, true);
         if (web != null) web.onResume();
+        scanner.resume();
     }
 
     @Override protected void onDestroy() {
         closed = true;
+        unregisterReceiver(screenOff);
+        scanner.close();
         if (session != null) session.device.setVisible(this, false);
         root.removeAllViews();
         if (web != null) web.destroy();

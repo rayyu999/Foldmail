@@ -50,8 +50,8 @@ import static org.junit.Assert.*;
 /** Synthetic QR, the system permission prompt and an unconnected socket. No remote endpoints. */
 @RunWith(AndroidJUnit4.class)
 public class TransferTest {
-    private static final String INVITATION = "FOLDMAIL1|192.168.9.2|54321|receive|"
-            + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|"
+    private static final String INVITATION = "FOLDMAIL1:192.168.9.2:54321:receive:"
+            + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:"
             + "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     private static final int SIZE = 512;
 
@@ -136,9 +136,14 @@ public class TransferTest {
             js(screen, "document.getElementById('welcomeSettings').click()");
             await(screen, "document.body.innerText.includes('迁移邮箱')");
             assertEquals(PackageManager.PERMISSION_DENIED, context.checkSelfPermission(Manifest.permission.CAMERA));
-            js(screen, "foldmailRequest('transferScan',{source:'camera'}).catch(e=>window.denial=e.message)");
+            js(screen, "document.getElementById('transferBtn').click()");
+            await(screen, "document.getElementById('transferReceive')");
+            js(screen, "document.getElementById('transferReceive').click()");
+            await(screen, "document.getElementById('transferScan')");
+            js(screen, "document.getElementById('transferScan').click()");
             denyCamera(inst.getUiAutomation());
-            await(screen, "window.denial?.includes('图片')");
+            await(screen, "document.querySelector('#transferDialog [role=alert]')?.textContent.includes('图片')"
+                    + "&&!document.getElementById('transferImage').disabled");
             assertEquals(PackageManager.PERMISSION_DENIED, context.checkSelfPermission(Manifest.permission.CAMERA));
             scanImage(screen, inst, INVITATION, true);
             scanImage(screen, inst, "https://example.invalid/secret", false);

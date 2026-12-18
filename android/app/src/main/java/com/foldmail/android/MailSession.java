@@ -19,10 +19,12 @@ final class MailSession {
     private static final ExecutorService NETWORK = Executors.newFixedThreadPool(6);
     private static final ExecutorService IMAGES = Executors.newFixedThreadPool(3);
     private static final ExecutorService LOGIN = Executors.newSingleThreadExecutor();
+    // The Python service owns transfer I/O. Serialize controls with hide, away from inbox and login work.
+    private static final ExecutorService TRANSFER = Executors.newSingleThreadExecutor();
     private static MailSession current;
 
     final Device device;
-    private PyObject service;
+    private volatile PyObject service;
     private CompletableFuture<Void> login;
 
     private MailSession(Activity activity) {
@@ -59,10 +61,11 @@ final class MailSession {
         login.thenRun(resume);
     }
 
-    void dispatch(String method, Runnable request) {
+    boolean dispatch(String method, Runnable request) {
         switch (method) {
             case "oauth":
-                if (awaitingLogin()) return;
+            case "transferLogin":
+                if (awaitingLogin()) return false;
                 device.cancelled = false;
                 login = CompletableFuture.runAsync(() -> {
                     device.loginThread = Thread.currentThread();
@@ -72,6 +75,16 @@ final class MailSession {
                         device.loginThread = null;
                     }
                 }, LOGIN);
+                break;
+            case "transferInfo":
+            case "transferScan":
+            case "transferStart":
+            case "transferStatus":
+            case "transferConfirm":
+            case "transferOffer":
+            case "transferAccept":
+            case "transferCancel":
+                TRANSFER.execute(request);
                 break;
             case "mailImage":
                 IMAGES.execute(request);
@@ -88,6 +101,14 @@ final class MailSession {
             default:
                 LOCAL.execute(request);
         }
+        return true;
+    }
+
+    void hide() {
+        TRANSFER.execute(() -> {
+            if (service != null) service.callAttr("hide");
+            device.transferNetwork.reset();
+        });
     }
 
     void finishAfterWrites(Runnable finish) {

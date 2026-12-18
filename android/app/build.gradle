@@ -37,11 +37,14 @@ def stage = tasks.register('stageFoldmail', Sync) {
     from('../..') {
         include 'providers.py', 'app.py', 'mail_content.py', 'mail_images.py', 'mail_reader.py', 'rich_parser.py'
         include 'desktop/__init__.py', 'desktop/mailbox.py', 'desktop/service.py'
+        include 'desktop/transfer.py', 'desktop/transfer_transport.py'
         include 'desktop/version.py', 'desktop/updates.py', 'desktop/release_page.py', 'desktop/update_service.py'
         into 'python'
     }
     from('../../public') {
         include 'index.html', '*.css', '*.js', 'logo.svg', 'assets/*.svg', 'assets/*.jpg', 'assets/*.txt'
+        // The Android scanner uses the native decoder, even without Play services.
+        exclude 'zxing.min.js', 'assets/zxing-license.txt'
         into 'assets'
     }
 }
@@ -52,9 +55,15 @@ tasks.configureEach {
 }
 
 dependencies {
+    implementation 'androidx.activity:activity:1.10.1'
+    implementation 'androidx.camera:camera-camera2:1.4.2'
+    implementation 'androidx.camera:camera-lifecycle:1.4.2'
+    implementation 'androidx.camera:camera-view:1.4.2'
+    implementation 'com.google.zxing:core:3.5.3'
     implementation 'androidx.webkit:webkit:1.12.1'
     implementation 'androidx.core:core:1.13.1'
     implementation 'com.google.android.gms:play-services-auth:22.0.0'
     androidTestImplementation 'androidx.test:runner:1.6.2'
     androidTestImplementation 'androidx.test.ext:junit:1.2.1'
+    androidTestImplementation 'junit:junit:4.13.2'
 }

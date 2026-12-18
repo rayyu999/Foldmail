@@ -2,6 +2,7 @@ package com.foldmail.android;
 
 import android.annotation.TargetApi;
 import android.app.Activity;
+import android.app.KeyguardManager;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
@@ -15,6 +16,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
 import android.os.ParcelFileDescriptor;
+import android.os.PowerManager;
 import android.provider.MediaStore;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
@@ -48,6 +50,7 @@ public final class Device {
     private final File cacheDirectory;
     private final SharedPreferences preferences;
     final GoogleAuth googleAuth;
+    final TransferNetwork transferNetwork;
     private final UpdateInstaller installer;
     private volatile WeakReference<Activity> owner;
     volatile boolean cancelled;
@@ -62,6 +65,7 @@ public final class Device {
         cacheDirectory = new File(activity.getCacheDir(), "updates");
         preferences = activity.getSharedPreferences("foldmail", Context.MODE_PRIVATE);
         googleAuth = new GoogleAuth(this, context, new GoogleAuth.PlayGateway(this), GoogleAuth.TIMEOUT_MS);
+        transferNetwork = new TransferNetwork(context.getSystemService(ConnectivityManager.class));
         installer = new UpdateInstaller(context, cacheDirectory, preferences);
     }
 
@@ -105,6 +109,19 @@ public final class Device {
 
     public boolean readerVisible() {
         return visible;
+    }
+
+    public boolean transferVisible() {
+        return visible && !stopped() && context.getSystemService(PowerManager.class).isInteractive()
+                && !context.getSystemService(KeyguardManager.class).isKeyguardLocked();
+    }
+
+    public String transferNetworks() {
+        return transferVisible() ? transferNetwork.addresses() : "[]";
+    }
+
+    public boolean bindTransferSocket(int fd, String localIp) {
+        return transferVisible() && transferNetwork.bind(fd, localIp) && transferVisible();
     }
 
     public Network imageVpn() {
