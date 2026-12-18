@@ -6,7 +6,7 @@ from pathlib import Path
 
 import AppKit as Mac
 import objc
-from Foundation import NSMakeRect, NSMakeSize, NSObject, NSURL, NSUserDefaults
+from Foundation import NSDistributedNotificationCenter, NSMakeRect, NSMakeSize, NSObject, NSURL, NSUserDefaults
 from PyObjCTools import AppHelper
 from WebKit import WKWebView, WKWebViewConfiguration, WKWebsiteDataStore
 
@@ -63,7 +63,7 @@ def menu_bar(delegate):
     return bar
 
 
-class FoldmailDelegate(NSObject):
+class FoldmailDelegate(NSObject, protocols=[objc.protocolNamed("WKUIDelegate")]):
     def applicationDidFinishLaunching_(self, notification):
         self.service = DesktopService(lambda url: AppHelper.callAfter(self.openURL, url),
                                       vault=Vault(SUPPORT / "Mailboxes"),
@@ -90,7 +90,7 @@ class FoldmailDelegate(NSObject):
         config.userContentController().addScriptMessageHandler_name_(self, "foldmail")
         self.web = WKWebView.alloc().initWithFrame_configuration_(self.window.contentView().bounds(), config)
         self.web.setUIDelegate_(self)
-        Mac.NSDistributedNotificationCenter.defaultCenter().addObserver_selector_name_object_(
+        NSDistributedNotificationCenter.defaultCenter().addObserver_selector_name_object_(
             self, "screenLocked:", "com.apple.screenIsLocked", None)
         self.web.setAutoresizingMask_(Mac.NSViewWidthSizable | Mac.NSViewHeightSizable)
         self.window.setContentView_(self.web)
@@ -122,7 +122,7 @@ class FoldmailDelegate(NSObject):
         self.service.transfer.hide()
 
     def applicationWillTerminate_(self, notification):
-        Mac.NSDistributedNotificationCenter.defaultCenter().removeObserver_(self)
+        NSDistributedNotificationCenter.defaultCenter().removeObserver_(self)
         self.service.close()
         self.web.configuration().userContentController().removeScriptMessageHandlerForName_("foldmail")
 
@@ -204,7 +204,7 @@ class FoldmailDelegate(NSObject):
         panel = Mac.NSOpenPanel.openPanel()
         panel.setCanChooseDirectories_(False)
         panel.setAllowsMultipleSelection_(False)
-        panel.setAllowedFileTypes_(["png", "jpg", "jpeg", "webp"])
+        panel.setAllowedFileTypes_(["png", "jpg", "jpeg"])
         panel.beginSheetModalForWindow_completionHandler_(
             self.window, lambda result: done(panel.URLs() if result == Mac.NSModalResponseOK else None))
 

@@ -152,7 +152,7 @@ def _networks(device):
         if (_private(network.network_address) and _private(network.broadcast_address)
                 and local.ip not in (network.network_address, network.broadcast_address)):
             result.append((local, index))
-    return result
+    return list(dict.fromkeys(result))
 
 
 def interfaces(device=None):
@@ -262,11 +262,18 @@ def _decode(data):
         raise TransportError(_INVALID) from None
 
 
+def _frame_size(header):
+    size, = struct.unpack_from("!I", header)
+    if not 0 < size <= _FRAME_LIMIT:
+        raise TransportError(_INVALID)
+    return size
+
+
 def _abort_on_failure(method):
     @wraps(method)
-    def guarded(self, *args):
+    def guarded(self, *args, **kwargs):
         try:
-            return method(self, *args)
+            return method(self, *args, **kwargs)
         except TransportError:
             self.close()
             raise
@@ -298,7 +305,8 @@ class Transport:
                 if tcp is not None:
                     with suppress(OSError):
                         tcp.shutdown(socket.SHUT_RDWR)
-                    tcp.close()
+                    with suppress(OSError):
+                        tcp.close()
             self._listener = self._conn = None
 
     def _alive(self):
@@ -500,10 +508,7 @@ class Transport:
             return data
 
     def _receive(self):
-        size, = struct.unpack("!I", self._read(4))
-        if not 0 < size <= _FRAME_LIMIT:
-            raise TransportError(_INVALID)
-        data = self._read(size)
+        data = self._read(_frame_size(self._read(4)))
         self._verify(force=True)
         return _decode(data)
 
@@ -532,6 +537,8 @@ class Transport:
                 chunk = self._conn.recv(_FRAME_LIMIT + 5 - len(self._buffer))
             except (ssl.SSLWantReadError, ssl.SSLWantWriteError):
                 return
-            if not chunk or len(self._buffer) + len(chunk) > _FRAME_LIMIT + 4:
+            if not chunk:
                 raise TransportError(_NETWORK_ERROR)
             self._buffer.extend(chunk)
+            if len(self._buffer) >= 4 and len(self._buffer) > 4 + _frame_size(self._buffer):
+                raise TransportError(_INVALID)

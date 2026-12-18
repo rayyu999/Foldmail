@@ -86,10 +86,13 @@ class NetworkPolicyTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform in ("win32", "darwin"), "Native desktop only")
     def test_native_adapter_inventory_and_loopback_interface_option(self):
-        for address in lan.interfaces():
-            self.assertTrue(lan._private(IPv4Interface(address).ip))
-        index = next(index for index, name in socket.if_nameindex()
-                     if name == "lo0" or "loopback" in name.lower())
+        from desktop import image_network
+
+        for local, index in lan._networks(None):
+            self.assertTrue(lan._private(local.ip))
+            self.assertGreater(index, 0)
+        route = image_network._windows_route if sys.platform == "win32" else image_network._mac_route
+        index = route(LOOPBACK)[0]
         with socket.socket() as tcp:
             lan._bind_interface(tcp, index)
             option = 25 if sys.platform == "darwin" else 31
@@ -133,6 +136,33 @@ class SessionTests(unittest.TestCase):
         self.server.send({"items": [{"name": "合成数据"}]})
         self.assertEqual(self.client.recv(), {"items": [{"name": "合成数据"}]})
 
+    def test_new_invitation_rotates_both_certificate_and_token(self):
+        self.server.close()
+        other = lan.Transport()
+        self.addCleanup(other.close)
+        new = other.host(LOOPBACK, "receive")
+        self.assertNotEqual(self.invite.split(":")[4], new.split(":")[4])
+        self.assertNotEqual(self.invite.split(":")[5], new.split(":")[5])
+        accepted = self.pool.submit(other.accept)
+        code = self.client.join(new, "send")
+        self.assertEqual(accepted.result(timeout=5), code)
+
+    def test_android_client_binds_before_a_real_handshake_without_cryptography(self):
+        device = Mock()
+        device.transferNetworks.return_value = json.dumps([LOOPBACK + "/8"])
+        device.bindTransferSocket.return_value = True
+        client = lan.Transport(device)
+        self.addCleanup(client.close)
+        accepted = self.pool.submit(self.server.accept)
+        with patch.dict(sys.modules, {"cryptography": None}):
+            code = client.join(self.invite, "receive")
+        self.assertEqual(accepted.result(timeout=5), code)
+        self.assertEqual(device.bindTransferSocket.call_args.args[1], LOOPBACK)
+        device.transferNetworks.return_value = "[]"
+        with self.assertRaises(lan.TransportError):
+            client.check()
+        self.assert_disconnected(self.server)
+
     def test_wrong_fingerprint_aborts_before_writing_the_nonce(self):
         accepted = self.pool.submit(self.server.accept)
         fields = self.invite.split(":")
@@ -140,7 +170,7 @@ class SessionTests(unittest.TestCase):
         with patch.object(lan, "_encode", wraps=lan._encode) as encode:
             with self.assertRaises(OSError):
                 self.client.join(":".join(fields), "receive")
-            with self.assertRaises(OSError):
+            with self.assertRaises(lan.TransportError):
                 accepted.result(timeout=5)
             encode.assert_not_called()
         self.assert_listener_closed()
@@ -161,7 +191,7 @@ class SessionTests(unittest.TestCase):
         accepted = self.pool.submit(self.server.accept)
         with self.assertRaises(OSError):
             self.client.join(invite, direction)
-        with self.assertRaises(OSError):
+        with self.assertRaises(lan.TransportError):
             accepted.result(timeout=5)
         self.assert_listener_closed()
 
@@ -199,37 +229,44 @@ class SessionTests(unittest.TestCase):
             time.sleep(0.01)
         self.fail("check() did not observe EOF")
 
+    def interrupt_wait(self, operation):
+        started = threading.Event()
+        original = self.server._wait
+
+        def wait(tcp, writing):
+            started.set()
+            return original(tcp, writing)
+
+        with patch.object(self.server, "_wait", wait):
+            pending = self.pool.submit(operation)
+            self.assertTrue(started.wait(2))
+            self.server.close()
+            self.server.close()
+            with self.assertRaises(lan.TransportError):
+                pending.result(timeout=3)
+
+    def test_close_interrupts_a_blocked_accept(self):
+        self.interrupt_wait(self.server.accept)
+        self.assert_listener_closed()
+
     def test_close_interrupts_blocked_handshake_and_closes_the_port(self):
         with socket.create_connection((LOOPBACK, self.port), timeout=2) as raw:
-            accepted = self.pool.submit(self.server.accept)
             raw.sendall(b"\x16")
-            self.server.close()
-            self.server.close()
-            with self.assertRaises(OSError):
-                accepted.result(timeout=3)
+            self.interrupt_wait(self.server.accept)
         self.assert_listener_closed()
 
     def test_close_interrupts_a_blocked_read(self):
         self.pair()
-        started = threading.Event()
-
-        def read():
-            started.set()
-            self.server.recv()
-
-        pending = self.pool.submit(read)
-        self.assertTrue(started.wait(2))
-        self.server.close()
-        with self.assertRaises(OSError):
-            pending.result(timeout=3)
+        self.interrupt_wait(self.server.recv)
         self.assert_disconnected(self.client)
 
     def test_frame_limit_counts_utf8_bytes_and_preserves_a_queued_frame(self):
         self.pair()
         full = {"x": "A" * (65536 - len(b'{"x":""}'))}
-        self.server.send(full)
+        sending = self.pool.submit(self.server.send, full)
         self.client.check()
         self.assertEqual(self.client.recv(), full)
+        sending.result(timeout=3)
         with self.assertRaises(OSError):
             self.server.send({"x": "界" * 22000})
 
@@ -249,6 +286,12 @@ class SessionTests(unittest.TestCase):
         self.pair()
         self.server._conn.sendall(struct.pack("!I", 65537))
         pending = self.pool.submit(self.client.recv)
-        with self.assertRaises(OSError):
+        with self.assertRaises(lan.TransportError):
             pending.result(timeout=3)
         self.assert_disconnected(self.server)
+
+    def test_invalid_frame_during_user_input_ends_the_session(self):
+        self.pair()
+        self.client._conn.sendall(struct.pack("!I", 0))
+        self.assert_disconnected(self.server)
+        self.assert_disconnected(self.client)

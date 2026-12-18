@@ -28,6 +28,7 @@ INFO = {
     "CFBundleVersion": "9",
     "NSHighResolutionCapable": True,
     "NSPrincipalClass": "NSApplication",
+    "NSLocalNetworkUsageDescription": "迁移邮箱时，Foldmail 需要通过局域网连接你选择的另一台设备。",
     "NSSupportsAutomaticGraphicsSwitching": True,
     "LSMinimumSystemVersion": "13.0",
     "LSMultipleInstancesProhibited": True,
@@ -92,6 +93,7 @@ def package(output, cache, work):
     shutil.copyfile(HERE / "Foldmail.icns", resources / "Foldmail.icns")
     (resources / "desktop").mkdir()
     for name in ("__init__.py", "main.py", "service.py", "image_network.py", "mailbox.py", "vault.py",
+                 "transfer.py", "transfer_transport.py",
                  "version.py", "updates.py", "update_service.py", "release_page.py"):
         shutil.copyfile(HERE / name, resources / "desktop" / name)
     for asset in (PROJECT / "public").rglob("*"):

@@ -22,6 +22,18 @@ COMPONENTS = {
         "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.3650.58/"
         "microsoft.web.webview2.1.0.3650.58.nupkg",
         "911a472128c82ac8baa0c486c23342cc9dd6e7dc50d754e676726642ca065c60"),
+    "cryptography.whl": (
+        "https://files.pythonhosted.org/packages/18/83/bf4889a36372945397435ab22b9129de03c8c3c6ae5f511fdb160e97797f/"
+        "cryptography-51.0.1-cp311-abi3-win_amd64.whl",
+        "4cff43c6fde29acf0466adca952a9be5832e08fc4486d2e2bc500578b15c4854"),
+    "cffi.whl": (
+        "https://files.pythonhosted.org/packages/a7/06/1c3e01e3ba14c39f6d10bfbac52753b7e22259e38088e5cfe1d704918690/"
+        "cffi-2.1.1-cp314-cp314-win_amd64.whl",
+        "3222ba5d678f80a030e6afbcc33dc1ae5cb45facabb61cee2c7016b8432fde48"),
+    "pycparser.whl": (
+        "https://files.pythonhosted.org/packages/b6/ae/315bbeee126a769cbde43cf4908acb4b40408d8bf8bbf334dd7368d8dadf/"
+        "pycparser-3.12-py3-none-any.whl",
+        "a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e"),
 }
 
 
@@ -38,6 +50,13 @@ def assemble(directory):
     runtime = BUNDLE / "runtime"
     with ZipFile(directory / "python.zip") as package:
         package.extractall(runtime)
+    for filename in COMPONENTS:
+        if filename.endswith(".whl"):
+            with ZipFile(directory / filename) as package:
+                # Keep all distribution metadata, including third-party licenses.
+                if not any(".dist-info/" in name and Path(name).name == "LICENSE" for name in package.namelist()):
+                    raise SystemExit(f"Missing license for {filename}")
+                package.extractall(runtime)
     # Explicit sys.path: no current directory, environment overrides or site packages.
     (runtime / "python314._pth").write_text("python314.zip\n.\n../backend\n", encoding="ascii")
     with ZipFile(directory / "webview.zip") as package:
@@ -50,6 +69,7 @@ def assemble(directory):
     (backend / "desktop").mkdir(parents=True)
     for name in ("app.py", "providers.py", "mail_content.py", "mail_images.py", "mail_reader.py",
                  "rich_parser.py", "desktop/__init__.py", "desktop/service.py", "desktop/image_network.py",
+                 "desktop/transfer.py", "desktop/transfer_transport.py",
                  "desktop/version.py", "desktop/updates.py", "desktop/release_page.py", "desktop/update_service.py",
                  "desktop/mailbox.py", "desktop/windows_vault.py", "desktop/windows_main.py"):
         shutil.copyfile(ROOT / name, backend / name)

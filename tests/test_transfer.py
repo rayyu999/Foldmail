@@ -192,3 +192,112 @@ class TransferTest(unittest.TestCase):
         self.action(self.source, "Cancel")
         with self.assertRaises(app.RequestError):
             self.action(self.source, "Confirm")
+
+    def test_incomplete_transfer_denies_unexpected_secrets_and_over_capacity(self):
+        self.account()
+        self.account("two@qq.com")
+        for i in range(11):
+            self.account(f"local{i}@qq.com", target=self.dest)
+        preview = self.offer(self.pair())
+        self.assertEqual(self.action(self.dest)["capacity"], 1)
+        for choice in ([], selected(preview), selected(preview[:1], "one@qq.com"),
+                       selected(preview[:1]) * 2, [{"id": "x" * 22, "credential": False}]):
+            with self.assertRaises(app.RequestError):
+                self.action(self.dest, "Accept", items=choice, remember=False)
+        original = self.link.send
+
+        def tamper(frame):
+            if frame["type"] == "data":
+                frame["credentials"][preview[0]["id"]] = "unrequested"
+            original(frame)
+
+        self.link.send = tamper
+        self.action(self.dest, "Accept", items=selected(preview[:1]), remember=False)
+        self.wait(self.dest, "error")
+        self.password.assert_not_called()
+        self.assertNotIn("unrequested", str(self.responses))
+
+    def test_partial_import_and_retry_without_remembering_secrets(self):
+        self.account()
+        self.account("two@qq.com", "second")
+        preview = self.offer(self.pair(), "one@qq.com", "two@qq.com")
+        self.password.side_effect = [
+            providers.ProviderError("private-error"),
+            dict(provider="qq", email="two@qq.com", password="second"),
+            dict(provider="qq", email="one@qq.com", password="new-secret"),
+        ]
+        self.action(self.dest, "Accept", items=selected(preview, "one@qq.com", "two@qq.com"), remember=False)
+        rows = self.wait(self.dest, "results")["items"]
+        self.assertEqual([r["status"] for r in rows], ["failed", "connected"])
+        with self.assertRaises(app.RequestError):
+            self.action(self.dest, "Login", id=rows[1]["id"], password="replace")
+        done = self.action(self.dest, "Login", id=rows[0]["id"], password="new-secret")
+        self.assertEqual([r["status"] for r in done["items"]], ["connected", "connected"])
+        self.assertFalse(self.dest.session.vault.files)
+        self.assertNotIn("private-error", str(self.responses))
+        self.assertNotIn("new-secret", str(self.responses))
+
+    def test_hide_or_cancel_during_validation_does_not_commit_late_results(self):
+        self.account()
+        preview = self.offer(self.pair(), "one@qq.com")
+        entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def delay(provider, email, password):
+            entered.set()
+            release.wait(timeout=3)
+            finished.set()
+            return dict(provider=provider, email=email, password=password)
+
+        self.password.side_effect = delay
+        self.action(self.dest, "Accept", items=selected(preview, "one@qq.com"), remember=True)
+        self.assertTrue(entered.wait(timeout=3))
+        self.dest.transfer.hide()
+        self.assertTrue(self.other.closed)
+        release.set()
+        self.assertTrue(finished.wait(timeout=2))
+        self.wait(self.dest, "error")
+        self.assertFalse(self.dest.session.accounts)
+        self.assertFalse(self.dest.session.vault.files)
+
+    def test_untrusted_manifest_injected_host_or_oauth_credential_is_rejected(self):
+        from desktop.transfer import _manifest
+        item = dict(id="a" * 22, provider="gmail", email="one@gmail.com", method="oauth", credential=False)
+        for bad in [dict(item, host="user.invalid"), dict(item, credential=True),
+                    dict(item, email="bad\ninput"), dict(item, method="other"),
+                    dict(item, method="password", provider="outlook"), dict(item, id="1"),
+                    dict(item, credential=1), dict(item, refresh_token="never")]:
+            with self.assertRaises(app.RequestError):
+                _manifest([bad])
+        self.assertEqual(_manifest([item, dict(item, id="b" * 22, email="ONE@gmail.com")]), [item])
+
+    def test_real_tls_and_session_exchange_in_both_directions(self):
+        # Test-only adapters keep all traffic on loopback. Production rejects loopback.
+        from desktop import transfer_transport as lan
+        self.enterContext(patch.object(lan, "_desktop_networks", return_value=[("127.0.0.1/8", 1)]))
+        self.enterContext(patch.object(lan, "_private", return_value=True))
+        self.enterContext(patch.object(lan, "_peer", return_value=True))
+        self.enterContext(patch.object(lan, "_bind_interface"))
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                email = f"source{int(reverse)}@qq.com"
+                self.account(email)
+                first, second = (self.dest, self.source) if reverse else (self.source, self.dest)
+                host = first.request("transferStart", dict(direction="receive" if reverse else "send",
+                                                          address="127.0.0.1"))
+                self.states[first] = host["session"]
+                join = second.request("transferStart", dict(direction="send" if reverse else "receive",
+                                                           invitation=host["invitation"]))
+                self.states[second] = join["session"]
+                code = self.wait(first, "verify")["code"]
+                self.assertEqual(code, self.wait(second, "verify")["code"])
+                for svc in (first, second):
+                    self.action(svc, "Confirm")
+                rows = self.wait(self.source, "choose")["items"]
+                preview = self.offer([r for r in rows if r["email"] == email], email)
+                self.action(self.dest, "Accept", items=selected(preview, email), remember=True)
+                imported, = self.wait(self.dest, "results")["items"]
+                self.assertEqual((imported["status"], imported["account"]["email"]), ("connected", email))
+                self.wait(self.source, "sent")
+                for svc in (first, second):
+                    self.action(svc, "Cancel")
