@@ -284,6 +284,9 @@ class Mailboxes:
                 try:
                     self.persist(box)
                 except app.RequestError:
-                    result["warning"] = ("邮件已发送，本机记录保存失败，请勿重复发送。" if method == "send"
-                                         else f"收信成功，本机记录保存失败。请检查磁盘空间和{STORAGE_ACCESS}。")
+                    if method == "send":
+                        result["warning"] = "邮件已发送，本机记录保存失败，请勿重复发送。"
+                    else:
+                        status = result.get("warning", "收信成功。")
+                        result["warning"] = f"{status}本机记录保存失败。请检查磁盘空间和{STORAGE_ACCESS}。"
                 return result

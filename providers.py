@@ -1307,7 +1307,11 @@ def _validate_gmail_message(data, mid, require_payload):
 
 
 class _GmailInterrupted(ProviderError):
-    """A read failed even after a bounded reconnect. Other messages may be usable."""
+    """A failed read which doesn't invalidate other messages on this page."""
+
+
+class _GmailRateLimit(_GmailInterrupted):
+    """Do not issue more requests for this page after Gmail throttles us."""
 
 
 class _GmailReader:
@@ -1342,7 +1346,8 @@ class _GmailReader:
         if (request.get_method() != "GET" or request.data is not None
                 or not request.full_url.startswith(GMAIL_API_BASE + "/messages")):
             raise ProviderError("Gmail 收信请求无效")
-        stage = "邮件列表" if request.selector.partition("?")[0].endswith("/messages") else "邮件详情"
+        listing = request.selector.partition("?")[0].endswith("/messages")
+        stage = "邮件列表" if listing else "邮件详情"
         for attempt in (0, 1):
             try:
                 return self._read_once(request, limit)
@@ -1351,6 +1356,10 @@ class _GmailReader:
                 raise
             except HTTPError as exc:
                 self.close()
+                if exc.code == 429:
+                    raise _GmailRateLimit(f"Gmail {stage}请求过于频繁，请稍后重试。") from None
+                if exc.code == 404 and not listing:
+                    raise _GmailInterrupted("Gmail 找不到该邮件，请重试以更新列表。") from None
                 if exc.code not in (500, 502, 503, 504):
                     raise
                 reason = "服务暂时不可用"
@@ -1409,6 +1418,9 @@ def _gmail_page(account, limit, cached, cursor, reader):
         try:
             data = _api(account, "GET", url, max_bytes=MAX_MESSAGE_HTTP_BYTES, reader=reader)
         except _GmailInterrupted as exc:
+            if isinstance(exc, _GmailRateLimit):
+                failures = [str(exc)]
+                break
             failures.append(str(exc))
             if len(failures) >= 2:
                 break
@@ -1426,6 +1438,10 @@ def _gmail_page(account, limit, cached, cursor, reader):
         entries.append((dt, record))
     if failures and not entries:
         raise _GmailInterrupted(failures[0])
+    if reader is not None and ids and not entries:
+        # Every listed message exceeded the body limit. An empty success would
+        # delete cached mail and flags when the server has no next page.
+        raise ProviderError("Gmail 本页邮件详情均超过 2 MiB，已保留本机邮件。")
     entries.sort(key=lambda item: item[0], reverse=True)
     if failures:
         return InboxPage((item[1] for item in entries), cursor, source="gmail",
