@@ -89,6 +89,14 @@ class DesktopImages:
     def imageVpn(self):
         return None
 
+    def imageTunnel(self, address):
+        from desktop.image_network import tunnel
+        return tunnel(address)
+
+    def bindImageTunnel(self, tcp, address, index):
+        from desktop.image_network import bind
+        return bind(tcp, address, index)
+
 
 class DesktopService:
     def __init__(self, open_url, port=8765, vault=None, preferences=None, config=None, cancelled=None,

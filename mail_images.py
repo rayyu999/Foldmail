@@ -240,11 +240,11 @@ def _synthetic(ips):
             and _FAKE_IP[3] < ips[0] < _FAKE_IP.broadcast_address)
 
 
-def _resolve(host, vpn):
+def _resolve(host, vpn, device):
     ips = _lookup(host, vpn)
     if not ips:
         raise OSError
-    if vpn is not None and _synthetic(ips):
+    if _synthetic(ips):
         # A VPN alone is insufficient. Confirm distinct synthetic mappings on this
         # very network, without sending the sender's host to any other resolver.
         try:
@@ -253,12 +253,22 @@ def _resolve(host, vpn):
             pass
         else:
             raise ValueError
+        interface = None
+        if vpn is None:
+            # Desktop DNS uses the system resolver. Both addresses must route
+            # through the same verified tunnel, and the socket is bound to it.
+            tunnel = getattr(device, "imageTunnel", None)
+            _require(tunnel is not None)
+            interface = tunnel(str(ips[0]))
+            _require(interface)
         probe = "github.com" if host != "github.com" else "raw.githubusercontent.com"
         check = _lookup(probe, vpn)
         _require(_synthetic(check) and check != ips)
-        return [(socket.AF_INET, str(ips[0]))]
+        if interface is not None:
+            _require(tunnel(str(check[0])) == interface)
+        return [(socket.AF_INET, str(ips[0]), interface)]
     # A single unsafe or mixed result rejects the entire set before any connect.
-    return [(socket.AF_INET if ip.version == 4 else socket.AF_INET6, _public_ip(ip)) for ip in ips]
+    return [(socket.AF_INET if ip.version == 4 else socket.AF_INET6, _public_ip(ip), None) for ip in ips]
 
 
 class _Route:
@@ -276,14 +286,16 @@ class _Route:
     def addresses(self, host, deadline):
         self.check()
         timeout = _remaining(deadline)
-        lookup = _DNS.submit(_resolve, host, self.vpn)
+        lookup = _DNS.submit(_resolve, host, self.vpn, self.device)
         try:
             return lookup.result(timeout=timeout)
         finally:
             lookup.cancel()
 
-    def bind(self, tcp):
+    def bind(self, tcp, ip, interface):
         self.check()
+        if interface is not None and not self.device.bindImageTunnel(tcp, ip, interface):
+            raise OSError
         if self.vpn is not None and not self.device.bindImageVpn(self.vpn, tcp.fileno()):
             raise OSError
 
@@ -295,9 +307,9 @@ class _ImageConnection(http.client.HTTPSConnection):
         self.route = route
 
     def connect(self):
-        for family, ip in self.route.addresses(self.host, self.deadline):
+        for family, ip, interface in self.route.addresses(self.host, self.deadline):
             with socket.socket(family, socket.SOCK_STREAM) as tcp:
-                self.route.bind(tcp)
+                self.route.bind(tcp, ip, interface)
                 tcp.settimeout(min(4, _remaining(self.deadline)))
                 try:
                     tcp.connect((ip, 443))

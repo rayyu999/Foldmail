@@ -28,6 +28,8 @@ jobs:
           python -m unittest discover -s tests -p test_desktop.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p test_providers.py
+      - name: Check native image route and socket binding
+        run: python -m unittest discover -s tests -p test_image_network.py
       - name: Build current-user installer
         run: |
           if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") -and -not (Get-Command ISCC.exe -ErrorAction SilentlyContinue)) {
