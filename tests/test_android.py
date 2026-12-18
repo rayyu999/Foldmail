@@ -300,6 +300,19 @@ class AndroidTest(unittest.TestCase):
         box.merge(providers.InboxPage([], None, source="gmail"), False)
         self.assertFalse(box.reader_sources)
 
+    def test_old_view_is_invalid_after_close_or_reauthorization(self):
+        args, route = self.rich_gmail()
+        with patch("mail_images.fetch_remote") as fetch:
+            for action in ("close", "authorize"):
+                view = self.call("mailContent", **args)["view"]
+                if action == "close":
+                    self.call("closeMailContent", view=view)
+                else:
+                    with mail_server(route):
+                        self.call("oauth", provider="gmail", reconnectId=args["accountId"])
+                self.assertEqual(self.call("mailImage", **args, view=view, ref=1, manual=True)["dataUrl"], "")
+            fetch.assert_not_called()
+
     def test_plain_mail_is_not_refetched_on_each_open(self):
         profile = dict(provider="outlook", email="me@example.org", refresh_token="secret")
         key = self.bridge.service.session.connect(profile, {})["account"]["id"]

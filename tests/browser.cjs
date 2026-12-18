@@ -933,6 +933,8 @@ function bridge(preset) {
       const mail = {
         nodes: [
           { tag: 'img', attrs: { ref: 3, remote: true, class: 'tracker', alt: '隐藏' } },
+          { tag: 'div', attrs: { class: 'transparent' }, children: [
+            { tag: 'img', attrs: { ref: 4, remote: true, alt: '不可见' } }] },
           { tag: 'div', attrs: { class: 'wrap', style: 'background-color:#f4f7fb' }, children: [
             { tag: 'img', attrs: { ref: 0, remote: true, alt: '春季上新横幅', width: '600', height: '200' } },
             { tag: 'h1', attrs: {}, children: ['春季上新'] },
@@ -942,7 +944,7 @@ function bridge(preset) {
               row(['款式', '价格'], 'th', { bgcolor: '#1f3a5f', style: 'color:#fff' }),
               row(['亚麻衬衫', '¥ 299']),
               row(['针织开衫', '¥ 399'])] },
-            { tag: 'img', attrs: { ref: 1, remote: false, alt: '内嵌商品图', width: '600', height: '120' } },
+            { tag: 'img', attrs: { ref: 1, remote: false, alt: '内嵌商品图', width: '600', style: 'display:block;width:100%;height:auto' } },
             ...Array.from({ length: 14 }, (_, i) => ({ tag: 'p', attrs: {}, children: ['正文段落 ' + (i + 1) + '。'.repeat(30)] })),
             { tag: 'img', attrs: { ref: 2, remote: true, alt: '页脚图', width: '600', height: '80' } },
             { tag: 'p', attrs: { class: 'fixed', style: 'position:fixed;top:0;left:0;z-index:9;background-image:url(https://tracker.example/p.gif)' }, children: ['遮挡测试'] },
@@ -950,6 +952,7 @@ function bridge(preset) {
             { tag: 'a', attrs: { href: 'javascript:alert(1)' }, children: ['不安全链接'] }] }],
         css: `body { margin: 0 0 12px }
           .tracker { width: 1px; height: 1px }
+          .transparent { opacity: 0 }
           .wrap { padding: 16px }
           h1 { color: #1f3a5f; font-size: 24px; margin: 16px 0 8px }
           .btn { display: inline-block; padding: 12px 24px; background-color: #e2725b; color: #fff; border-radius: 8px; text-decoration: none; font-weight: bold }
@@ -988,7 +991,7 @@ function bridge(preset) {
       const { page: phone, errors, outside } = await open({ viewport: { width: 360, height: 740 }, isMobile: true, hasTouch: true });
       const calls = (method) => phone.evaluate(name => window.__bridge.calls.filter(c => c.method === name).map(c => c.data), method);
       const images = () => calls('mailImage');
-      const rowOf = (text) => phone.locator('.row-main').filter({ hasText: text });
+      const rowOf = text => phone.locator('.row-main .subject').filter({ hasText: new RegExp('^' + text + '$') });
       const ready = () => phone.waitForFunction(() => {
         const host = document.querySelector('.mail-rich');
         return !!host && !host.hidden && !!host.shadowRoot;

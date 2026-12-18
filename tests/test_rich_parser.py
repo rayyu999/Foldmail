@@ -67,6 +67,16 @@ class RichParserTest(unittest.TestCase):
         self.assertEqual(nodes[0]["tag"], "div")
         self.assertEqual(text(nodes), "Hello")
 
+    def test_body_style_is_carried_by_a_safe_wrapper(self):
+        nodes, _, _ = parse_mail(
+            '<body bgcolor="#f8f4ef" style="color:#234567;font:16px Arial;background-image:url(https://x)" '
+            'class="receipt" onload="bad()"><p>Invoice</p></body>'
+        )
+        self.assertEqual(nodes[0]["tag"], "div")
+        self.assertEqual(nodes[0]["attrs"], {"bgcolor": "#f8f4ef", "class": "receipt",
+                                            "style": "color:#234567;font:16px Arial"})
+        self.assertEqual(text(nodes), "Invoice")
+
     def test_implicit_head_close_at_body(self):
         nodes, css, _ = parse_mail(
             "<html><head><style>.a{color:blue}</style><body><p>Hi</p>"

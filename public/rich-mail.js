@@ -27,10 +27,12 @@
 
   const BASE = `
     :host { display: block; }
+    .fm-content { contain: paint; overflow-x: auto; }
     .fm-rich { margin: 0; color: #24262a; font-size: 16px; line-height: 1.5; white-space: normal; overflow-wrap: anywhere;
       -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
     .fm-rich img { display: inline-block; max-width: 100%; }
-    .fm-rich img[src] { height: auto; }
+    :where(.fm-rich img) { aspect-ratio: auto 4 / 1; }
+    :where(.fm-rich img[width][height]), .fm-rich img[src] { height: auto; }
     :where(.fm-rich img:not([src]):not([width])) { width: 16px; }
     :where(.fm-rich img:not([src]):not([height])) { height: 16px; }
     .fm-rich :is(table, img, div, section, center) { box-sizing: border-box; max-width: 100% !important; }
@@ -123,8 +125,7 @@
 
   function attributes(el, tag, name, value, context) {
     if (typeof value !== 'string') return;
-    if (name === 'style') inline(el, value);
-    else if (name === 'dir' && /^(ltr|rtl|auto)$/.test(value)) el.dir = value;
+    if (name === 'dir' && /^(ltr|rtl|auto)$/.test(value)) el.dir = value;
     else if (name === 'size' && tag === 'font' && /^[+-]?[1-7]$/.test(value)) el.setAttribute('size', value);
     else if (name === 'class') el.className = value.split(/\s+/).filter(word => /^[\w-]{1,64}$/.test(word)).join(' ');
     else if (name === 'id' && /^[A-Za-z][\w-]{0,63}$/.test(value)) el.id = value;
@@ -196,7 +197,15 @@
       .finally(() => { if (active === session) requestAnimationFrame(scan); });
   }
 
-  // 只读取此刻真正可见的图片：邮件不在眼前、页面在后台时不向发件人暴露任何东西。
+  function hiddenImage(el, box) {
+    if (box.width <= 2 || box.height <= 2 || getComputedStyle(el).visibility !== 'visible') return true;
+    for (let parent = el; parent; parent = parent.parentElement) {
+      if (Number(getComputedStyle(parent).opacity) === 0) return true;
+    }
+    return false;
+  }
+
+  // 页面在前台且图片进入阅读区时才申请读取。
   function scan() {
     const session = active;
     if (!session || !session.ready || document.visibilityState !== 'visible') return;
@@ -207,10 +216,8 @@
     for (const image of session.images) {
       if (image.state !== 'idle') continue;
       const box = image.el.getBoundingClientRect();
-      const style = getComputedStyle(image.el);
-      // Check author CSS as well as HTML dimensions. An unsized image has a small placeholder.
-      if (!box.width || !box.height || style.visibility !== 'visible' || Number(style.opacity) === 0 ||
-          box.width <= 2 || box.height <= 2) {
+      if (hiddenImage(image.el, box)) {
+        image.el.style.setProperty('display', 'none', 'important');
         image.state = 'blocked';
         continue;
       }
@@ -253,8 +260,11 @@
       scan();
     });
     session.bar.append(session.note, show);
-    root.append(session.bar, scopeEl);
-    session.host.addEventListener('scroll', scan, { passive: true });
+    const container = document.createElement('div');
+    container.className = 'fm-content';
+    container.append(scopeEl);
+    root.append(session.bar, container);
+    container.addEventListener('scroll', scan, { passive: true });
     session.view = content.view;
     session.autoImages = content.autoImages !== false;
     session.ready = true;

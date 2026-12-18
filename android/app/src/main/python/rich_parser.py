@@ -43,6 +43,7 @@ ALLOWED = frozenset({
 _COMMON_ATTRS = frozenset({"class", "id", "style", "align", "valign", "dir"})
 _EXTRA_ATTRS = {
     "a": frozenset({"href"}),
+    "body": frozenset({"bgcolor"}),
     "td": frozenset({"width", "height", "bgcolor", "colspan", "rowspan", "nowrap"}),
     "th": frozenset({"width", "height", "bgcolor", "colspan", "rowspan", "nowrap"}),
     "tr": frozenset({"height", "bgcolor"}),
@@ -410,6 +411,19 @@ class _Parser(HTMLParser):
             self._add_css("\n")
         self.stack.append({"mode": "style", "tag": "style"})
 
+    def _body(self, pairs):
+        self._close_head()
+        if _hidden(pairs):
+            self._push_skip("body")
+            return
+        if self.stack:
+            return
+        attrs = _attrs_for("body", pairs)
+        if attrs:
+            node = {"tag": "div", "attrs": attrs, "children": []}
+            self._append_node(node)
+            self.stack.append({"mode": "node", "tag": "body", "children": node["children"], "depth": 1})
+
     def _handle_img(self, pairs):
         raw = _raw_attrs(pairs)
         if _is_pixel(raw) or len(self.sources) >= MAX_IMAGES:
@@ -457,9 +471,7 @@ class _Parser(HTMLParser):
                 return
             if mode == "silent":
                 if tag == "body":
-                    self._close_head()
-                    if _hidden(attrs):
-                        self._push_skip("body")
+                    self._body(attrs)
                     return
                 if tag == "style" and self.stack[-1]["tag"] == "head":
                     self._start_style(attrs)
@@ -480,9 +492,7 @@ class _Parser(HTMLParser):
                 self._push_silent("head")
             return
         if tag == "body":
-            self._close_head()
-            if _hidden(attrs):
-                self._push_skip("body")
+            self._body(attrs)
             return
         if tag == "style":
             self._start_style(attrs)
