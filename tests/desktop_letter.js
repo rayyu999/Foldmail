@@ -28,6 +28,53 @@ window.checkDesktopLetter = async function (offline) {
     await wait(() => toggle()?.checked && !toggle().disabled, 'image settings');
     toggle().click();
     await wait(() => !toggle().checked && !toggle().disabled, 'save image setting');
-    document.querySelector('#updateSettings').close();
+    await window.checkDesktopTransfer(wait);
   }
+};
+
+window.checkDesktopTransfer = async function (wait) {
+  const get = selector => document.querySelector(selector);
+  const peer = (method, payload) => window.foldmailRequest('smokeReceiver', {method, payload});
+  get('#transferBtn').click();
+  await wait(() => get('#transferSend') && !get('#transferSend').disabled, 'transfer send');
+  get('#transferSend').click();
+  await wait(() => get('#transferGenerate') && !get('#transferGenerate').disabled, 'transfer interface');
+  get('#transferGenerate').click();
+  await wait(() => get('#transferQR')?.width > 300, 'bundled QR generation');
+  const png = await new Promise(resolve => get('#transferQR').toBlob(resolve, 'image/png'));
+  const invitation = await Foldmail.transferQR.read(png);
+  if (!invitation.startsWith('FOLDMAIL1:127.0.0.1:')) throw Error('QR round trip');
+  const {session} = await peer('transferStart', {direction: 'receive', invitation});
+  const state = async phase => {
+    for (let i = 0; i < 100; i++) {
+      const current = await peer('transferStatus', {session});
+      if (current.phase === phase) return current;
+      if (current.phase === 'error') throw Error('TLS session ' + phase);
+      await new Promise(resolve => setTimeout(resolve, 80));
+    }
+    throw Error('receiver ' + phase);
+  };
+  const verify = await state('verify');
+  await wait(() => get('#transferCode')?.textContent === verify.code, 'matching pairing code');
+  await peer('transferConfirm', {session});
+  get('#transferConfirm').click();
+  await wait(() => get('#transferOffer'), 'offer');
+  const pick = get('#transferDialog [data-select]');
+  const permission = get('#transferDialog [data-credential]');
+  if (!pick || !permission || pick.checked || permission.checked) throw Error('transfer defaults');
+  pick.click();
+  get('#transferDialog [data-credential]').click();
+  get('#transferOffer').click();
+  const preview = await state('preview');
+  if (preview.items.length !== 1 || preview.items[0].email !== 'test@qq.com' ||
+      !preview.items[0].credential || JSON.stringify(preview).includes('fake-code')) throw Error('credential preview');
+  await peer('transferAccept', {session, items: [{id: preview.items[0].id, credential: true}], remember: false});
+  const result = await state('results');
+  const account = result.items[0].account;
+  if (result.items[0].status !== 'connected' || account.email !== 'test@qq.com' || account.remembered ||
+      JSON.stringify(result).includes('fake-code')) throw Error('temporary import');
+  await wait(() => get('#transferDialog[data-phase="sent"]'), 'transfer receipt');
+  await peer('transferCancel', {session});
+  get('#transferDone').click();
+  await wait(() => !get('#transferDialog'), 'transfer close');
 };

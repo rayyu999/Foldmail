@@ -83,6 +83,7 @@ providers.fetch_inbox = simulated_inbox
 providers.send_mail = providers.urlopen = disabled
 providers.exchange = simulated_exchange
 os.startfile = simulate_browser
+desktop_letter.install_transfer_receiver()
 request = DesktopService.request
 def observe(self, method, data):
     if method == "smoke":

@@ -63,7 +63,7 @@ function simulate(invitation) {
 }
 
 module.exports = async function verifyTransfer({ openDesktop, openWindows, openPhone }) {
-  const invitation = 'FOLDMAIL1:' + 'test-only-192.168.2.8-1234-'.repeat(6);
+  const invitation = 'FOLDMAIL1:192.168.2.8:12345:send:' + 'a'.repeat(64) + ':' + 'b'.repeat(64);
   const current = (page, phase) => page.locator('#transferDialog[data-phase="' + phase + '"]').waitFor();
   const calls = (page, method) => page.evaluate(key =>
     window.__bridge.calls.filter(c => c.method === key).map(c => c.data), method);
