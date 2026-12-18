@@ -75,30 +75,52 @@ class Transfer:
         self.current = None
         self.locked = False
 
-    def screen_locked(self, locked):
+    def _interrupt(self, run, reason, *, clear=False):
+        # Signal before waiting for the state lock. The worker may already hold it
+        # while waiting for an inbox write to release the separate mailbox lock.
+        run.revoked.set()
         with self.lock:
-            self.locked = locked
-            if locked and self.current:
-                self.current.stop("设备已锁定，请重新扫码。")
+            if self.current is run:
+                run.stop(reason)
+                if clear:
+                    self.current = None
+
+    def screen_locked(self, locked):
+        self.locked = locked
+        run = self.current
+        if locked and run:
+            self._interrupt(run, "设备已锁定，请重新扫码。")
 
     def network_changed(self):
-        with self.lock:
-            if self.current and self.current.phase not in TERMINAL:
-                self.current.stop("局域网已变化，请重新扫码。")
+        run = self.current
+        if run and run.phase not in TERMINAL:
+            self._interrupt(run, "局域网已变化，请重新扫码。")
 
     def hide(self):
-        with self.lock:
-            run = self.current
-            if run and (run.phase not in TERMINAL or (run.logging_in and not run.oauth)):
-                run.stop("迁移已暂停。请回到迁移页重新扫码。")
+        run = self.current
+        if run and (run.phase not in TERMINAL or (run.logging_in and not run.oauth)):
+            self._interrupt(run, "迁移已暂停。请回到迁移页重新扫码。")
 
     def close(self):
-        with self.lock:
-            if self.current:
-                self.current.stop(EXPIRED)
-                self.current = None
+        run = self.current
+        if run:
+            self._interrupt(run, EXPIRED, clear=True)
 
     def request(self, method, data):
+        if method in ("transferCancel", "transferCancelLogin"):
+            run = self.current
+            app.require(run and data.get("session") == run.key, EXPIRED)
+            if method == "transferCancel":
+                self._interrupt(run, EXPIRED, clear=True)
+            else:
+                app.require(data.keys() == {"session", "attempt"})
+                attempt, event = run.login_slot
+                if run.phase == "results" and data["attempt"] == attempt:
+                    event.set()
+                    with self.lock:
+                        if self.current is run and run.cancelled is event:
+                            run.cancel_attempt()
+            return {}
         if method == "transferInfo":
             app.require(not data)
             try:
@@ -112,7 +134,7 @@ class Transfer:
                 return info
         with self.lock:
             app.require(not self.service.closed.is_set())
-            if method not in ("transferStatus", "transferCancel", "transferCancelLogin"):
+            if method != "transferStatus":
                 app.require(not self.locked and self.service.reader.device.readerVisible(),
                             "请在应用前台继续迁移。")
             if method == "transferStart":
@@ -134,6 +156,8 @@ class Transfer:
                 run = _Session(self, direction)
                 self.current = run
                 try:
+                    run._live()
+                    app.require(self.service.reader.device.readerVisible())
                     if "address" in data:
                         app.require(not self.service.android)
                         run.invitation = run.link.host(app.text(data, "address", 15, trim=False), direction)
@@ -141,6 +165,7 @@ class Transfer:
                         join = None
                     else:
                         join = app.text(data, "invitation", 1024, trim=False)
+                    run._live()
                     run.worker = threading.Thread(target=run.exchange, args=(join, local), daemon=True)
                     run.worker.start()
                     return run.snapshot()
@@ -149,14 +174,6 @@ class Transfer:
                     raise app.RequestError(str(exc) if isinstance(exc, TransportError) else INTERRUPTED) from None
             run = self.current
             app.require(run and data.get("session") == run.key, EXPIRED)
-            if method == "transferCancel":
-                self.close()
-                return {}
-            if method == "transferCancelLogin":
-                app.require(data.keys() == {"session", "attempt"})
-                if run.phase == "results" and data["attempt"] == run.attempt:
-                    run.cancel_attempt()
-                return {}
             if method != "transferLogin":
                 return run.action(method, data)
         # OAuth and IMAP can take minutes. Neither holds a session or UI lock.
@@ -181,9 +198,13 @@ class _Session:
         self.remember = False
         self.pending = {}
         self.logging_in = self.oauth = False
-        self.attempt = secrets.token_urlsafe(16)
-        self.cancelled = threading.Event()
+        self.login_slot = (secrets.token_urlsafe(16), threading.Event())
+        self.revoked = threading.Event()
         self.stopped = False
+
+    @property
+    def cancelled(self):
+        return self.login_slot[1]
 
     def cancel_attempt(self):
         self.cancelled.set()
@@ -191,6 +212,7 @@ class _Session:
             self.owner.device.cancelTransferLogin()
 
     def stop(self, reason):
+        self.revoked.set()
         self.stopped = True
         self.cancel_attempt()
         self.pending.clear()
@@ -202,7 +224,7 @@ class _Session:
         self.link.close()
 
     def _live(self):
-        app.require(not self.stopped and not self.service.closed.is_set(), EXPIRED)
+        app.require(not self.revoked.is_set() and not self.owner.locked and not self.service.closed.is_set(), EXPIRED)
 
     def snapshot(self):
         result = dict(session=self.key, direction=self.direction, phase=self.phase)
@@ -215,7 +237,7 @@ class _Session:
         if self.phase in ("choose", "preview", "importing", "results"):
             result["items"] = deepcopy(self.rows)
         if self.phase == "results":
-            result["attempt"] = self.attempt
+            result["attempt"] = self.login_slot[0]
         if self.phase == "preview":
             with self.boxes.lock:
                 result["capacity"] = 12 - len(self.boxes.accounts)
@@ -272,6 +294,7 @@ class _Session:
     def exchange(self, invitation, local):
         receipt = False
         try:
+            self._live()
             if invitation is None:
                 code = self.link.accept()
             elif local is None:
@@ -334,6 +357,7 @@ class _Session:
         def guard():
             with self.condition, self.boxes.lock:
                 self._export(offered, {})
+                self._live()
                 yield
 
         self.link.send({"type": "offer", "items": offered}, guard=guard)
@@ -388,12 +412,11 @@ class _Session:
                     row["status"] = "login"
                 row["credential"] = False
         del values
-        try:
-            self.link.send({"type": "received"})
-        except OSError:
-            pass  # All requested data arrived. Only the sender may be missing its receipt.
-        finally:
-            self.link.close()
+        self.link.finish_receive()
+        with self.condition:
+            self._live()
+            if self.pending:
+                threading.Thread(target=self._monitor_import, daemon=True).start()
         for row in rows:
             with self.condition:
                 self._live()
@@ -404,12 +427,26 @@ class _Session:
         with self.condition:
             self._live()
             self.phase = "results"
+            self.condition.notify_all()
+
+    def _monitor_import(self):
+        # Provider verification can block for several seconds. Drop pending secrets
+        # if the selected interface disappears while the provider is responding.
+        with self.condition:
+            while self.phase == "importing":
+                self.condition.wait(timeout=0.5)
+                if self.phase != "importing":
+                    break
+                try:
+                    self.link.check()
+                except OSError:
+                    self.stop("局域网已变化或迁移已超时，请重新扫码。")
 
     def login(self, data):
         with self.condition:
             self._live()
             app.require(self.phase == "results" and not self.logging_in
-                        and data.get("attempt") == self.attempt)
+                        and data.get("attempt") == self.login_slot[0])
             row = next((r for r in self.rows if r["id"] == data.get("id")), None)
             app.require(row and row.get("status") in ("login", "failed"))
             password = None
@@ -425,8 +462,7 @@ class _Session:
         finally:
             with self.condition:
                 self.logging_in = self.oauth = False
-                self.attempt = secrets.token_urlsafe(16)
-                self.cancelled = threading.Event()
+                self.login_slot = (secrets.token_urlsafe(16), threading.Event())
         with self.condition:
             self._live()
             return self.snapshot()
@@ -439,6 +475,8 @@ class _Session:
     def _connect(self, row, password):
         with self.condition, self.boxes.lock:
             self._live()
+            if self.phase == "importing":
+                self.link.check()
             if row["email"].casefold() in self._known():
                 row.update(status="skipped", message="本机已连接")
                 return
@@ -450,6 +488,8 @@ class _Session:
             else:
                 with self.service.authorization(row["provider"], row["email"], self.cancelled) as profile:
                     self._save(row, profile)
+        except TransportError:
+            raise
         except Exception:
             with self.condition:
                 self._live()
@@ -466,12 +506,16 @@ class _Session:
                 app.require(self.service.reader.device.readerVisible())
             if self.owner.device is not None:
                 app.require(self.owner.device.transferUnlocked())
+            if self.phase == "importing":
+                self.link.check()
             if row["provider"] != profile["provider"] or row["email"].casefold() != profile["email"].casefold():
                 row.update(status="failed", message="请选择清单中的原邮箱。")
                 return
             if row["email"].casefold() in self._known():
                 row.update(status="skipped", message="本机已连接")
                 return
+            self._live()
+            app.require(not self._cancelled())
             try:
                 result = self.boxes.connect(profile, {"remember": self.remember})
             except app.RequestError as exc:

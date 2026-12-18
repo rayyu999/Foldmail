@@ -60,8 +60,13 @@ class Link:
             raise OSError
         return message
 
+    def finish_receive(self):
+        self.send({"type": "received"})
+        self.close()
+        self.importing = True
+
     def check(self):
-        if self.closed:
+        if self.closed and not getattr(self, "importing", False):
             raise OSError
 
     def close(self):

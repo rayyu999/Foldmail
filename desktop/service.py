@@ -160,9 +160,12 @@ class DesktopService:
         if method == "cancelLogin":
             self.cancel_login.set()
             return {}
-        self.session.load()
         if method in Transfer.METHODS:
+            # A cancel must signal the worker even if a mailbox is persisting its inbox.
+            if method in ("transferInfo", "transferStart"):
+                self.session.load()
             return self.transfer.request(method, data)
+        self.session.load()
         if method == "reloadConfiguration":
             return self.reload_configuration()
         if method == "session":

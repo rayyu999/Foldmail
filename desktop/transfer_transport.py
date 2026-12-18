@@ -339,15 +339,19 @@ class Transport:
             if self._watch is not None:
                 self._watch.close()
                 self._watch = None
-            self._offer = None
-            self._buffer.clear()
-            for tcp in (self._listener, self._conn):
-                if tcp is not None:
-                    with suppress(OSError):
-                        tcp.shutdown(socket.SHUT_RDWR)
-                    with suppress(OSError):
-                        tcp.close()
-            self._listener = self._conn = None
+            self._disconnect()
+
+    def _disconnect(self):
+        self._paired = False
+        self._offer = None
+        self._buffer.clear()
+        for tcp in (self._listener, self._conn):
+            if tcp is not None:
+                with suppress(OSError):
+                    tcp.shutdown(socket.SHUT_RDWR)
+                with suppress(OSError):
+                    tcp.close()
+        self._listener = self._conn = None
 
     def _alive(self):
         if self._closed:
@@ -566,6 +570,23 @@ class Transport:
         if not self._paired:
             raise TransportError(_INVALID)
         return self._receive()
+
+    @_abort_on_failure
+    def finish_receive(self):
+        """Release TLS and all frames. Keep only the local network watch until import ends."""
+        if not self._paired:
+            raise TransportError(_INVALID)
+        try:
+            self._write({"type": "received"})
+        except TransportError:
+            raise  # Timeout, network change or explicit cancellation.
+        except OSError:
+            # The peer can lose its receipt even though the complete data frame arrived.
+            pass
+        self._verify(force=True)
+        with self._lock:
+            self._alive()
+            self._disconnect()
 
     @_abort_on_failure
     def check(self):

@@ -228,6 +228,24 @@ class SessionTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 self.client.check()
 
+    def test_lost_receipt_closes_tls_but_retains_the_network_watch_during_import(self):
+        self.pair()
+        with patch.object(self.client, "_write", side_effect=ConnectionResetError):
+            self.client.finish_receive()
+        self.assertIsNone(self.client._conn)
+        self.assert_disconnected(self.server)
+        self.client.check()
+        self.networks.return_value = []
+        with self.assertRaisesRegex(lan.TransportError, "局域网"):
+            self.client.check()
+
+    def test_expiry_during_receipt_is_not_a_lost_acknowledgement(self):
+        self.pair()
+        with patch.object(lan.time, "monotonic", return_value=time.monotonic() + 301):
+            with self.assertRaisesRegex(lan.TransportError, "超时"):
+                self.client.finish_receive()
+        self.assert_disconnected(self.server)
+
     def test_network_switch_or_peer_close_invalidates_the_connection(self):
         self.pair()
         self.networks.return_value = [(LOOPBACK + "/8", 2)]
