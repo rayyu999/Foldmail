@@ -271,6 +271,7 @@
     }));
 
     $('mode').hidden = !snap.demo;
+    $('search').placeholder = snap.demo ? '搜索邮件' : '搜索已加载的邮件';
     $('sideNote').textContent = snap.demo
       ? '示例邮件不会外发。点击刷新，体验新邮件到达。'
       : '阅读标记、归档和已发送列表只保存在本机。';
@@ -332,6 +333,18 @@
     return h('li', { class: 'empty' }, icon(ico, spin ? 'spin' : null), h('strong', null, title), h('span', null, sub), button);
   }
 
+  let lastScroll = 0;
+  const rowCache = new WeakMap();
+
+  function cachedRow(m) {
+    const selected = keyOf(m) === state.selected;
+    const cached = rowCache.get(m);
+    if (cached && cached.selected === selected) return cached.row;
+    const row = rowEl(m);
+    rowCache.set(m, { row, selected });
+    return row;
+  }
+
   function renderList(snap) {
     const view = VIEWS.find((v) => v.id === state.view);
     const account = state.accountId ? accountById.get(state.accountId) : null;
@@ -357,9 +370,20 @@
 
     const rows = $('rows');
     const top = rows.scrollTop;
-    rows.replaceChildren(...shown.map(rowEl));
-    if (!shown.length) rows.append(emptyState(snap));
+    const content = document.createDocumentFragment();
+    for (const m of shown) content.append(cachedRow(m));
+    if (!shown.length) content.append(emptyState(snap));
+    if (['inbox', 'unread', 'starred'].includes(state.view) &&
+        snap.moreAccounts.some(id => !state.accountId || state.accountId === id)) {
+      const button = h('button', {
+        type: 'button', class: 'link-btn', id: 'loadMore', 'data-f': 'load-more', disabled: snap.busy
+      }, snap.loadingMore ? '正在加载…' : '加载更早的邮件');
+      button.addEventListener('click', () => run(F.loadMore(state.accountId)));
+      content.append(h('li', { class: 'more-row' }, button));
+    }
+    rows.replaceChildren(content);
     rows.scrollTop = top;
+    lastScroll = rows.scrollTop;
 
     const refresh = $('refreshBtn');
     refresh.classList.toggle('is-busy', !!snap.busy);
@@ -629,6 +653,17 @@
     if (state.sideOpen) setSide(false);
     reselect();
   });
+
+  $('rows').addEventListener('scroll', (event) => {
+    const rows = event.currentTarget;
+    const down = rows.scrollTop > lastScroll;
+    lastScroll = rows.scrollTop;
+    if (!down || state.q || state.view !== 'inbox' || !$('banner').hidden) return;
+    if (rows.scrollHeight - rows.scrollTop - rows.clientHeight < 150) {
+      const button = $('loadMore');
+      if (button && !button.disabled) run(F.loadMore(state.accountId));
+    }
+  }, { passive: true });
 
   $('rows').addEventListener('click', (e) => {
     const row = e.target.closest('.row');

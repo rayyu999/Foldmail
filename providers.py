@@ -96,6 +96,22 @@ class ProviderError(Exception):
     """只携带可安全公开的短中文提示。"""
 
 
+class InboxPage(list):
+    """List-compatible page. Its continuation stays in the backend."""
+
+    def __init__(self, messages, cursor=None):
+        super().__init__(messages)
+        self.cursor = cursor
+
+
+def _continuation(value, previous):
+    if value is None:
+        return None
+    if not isinstance(value, str) or not 0 < len(value) <= 16384 or value == previous:
+        raise ProviderError("分页信息无效，请刷新收件箱。")
+    return value
+
+
 class _Unauthorized(Exception):
     pass
 
@@ -968,26 +984,51 @@ def _imap_fetch_one(imap, uid, with_body=True):
     return (raw if with_body else None), flags
 
 
-def _fetch_imap(account, limit, provider, cached=None):
+def _imap_page(imap, selected, validity, limit, cursor):
+    # Bound SEARCH responses even on very large folders. Sequence numbers locate a
+    # window, the UID boundary stays stable if new mail arrives or a message vanishes.
+    try:
+        end = int(selected[0])
+        before = 2**32
+        if cursor:
+            epoch, uid, position = cursor.split(":")
+            if epoch != (validity or ""):
+                raise ValueError
+            before, end = int(uid), min(end, int(position))
+    except (ValueError, TypeError, IndexError):
+        raise ProviderError("邮箱列表已变化，请刷新收件箱。") from None
+    uids = []
+    while end > 0 and len(uids) <= limit:
+        start = max(1, end - max(2 * limit, 64) + 1)
+        typ, data = imap.uid("SEARCH", None, f"{start}:{end}")
+        if typ != "OK" or not isinstance(data, (list, tuple)) or not data:
+            raise ProviderError("读取邮件失败，请稍后重试")
+        window = []
+        for chunk in data:
+            if not isinstance(chunk, (bytes, bytearray)):
+                raise ProviderError("读取邮件失败，请稍后重试")
+            for token in bytes(chunk).split():
+                if not token.isdigit() or len(token) > 10:
+                    raise ProviderError("邮件标识无效，请刷新收件箱。")
+                if 0 < int(token) < before:
+                    window.append(token)
+        uids = window + uids
+        end = start - 1
+    older = end + len(uids) - limit
+    next_cursor = f"{validity or ''}:{uids[-limit].decode('ascii')}:{older}" if older > 0 else None
+    return uids[-limit:], next_cursor
+
+
+def _fetch_imap(account, limit, provider, cached=None, cursor=None):
     email, password = _password_credentials(account)
     account_id = _account_id(account)
     imap = _imap_login(provider, email, password)
     try:
-        typ, _ = imap.select("INBOX", readonly=True)
+        typ, selected = imap.select("INBOX", readonly=True)
         if typ != "OK":
             raise ProviderError("无法打开收件箱")
         uidvalidity = _imap_uidvalidity(imap)
-        typ, data = imap.uid("SEARCH", None, "ALL")
-        if typ != "OK":
-            raise ProviderError("读取邮件失败，请稍后重试")
-        if not isinstance(data, (list, tuple)) or not data:
-            raise ProviderError("读取邮件失败，请稍后重试")
-        uids = []
-        for chunk in data:
-            if not isinstance(chunk, (bytes, bytearray)):
-                raise ProviderError("读取邮件失败，请稍后重试")
-            uids.extend(token for token in bytes(chunk).split() if token)
-        uids = uids[-limit:]
+        uids, next_cursor = _imap_page(imap, selected, uidvalidity, limit, cursor)
         cached_map = _cached_records(cached, account_id) if uidvalidity else {}
         entries = []
         for uid in reversed(uids):
@@ -1011,7 +1052,7 @@ def _fetch_imap(account, limit, provider, cached=None):
                 uid_num = 0
             entries.append((dt, uid_num, record))
         entries.sort(key=lambda item: (item[0], item[1]), reverse=True)
-        return [item[2] for item in entries]
+        return InboxPage((item[2] for item in entries), next_cursor)
     except ProviderError:
         raise
     except (imaplib.IMAP4.error, ssl.SSLError, OSError):
@@ -1134,17 +1175,18 @@ def _validate_gmail_message(data, mid, require_payload):
     return labels
 
 
-def _fetch_gmail(account, limit, cached=None):
+def _fetch_gmail(account, limit, cached=None, cursor=None):
     account_id = _account_id(account)
-    list_url = GMAIL_API_BASE + "/messages?" + urlencode(
-        {"labelIds": "INBOX", "maxResults": str(limit)}
-    )
-    listing = _api(account, "GET", list_url)
+    params = {"labelIds": "INBOX", "maxResults": str(limit)}
+    if cursor:
+        params["pageToken"] = cursor
+    listing = _api(account, "GET", GMAIL_API_BASE + "/messages?" + urlencode(params))
+    next_cursor = _continuation(listing.get("nextPageToken"), cursor)
     raw_items = listing.get("messages")
     if raw_items is None:
         estimate = listing.get("resultSizeEstimate")
         if isinstance(estimate, int) and not isinstance(estimate, bool) and estimate == 0:
-            return []
+            return InboxPage([], next_cursor)
         raise ProviderError("邮件服务返回了无法解析的数据")
     if not isinstance(raw_items, list):
         raise ProviderError("邮件服务返回了无法解析的数据")
@@ -1177,7 +1219,7 @@ def _fetch_gmail(account, limit, cached=None):
         record, dt = _parse_gmail_message(data, account_id, mid)
         entries.append((dt, record))
     entries.sort(key=lambda item: item[0], reverse=True)
-    return [item[1] for item in entries]
+    return InboxPage((item[1] for item in entries), next_cursor)
 
 
 # ---------------------------------------------------------------------------
@@ -1237,7 +1279,14 @@ def _parse_graph_message(item, account_id):
     return record, dt
 
 
-def _fetch_graph(account, limit):
+def _graph_page_url(url):
+    # Never send a bearer token to a host supplied by a continuation or local cache.
+    if not url.startswith(GRAPH_BASE + "/") or re.search(r"[\\\s#\x00-\x1f\x7f]", url):
+        raise ProviderError("Outlook 分页地址无效，请刷新收件箱。")
+    return url
+
+
+def _fetch_graph(account, limit, cursor=None):
     account_id = _account_id(account)
     select = "id,subject,from,toRecipients,receivedDateTime,body,bodyPreview,isRead,flag"
     query = "$top={}&$orderby={}&$select={}".format(
@@ -1245,13 +1294,16 @@ def _fetch_graph(account, limit):
         quote("receivedDateTime desc"),
         quote(select, safe=","),
     )
-    url = GRAPH_BASE + "/me/mailFolders/inbox/messages?" + query
+    url = _graph_page_url(cursor) if cursor else GRAPH_BASE + "/me/mailFolders/inbox/messages?" + query
     data = _api(
         account,
         "GET",
         url,
         headers={"Prefer": 'outlook.body-content-type="html"'},
     )
+    next_cursor = _continuation(data.get("@odata.nextLink"), cursor)
+    if next_cursor:
+        _graph_page_url(next_cursor)
     value = data.get("value")
     if not isinstance(value, list):
         raise ProviderError("邮件服务返回了无法解析的数据")
@@ -1264,7 +1316,7 @@ def _fetch_graph(account, limit):
             raise ProviderError("邮件服务返回了无法解析的数据")
         entries.append((dt, record))
     entries.sort(key=lambda item: item[0], reverse=True)
-    return [item[1] for item in entries]
+    return InboxPage((item[1] for item in entries), next_cursor)
 
 
 # ---------------------------------------------------------------------------
@@ -1286,14 +1338,15 @@ def _validate_limit(limit):
     return min(limit, 100)
 
 
-def fetch_inbox(account, limit=30, cached=None):
+def fetch_inbox(account, limit=30, cached=None, *, cursor=None):
     provider = _account_provider(account)
     limit = _validate_limit(limit)
+    _continuation(cursor, None)
     if provider == "gmail" and "password" not in account:
-        return _fetch_gmail(account, limit, cached)
+        return _fetch_gmail(account, limit, cached, cursor)
     if provider == "outlook":
-        return _fetch_graph(account, limit)
-    return _fetch_imap(account, limit, provider, cached)
+        return _fetch_graph(account, limit, cursor)
+    return _fetch_imap(account, limit, provider, cached, cursor)
 
 
 def _validate_recipient(to):

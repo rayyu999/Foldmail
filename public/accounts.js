@@ -220,7 +220,7 @@
       }, "secondary");
       cancel.hidden = true;
       body.append(row(id, provider.title, "官方授权登录"),
-        note("Foldmail 需要读取和发送邮件的权限。授权后，将显示收件箱中最近 30 封邮件。"),
+        note("Foldmail 需要读取和发送邮件的权限。授权后会先显示最新邮件，向下滚动可加载更早的邮件。"),
         note(settings.desktop ? "将在默认浏览器中登录。完成后，应用会自动回到收件箱。"
           : "登录跳转会重新加载页面。请先保存需要保留的本地内容。"));
       if (reconnect) body.append(note("请在浏览器中登录同一个邮箱（" + reconnect.email + "）。已保存的邮件和本机标记会保留。"));
@@ -241,7 +241,7 @@
         link("前往" + provider.title, provider.url));
       const action = node("button", "primary", reconnect ? "重新授权" : "连接邮箱");
       action.type = "submit";
-      form.append(details, note("仅用于连接所选服务商。每个账号读取最近 30 封邮件。"));
+      form.append(details, note("仅用于连接所选服务商。向下滚动收件箱可加载更早的邮件。"));
       if (reconnect) form.append(note("请填写同一个邮箱的" + secret + "。已保存的邮件和本机标记会保留。"));
       const choice = saved();
       if (choice) form.append(choice);
@@ -338,7 +338,7 @@
     if (demo) {
       body.append(note("示例邮件仅用于体验。发送和整理操作都在本页完成。"));
     } else {
-      body.append(note("每个邮箱读取最近 30 封收件箱邮件。已读、星标、归档和已发送列表只保存在本机，不回写服务商。"));
+      body.append(note("向下滚动收件箱可加载更早的邮件。已读、星标、归档和已发送列表只保存在本机，不回写服务商。"));
       const check = node("input", "check");
       check.type = "checkbox";
       check.id = "fm-auto";

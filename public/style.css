@@ -393,6 +393,10 @@ ul { list-style: none; }
   overflow-y: auto;
 }
 
+.more-row { text-align: center; padding: 10px 0; }
+.more-row button { padding: 8px 16px; }
+.more-row button:disabled { color: var(--text-3); }
+
 .row {
   position: relative;
   display: grid;

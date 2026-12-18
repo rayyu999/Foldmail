@@ -14,7 +14,6 @@ else:
     from desktop.vault import VaultError
     STORAGE_ACCESS = "钥匙串权限"
 
-INBOX_LIMIT = 30
 LOCAL_LIMIT = 100
 STORAGE_ERROR = f"无法保存本机数据，请检查{STORAGE_ACCESS}和磁盘空间。也可取消勾选记住账号后临时连接。"
 REMOVED = "该账号已断开或已重新连接。"
@@ -32,6 +31,7 @@ class Mailbox:
     remote: dict = field(default_factory=dict)
     changes: dict = field(default_factory=dict)
     sent: list = field(default_factory=list)
+    progress: app.InboxProgress = field(default_factory=app.InboxProgress)
     network: threading.Lock = field(default_factory=threading.Lock)
 
     @property
@@ -41,9 +41,14 @@ class Mailbox:
     def public(self):
         return dict(app.public_account(self.profile), remembered=self.remembered, lastSync=self.last_sync)
 
-    def snapshot(self):
-        messages = [dict(msg, **self.changes.get(key, {})) for key, msg in self.remote.items()]
-        return {"messages": messages + self.sent, "lastSync": self.last_sync}
+    def snapshot(self, keys=None):
+        partial = keys is not None
+        messages = [dict(self.remote[key], **self.changes.get(key, {}))
+                    for key in (keys if partial else self.remote) if key in self.remote]
+        if not partial:
+            messages.extend(self.sent)
+        return {"messages": messages, "lastSync": self.last_sync,
+                "hasMore": bool(self.progress.cursor), "partial": partial}
 
     def record(self):
         # A short-lived access token never needs to be written to disk.
@@ -51,7 +56,7 @@ class Mailbox:
         identity = app.public_account(self.profile)
         identity[auth] = self.profile[auth]
         return {"version": 1, "id": self.id, "profile": identity, "lastSync": self.last_sync,
-                "remote": self.remote, "changes": self.changes, "sent": self.sent}
+                "remote": self.remote, "changes": self.changes, "sent": self.sent, "progress": self.progress.record()}
 
     @classmethod
     def restore(cls, record):
@@ -66,27 +71,38 @@ class Mailbox:
         for message in [*record["remote"].values(), *record["sent"]]:
             if message["accountId"] != key or not isinstance(message["id"], str):
                 raise ValueError
-        return cls(profile, True, record["lastSync"], record["remote"], record["changes"], record["sent"])
+            if "bodyBlocks" in message and not app.valid_blocks(message["bodyBlocks"]):
+                del message["bodyBlocks"]
+        return cls(profile, True, record["lastSync"], record["remote"], record["changes"], record["sent"],
+                   app.InboxProgress.restore(record.get("progress")))
 
-    def merge(self, incoming):
+    def merge(self, incoming, more):
         latest = {}
-        for msg in incoming[:INBOX_LIMIT]:
+        for msg in incoming:
             item = app.public_message(msg, self.id)
             app.require(item["id"], "邮件缺少标识，已保留本机收件箱。")
             latest[item["id"]] = item
-        # Keep archived mail when it falls outside the provider's sliding window.
-        for key, msg in self.remote.items():
-            if self.changes.get(key, {}).get("folder") == "archive":
-                latest.setdefault(key, msg)
-        self.remote = latest
-        self.trim()
-        self.last_sync = now()
+        partial = self.progress.accept(incoming, more)
+        if not partial:
+            # A complete inbox can evict vanished messages. Local archives survive.
+            self.remote = {k: m for k, m in self.remote.items()
+                           if self.changes.get(k, {}).get("folder") == "archive"}
+        self.remote.update(latest)
+        removed = self.trim()
+        if not more:
+            self.last_sync = now()
+        result = self.snapshot(latest if partial else None)
+        if removed:
+            result["removed"] = removed
+        return result
 
     def trim(self):
         archived = [key for key in self.remote if self.changes.get(key, {}).get("folder") == "archive"]
-        for key in sorted(archived, key=lambda k: self.remote[k]["date"], reverse=True)[LOCAL_LIMIT:]:
+        removed = sorted(archived, key=lambda k: self.remote[k]["date"], reverse=True)[LOCAL_LIMIT:]
+        for key in removed:
             del self.remote[key]
         self.changes = {key: flags for key, flags in self.changes.items() if key in self.remote}
+        return removed
 
     def patch(self, data):
         key = app.text(data, "id", 2048)
@@ -200,10 +216,11 @@ class Mailboxes:
             with self.lock:
                 app.require(self.accounts.get(key) is box and not self.closed.is_set(), REMOVED, 404)
                 profile = box.profile.copy()
-                cached = list(box.remote.values())
+                more = data.get("more", False)
+                cached = list(box.remote.values()) if method == "inbox" else None
             try:
                 if method == "inbox":
-                    incoming = providers.fetch_inbox(profile, limit=INBOX_LIMIT, cached=cached)
+                    incoming = box.progress.fetch(profile, more, cached)
                 else:
                     to, subject, body = app.envelope(data)
                     providers.send_mail(profile, to, subject, body)
@@ -222,8 +239,7 @@ class Mailboxes:
                     raise app.RequestError(REMOVED, 404)
                 box.profile = profile
                 if method == "inbox":
-                    box.merge(incoming)
-                    result = box.snapshot()
+                    result = box.merge(incoming, more)
                 else:
                     message = {"id": "sent-" + secrets.token_urlsafe(16), "accountId": key, "folder": "sent",
                                "date": now(), "fromName": "我", "fromEmail": profile["email"], "to": to,

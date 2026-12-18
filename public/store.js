@@ -5,6 +5,7 @@
   const live = { accounts: [], messages: [], errors: {} };
   const listeners = new Set();
   const loading = new Map();
+  const continuations = new Set();
   const changes = new Map();
   const pendingWrites = new Map();
   const desktop = typeof window.foldmailRequest === "function";
@@ -23,6 +24,8 @@
     return {
       demo: current === sample, accounts: [...current.accounts], errors: { ...current.errors },
       starting, storageWarning,
+      moreAccounts: current === live ? [...continuations] : [],
+      loadingMore: current === live && [...loading.values()].some(req => req.more),
       welcome: desktop && !starting && current === live && !live.accounts.length,
       busy: starting || (current === live && loading.size > 0),
       messages: [...current.messages].sort((a, b) => Date.parse(b.date) - Date.parse(a.date)),
@@ -95,8 +98,7 @@
       if (desktop) {
         await Promise.all(live.accounts.map(async account => {
           try {
-            const { messages } = await api("cached", { accountId: account.id });
-            merge(account, messages);
+            merge(account, await api("cached", { accountId: account.id }));
           } catch (error) {
             live.errors[account.id] = error.message;
           }
@@ -124,36 +126,44 @@
     if (current === live && autoReceive) await refresh();
   }
 
-  function merge(account, messages) {
+  function merge(account, { messages, hasMore, partial, removed = [] }, more = false) {
     if (!live.accounts.includes(account)) return;
     const id = account.id;
-    const incoming = messages.map(message => ({
-      ...message, accountId: id, ...changes.get(id)?.get(message.id),
-    }));
-    const ids = new Set(incoming.map(m => m.id));
-    const sent = live.messages.filter(m => m.accountId === id && m.folder === "sent" && !ids.has(m.id));
-    const other = live.messages.filter(m => m.accountId !== id);
-    const all = [...sent, ...incoming.filter(m => m.folder === "sent")];
-    all.sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
-    live.messages = other.concat(incoming.filter(m => m.folder !== "sent"), all.slice(0, 100));
-    if (desktop && !pendingWrites.has(id)) {
-      const flags = changes.get(id);
-      if (flags) for (const key of flags.keys()) if (!ids.has(key)) flags.delete(key);
+    if (hasMore) continuations.add(id);
+    else continuations.delete(id);
+    const byId = new Map();
+    const other = [];
+    const flags = changes.get(id);
+    for (const m of live.messages) {
+      if (m.accountId !== id) other.push(m);
+      else if (partial || more || m.folder === "sent" || (!desktop && m.folder === "archive")) byId.set(m.id, m);
+    }
+    for (const m of messages) byId.set(m.id, { ...m, accountId: id, ...flags?.get(m.id) });
+    for (const key of removed) byId.delete(key);
+    const sent = [];
+    for (const m of byId.values()) {
+      if (m.folder === "sent") sent.push(m);
+      else other.push(m);
+    }
+    sent.sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
+    live.messages = other.concat(sent.slice(0, 100));
+    if (flags && desktop && !pendingWrites.has(id)) {
+      for (const key of flags.keys()) if (!byId.has(key)) flags.delete(key);
     }
   }
 
-  async function syncOne(account) {
+  async function syncOne(account, more = false) {
     const id = account.id;
-    const request = {};
+    const request = { more };
     loading.set(id, request);
     delete live.errors[id];
     notify();
     try {
-      const { messages, lastSync, warning } = await api("inbox", { accountId: id });
+      const result = await api("inbox", more ? { accountId: id, more: true } : { accountId: id });
       if (loading.get(id) !== request) return;
-      merge(account, messages);
-      if (lastSync) account.lastSync = lastSync;
-      if (warning) live.errors[id] = warning;
+      merge(account, result, more);
+      if (result.lastSync) account.lastSync = result.lastSync;
+      if (result.warning) live.errors[id] = result.warning;
     } catch (error) {
       if (loading.get(id) === request) live.errors[id] = error.message;
     } finally {
@@ -162,6 +172,13 @@
         notify();
       }
     }
+  }
+
+  async function loadMore(accountId) {
+    if (current !== live || starting) return;
+    const ready = live.accounts.filter(a => (!accountId || accountId === a.id) &&
+      continuations.has(a.id) && !loading.has(a.id));
+    await Promise.all(ready.map(a => syncOne(a, true)));
   }
 
   function setAutoReceive(enabled) {
@@ -193,7 +210,7 @@
       }
       toast(next ? "收到 1 封示例邮件" : "示例邮箱已是最新");
     } else {
-      await Promise.all(live.accounts.filter(a => (!accountId || a.id === accountId) && !loading.has(a.id)).map(syncOne));
+      await Promise.all(live.accounts.filter(a => (!accountId || a.id === accountId) && !loading.has(a.id)).map(a => syncOne(a)));
     }
   }
 
@@ -259,6 +276,7 @@
     if (dest === live) {
       await api("disconnect", { accountId: id });
       loading.delete(id);
+      continuations.delete(id);
       changes.delete(id);
       pendingWrites.delete(id);
     }
@@ -304,7 +322,7 @@
   }
 
   window.Foldmail = {
-    snapshot, init, subscribe, refresh, patch, send, toast, disconnect, connect, authorize, showDemo, addSample,
+    snapshot, init, subscribe, refresh, loadMore, patch, send, toast, disconnect, connect, authorize, showDemo, addSample,
     setAutoReceive, reloadConfiguration,
     settings: () => ({ hosted, desktop, available, oauth, autoReceive, real: [...live.accounts], sample: [...sample.accounts] }),
   };

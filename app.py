@@ -68,9 +68,60 @@ def public_message(message, account_id):
     return item
 
 
+PAGE_SIZE = 30
+
+
+@dataclass
+class InboxProgress:
+    cursor: str | None = None
+    head: list = field(default_factory=list)
+    advanced: bool = False
+
+    def fetch(self, profile, more, cached=None):
+        require(type(more) is bool)
+        require(not more or self.cursor, "没有更多邮件，请刷新收件箱。")
+        try:
+            return providers.fetch_inbox(profile, limit=PAGE_SIZE, cached=cached,
+                                         cursor=self.cursor if more else None)
+        except providers.ProviderError:
+            # Allow a retry at this position, or refresh to replace an expired token.
+            if more:
+                self.advanced = False
+            raise
+
+    def accept(self, page, more):
+        next_cursor = getattr(page, "cursor", None)
+        ids = [m["id"] for m in page]
+        partial = more or bool(next_cursor)
+        if more:
+            self.advanced = True
+            self.cursor = next_cursor
+        else:
+            # Preserve the tail only while the refreshed top still overlaps it.
+            # A large burst of new mail needs a fresh continuation to fill the gap.
+            if not (next_cursor and self.advanced and set(ids).intersection(self.head)):
+                self.cursor = next_cursor
+                self.advanced = False
+            self.head = ids
+        return partial
+
+    def record(self):
+        return {"cursor": self.cursor, "head": self.head, "advanced": self.advanced}
+
+    @classmethod
+    def restore(cls, state):
+        if isinstance(state, dict):
+            cursor, head = state.get("cursor"), state.get("head")
+            if ((cursor is None or isinstance(cursor, str) and 0 < len(cursor) <= 16384)
+                    and isinstance(head, list) and all(isinstance(mid, str) for mid in head)):
+                return cls(cursor, head, state.get("advanced") is True)
+        return cls()
+
+
 @dataclass
 class Account:
     data: dict
+    progress: InboxProgress = field(default_factory=InboxProgress)
     lock: threading.Lock = field(default_factory=threading.Lock)
 
 
@@ -122,11 +173,13 @@ def mail_action(path, data, session):
         with session.lock:
             require(key in session.accounts, "账号已断开。", 404)
         if path == "/api/inbox":
-            mail = providers.fetch_inbox(account.data, limit=30)
-            messages = [public_message(m, key) for m in mail[:30]]
+            more = data.get("more", False)
+            mail = account.progress.fetch(account.data, more)
+            messages = [public_message(m, key) for m in mail]
             with session.lock:
                 require(session.accounts.get(key) is account, "账号已断开。", 404)
-            return {"messages": messages}
+            partial = account.progress.accept(mail, more)
+            return {"messages": messages, "partial": partial, "hasMore": bool(account.progress.cursor)}
         providers.send_mail(account.data, *envelope(data))
         return {}
 
