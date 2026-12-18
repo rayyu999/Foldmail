@@ -10,7 +10,7 @@ android {
         applicationId 'com.foldmail.android'
         minSdk 26
         targetSdk 36
-        versionCode 30407
+        versionCode 30408
         versionName file('../../desktop/version.py').readLines().find { it.startsWith('ANDROID_VERSION = ') }.split('"')[1]
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         ndk { abiFilters 'arm64-v8a', 'x86_64' }
@@ -35,7 +35,7 @@ chaquopy {
 def stage = tasks.register('stageFoldmail', Sync) {
     into layout.buildDirectory.dir('generated/foldmail')
     from('../..') {
-        include 'providers.py', 'app.py', 'mail_content.py'
+        include 'providers.py', 'app.py', 'mail_content.py', 'mail_images.py', 'mail_reader.py', 'rich_parser.py'
         include 'desktop/__init__.py', 'desktop/mailbox.py', 'desktop/service.py'
         include 'desktop/version.py', 'desktop/updates.py', 'desktop/release_page.py', 'desktop/update_service.py'
         into 'python'

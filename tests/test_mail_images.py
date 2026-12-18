@@ -4,13 +4,10 @@ import io
 import socket
 import ssl
 import struct
-import sys
 import unittest
 import zlib
-from pathlib import Path
 from unittest.mock import Mock, call, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "android/app/src/main/python"))
 import mail_images
 
 

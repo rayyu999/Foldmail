@@ -408,7 +408,7 @@
 
   function bodyEl(m) {
     const el = h('div', { class: 'mail-body' });
-    // Android 上用户打开的邮件先显示文本正文，原邮件正文到达后替换它。
+    // 用户打开的邮件先显示文本正文，原邮件正文到达后替换它。
     const rich = window.FoldmailRich;
     const host = rich && !state.demo && state.opened === keyOf(m) ? rich.open(m) : null;
     if (host && !host.hidden) {
@@ -430,7 +430,7 @@
 
   function renderReader(snap) {
     const m = current();
-    const sig = m ? [state.selected, android && state.opened, m.unread, m.starred, m.folder, snap.demo, m.date, m.subject, m.fromName, m.fromEmail, m.to, m.body, JSON.stringify(m.bodyBlocks)].join('\u0001') : '';
+    const sig = m ? [state.selected, state.opened, m.unread, m.starred, m.folder, snap.demo, m.date, m.subject, m.fromName, m.fromEmail, m.to, m.body, JSON.stringify(m.bodyBlocks)].join('\u0001') : '';
     if (sig === readerKey) return;
     const switched = !readerKey || !m || !readerKey.startsWith(state.selected + '\u0001');
     readerKey = sig;

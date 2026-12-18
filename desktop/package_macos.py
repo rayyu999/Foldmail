@@ -25,7 +25,7 @@ INFO = {
     "CFBundleDevelopmentRegion": "zh_CN",
     "CFBundleLocalizations": ["zh_CN", "en"],
     "CFBundleShortVersionString": "0.3.4",
-    "CFBundleVersion": "8",
+    "CFBundleVersion": "9",
     "NSHighResolutionCapable": True,
     "NSPrincipalClass": "NSApplication",
     "NSSupportsAutomaticGraphicsSwitching": True,
@@ -85,7 +85,7 @@ def package(output, cache, work):
                 archive.extractall(stdlib / "site-packages")
     for path in (stdlib / "site-packages").rglob("*.so"):
         path.chmod(0o755)
-    for name in ("app.py", "providers.py", "mail_content.py"):
+    for name in ("app.py", "providers.py", "mail_content.py", "mail_images.py", "mail_reader.py", "rich_parser.py"):
         shutil.copyfile(PROJECT / name, resources / name)
     shutil.copyfile(PROJECT / ".env.example", resources / "settings.example")
     shutil.copyfile(HERE / "boot.py", resources / "__boot__.py")
@@ -101,6 +101,11 @@ def package(output, cache, work):
             dest = resources / asset.relative_to(PROJECT)
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(asset, dest)
+    page = resources / "public/index.html"
+    policy = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+              "img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-src 'none'")
+    page.write_text(page.read_text(encoding="utf-8").replace("<head>",
+                    f'<head>\n  <meta http-equiv="Content-Security-Policy" content="{policy}">'), encoding="utf-8")
     for binary in [*stdlib.rglob("*.so"), frameworks / "libpython3.12.dylib", mac / "python"]:
         sign(binary)
     sign(bundle)

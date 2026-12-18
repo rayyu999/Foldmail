@@ -12,6 +12,7 @@ import providers
 from desktop.mailbox import Mailboxes
 from desktop.update_service import UpdateService
 from mail_content import MAX_LINK_CHARS, contains_link
+from mail_reader import Reader
 
 SUPPORT = Path.home() / "Library" / "Application Support" / "Foldmail"
 CONFIG = SUPPORT / "settings.env"
@@ -64,9 +65,34 @@ class Callback(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
+class DesktopImages:
+    """The desktop hosts set visibility without accepting network information from the page."""
+
+    def __init__(self, preferences):
+        self.preferences = preferences
+        self.visible = True
+        self.enabled = True
+
+    def readerVisible(self):
+        return self.visible
+
+    def autoImages(self):
+        if self.preferences is None:
+            return self.enabled
+        return not self.preferences.boolForKey_("BlockRemoteImages")
+
+    def setAutoImages(self, enabled):
+        if self.preferences is not None:
+            self.preferences.setBool_forKey_(not enabled, "BlockRemoteImages")
+        self.enabled = enabled
+
+    def imageVpn(self):
+        return None
+
+
 class DesktopService:
     def __init__(self, open_url, port=8765, vault=None, preferences=None, config=None, cancelled=None,
-                 platform=None, save_update=None, android_google=None):
+                 platform=None, save_update=None, android_google=None, reader_device=None):
         self.open_url = open_url
         self.port = port
         self.login_lock = threading.Lock()
@@ -76,8 +102,9 @@ class DesktopService:
         self.android = platform == "android"
         self.android_google = android_google if self.android else None
         self.session = Mailboxes(vault, self.closed,
-                                 self.android_google.refresh if self.android_google else None, rich_mail=self.android)
+                                 self.android_google.refresh if self.android_google else None, rich_mail=True)
         self.preferences = preferences
+        self.reader = Reader(self, reader_device if reader_device is not None else DesktopImages(preferences))
         self.config = config
         self.config_keys = set()
         self.updates = UpdateService(platform, preferences, open_url, save_update, self.closed.is_set)
@@ -106,6 +133,18 @@ class DesktopService:
         app.require(not self.closed.is_set() and isinstance(data, dict))
         if method in UpdateService.METHODS:
             return self.updates.request(method, data)
+        if method in ("imageSettings", "setImageSettings"):
+            if method == "setImageSettings":
+                app.require(type(data.get("autoImages")) is bool)
+                self.reader.device.setAutoImages(data["autoImages"])
+            return {"autoImages": self.reader.device.autoImages()}
+        if method == "mailContent":
+            return self.reader.open(data)
+        if method == "mailImage":
+            return self.reader.image(data)
+        if method == "closeMailContent":
+            self.reader.close(app.text(data, "view", 128))
+            return {}
         if method == "cancelLogin":
             self.cancel_login.set()
             return {}
@@ -131,7 +170,8 @@ class DesktopService:
                 box = self.session.accounts.get(account_id)
                 app.require(box, "该账号已断开。")
                 message = box.remote.get(message_id) or next((m for m in box.sent if m["id"] == message_id), None)
-                app.require(message and contains_link(message, url), "此链接不能从应用打开。")
+                app.require(self.reader.allows_link(data) or (message and contains_link(message, url)),
+                            "此链接不能从应用打开。")
             self.open_url(url)
             return {}
         if method == "external":
@@ -158,13 +198,26 @@ class DesktopService:
                     profile = self.login(provider)
                 with self.session.lock:
                     app.require(not self.login_cancelled(), "已取消授权。")
-                    return self.session.connect(profile, data)
+                    return self._connect(profile, data)
             finally:
                 self.login_lock.release()
         if method == "connect":
-            return self.session.connect(app.password_profile(data), data)
+            return self._connect(app.password_profile(data), data)
         app.require(method in ("disconnect", "inbox", "send", "patch", "cached"))
-        return self.session.request(method, data)
+        result = self.session.request(method, data)
+        if method in ("disconnect", "inbox"):
+            self._drop_stale_reader()
+        return result
+
+    def _drop_stale_reader(self):
+        with self.session.lock:
+            if self.reader.active and not self.reader.valid(self.reader.active):
+                self.reader.close()
+
+    def _connect(self, profile, data):
+        result = self.session.connect(profile, data)
+        self._drop_stale_reader()
+        return result
 
     def login(self, provider):
         builtin = provider == "gmail" and not providers.configured("gmail")
@@ -199,4 +252,5 @@ class DesktopService:
         self.closed.set()
         self.cancel_login.set()
         with self.session.lock:
+            self.reader.close()
             self.session.accounts.clear()

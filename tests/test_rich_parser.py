@@ -1,9 +1,6 @@
 """Synthetic HTML safety and mail layout cases for the rich parser."""
-import sys
 import unittest
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "android/app/src/main/python"))
 from rich_parser import parse_mail
 
 

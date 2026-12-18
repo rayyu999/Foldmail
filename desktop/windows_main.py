@@ -18,7 +18,8 @@ class Preferences:
     """Keep app preferences separate from encrypted mail."""
     def __init__(self, root):
         self.paths = {"PauseAutoReceive": root / "pause-auto-receive",
-                      "PreviewUpdates": root / "preview-updates"}
+                      "PreviewUpdates": root / "preview-updates",
+                      "BlockRemoteImages": root / "block-remote-images"}
 
     def boolForKey_(self, key):
         return self.paths[key].is_file()
@@ -135,6 +136,9 @@ def serve(bridge, source, output):
             try:
                 raw = line.rstrip(b"\r\n").decode("utf-8-sig")
             except UnicodeDecodeError:
+                continue
+            if raw in ("#window:hidden", "#window:visible"):
+                bridge.service.reader.device.visible = raw == "#window:visible"
                 continue
             slots.acquire()
             threading.Thread(target=process, args=(raw,), daemon=True).start()

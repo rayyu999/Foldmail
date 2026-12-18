@@ -79,6 +79,7 @@ class FoldmailDelegate(NSObject):
                  | Mac.NSWindowStyleMaskMiniaturizable | Mac.NSWindowStyleMaskResizable)
         self.window = Mac.NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
             frame, style, Mac.NSBackingStoreBuffered, False)
+        self.window.setDelegate_(self)
         self.window.setTitle_("Foldmail")
         self.window.setReleasedWhenClosed_(False)
         self.window.setContentMinSize_(NSMakeSize(780, 540))
@@ -95,6 +96,21 @@ class FoldmailDelegate(NSObject):
             NSURL.fileURLWithPath_(str(app.PUBLIC / "index.html")), NSURL.fileURLWithPath_(str(app.PUBLIC)))
         self.showInbox_(None)
 
+    def windowWillClose_(self, notification):
+        self.service.reader.device.visible = False
+
+    def windowDidMiniaturize_(self, notification):
+        self.service.reader.device.visible = False
+
+    def windowDidDeminiaturize_(self, notification):
+        self.service.reader.device.visible = True
+
+    def applicationDidHide_(self, notification):
+        self.service.reader.device.visible = False
+
+    def applicationDidUnhide_(self, notification):
+        self.service.reader.device.visible = self.window.isVisible() and not self.window.isMiniaturized()
+
     def applicationWillTerminate_(self, notification):
         self.service.close()
         self.web.configuration().userContentController().removeScriptMessageHandlerForName_("foldmail")
@@ -108,6 +124,7 @@ class FoldmailDelegate(NSObject):
     def showInbox_(self, sender):
         if self.window.isMiniaturized():
             self.window.deminiaturize_(None)
+        self.service.reader.device.visible = True
         self.window.makeKeyAndOrderFront_(None)
         Mac.NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
 

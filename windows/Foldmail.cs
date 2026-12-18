@@ -143,15 +143,30 @@ internal sealed class Foldmail : Form
         mail.BeginErrorReadLine(); // Drain without writing credentials or exceptions to disk.
         input = new StreamWriter(mail.StandardInput.BaseStream, new UTF8Encoding(false)) { AutoFlush = true };
         ReadMail();
+        Resize += WindowVisibility;
+        VisibleChanged += WindowVisibility;
+        WindowVisibility(this, EventArgs.Empty);
     }
 
-    async void Request(object sender, CoreWebView2WebMessageReceivedEventArgs e)
+    void WindowVisibility(object sender, EventArgs args)
+    {
+        if (!closing) SendPacket(Visible && WindowState != FormWindowState.Minimized
+            ? "#window:visible" : "#window:hidden");
+    }
+
+    void Request(object sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
         if (closing || e.Source != Home || browser.CoreWebView2.Source != Home) return;
         string packet;
         try { packet = e.TryGetWebMessageAsString(); }
         catch { return; }
         if (String.IsNullOrEmpty(packet) || packet.Length > 524288 || packet.Contains("\n") || packet.Contains("\r")) return;
+        if (!packet.StartsWith("{")) return;
+        SendPacket(packet);
+    }
+
+    async void SendPacket(string packet)
+    {
         await writes.WaitAsync();
         try { if (!closing) await input.WriteLineAsync(packet); }
         catch { Fatal("邮件服务连接已关闭，请重新打开 Foldmail。"); }

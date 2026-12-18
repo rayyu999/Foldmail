@@ -370,7 +370,7 @@
     actions = node("div", "update-actions");
     const panel = node("div", "panel");
     panel.append(identity, group);
-    if (android) panel.append(imagesGroup());
+    panel.append(imagesGroup());
     panel.append(status, actions);
     dialog.append(head, panel);
     // 关闭即移除，保证页面上同时只有一个 .fm-dialog。
@@ -384,7 +384,7 @@
     });
     const refresh = android && state.info && !state.busy && !state.ready;
     if (!state.info && !state.busy) load();
-    if (android && state.images === null && !state.imageBusy) loadImages();
+    if (state.images === null && !state.imageBusy) loadImages();
     render();
     document.body.append(dialog);
     dialog.showModal();

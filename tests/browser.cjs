@@ -968,23 +968,26 @@ function bridge(preset) {
       };
       const other = { nodes: [{ tag: 'h1', attrs: {}, children: ['第二封标题'] },
         { tag: 'img', attrs: { ref: 0, remote: true, alt: '第二封图片' } }], css: '' };
-      const open = async (viewport) => {
+      const open = async (viewport, platform = 'android') => {
         const page = await browser.newPage(viewport);
         page.setDefaultTimeout(8000);
         const errors = [], outside = [];
         page.on('pageerror', e => errors.push(e.message));
+        const origin = platform === 'windows' ? 'https://foldmail.invalid' : 'https://appassets.androidplatform.net';
+        const home = platform === 'macos' ? pathToFileURL(path.resolve('public/index.html')).href : origin + '/index.html';
         await page.route('**/*', route => {
           const url = new URL(route.request().url());
-          if (url.origin !== 'https://appassets.androidplatform.net') {
+          if (platform === 'macos' && url.protocol === 'file:') return route.continue();
+          if (platform === 'macos' || url.origin !== origin) {
             outside.push(url.href);
             return route.abort();
           }
           return route.fulfill({ path: path.join('public', url.pathname) });
         });
-        await page.addInitScript(bridge, { platform: 'android',
+        await page.addInitScript(bridge, { platform,
           session: { accounts: [account], pages: [{ messages: [rich, second, plain], hasMore: false }] },
           rich: { mails: { rich: mail, second: other } } });
-        await page.goto('https://appassets.androidplatform.net/index.html');
+        await page.goto(home);
         await page.locator('#rows .row-main').first().waitFor();
         return { page, errors, outside };
       };
@@ -1256,6 +1259,54 @@ function bridge(preset) {
       assert.deepEqual(wideErrors, []);
       assert.deepEqual(wideOutside, []);
       await wide.close();
+
+      for (const platform of ['macos', 'windows']) {
+        const { page: desktop, errors, outside } = await open({ viewport: { width: 1366, height: 860 } }, platform);
+        const requests = () => desktop.evaluate(() => window.__bridge.calls.filter(c => c.method === 'mailImage').map(c => c.data));
+        assert.equal(await desktop.evaluate(() => window.foldmailPlatform), platform);
+        assert.deepEqual(await requests(), []);
+        assert.equal(await desktop.locator('.mail-rich').count(), 0);
+        await desktop.evaluate(() => {
+          const bitmap = document.createElement('canvas');
+          bitmap.width = 600;
+          bitmap.height = 180;
+          const g = bitmap.getContext('2d');
+          g.fillStyle = '#1f3a5f';
+          g.fillRect(0, 0, 600, 180);
+          g.fillStyle = '#f8ead6';
+          g.font = 'bold 52px sans-serif';
+          g.fillText('SPRING', 40, 110);
+          window.__bridge.rich.images['rich:0'] = bitmap.toDataURL();
+          g.fillStyle = '#387268';
+          g.fillRect(0, 0, 600, 180);
+          g.fillStyle = '#fff';
+          g.fillText('NEW IN', 40, 110);
+          window.__bridge.rich.images['rich:1'] = bitmap.toDataURL();
+        });
+        await desktop.locator('#rows .row-main').first().click();
+        await desktop.waitForFunction(() => document.querySelector('.mail-rich')?.shadowRoot?.querySelector('.wrap img')?.naturalWidth === 600);
+        assert.equal(await desktop.locator('.mail-rich h1').evaluate(el => getComputedStyle(el).color), 'rgb(31, 58, 95)');
+        assert.ok((await requests()).every(row => row.ref < 2 && !row.manual));
+        if (process.env.CI) await desktop.screenshot({ path: platform + '-rich-mail-update.png' });
+        await desktop.locator('#settingsBtn').click();
+        const toggle = desktop.locator('#fm-auto-images');
+        assert.ok(await toggle.isChecked());
+        await toggle.click();
+        await desktop.waitForFunction(() => !window.__bridge.rich.autoImages);
+        await desktop.locator('#updateSettings').getByRole('button', { name: '关闭' }).click();
+        await desktop.locator('#rows .row-main').first().press('ArrowDown');
+        const show = desktop.locator('.mail-rich').getByRole('button', { name: '显示图片' });
+        await show.waitFor({ state: 'visible' });
+        assert.equal((await requests()).filter(row => row.id === 'second').length, 0);
+        await show.click();
+        await desktop.locator('.mail-rich').getByRole('button', { name: '重试图片' }).waitFor();
+        assert.equal((await requests()).at(-1).manual, true);
+        await desktop.locator('#search').fill('春季');
+        await desktop.locator('.mail-rich').waitFor({ state: 'detached' });
+        assert.deepEqual(errors, []);
+        assert.deepEqual(outside, []);
+        await desktop.close();
+      }
     }
 
     // Simulated WebView2 bridge at the app's own origin: no server, provider or real mailbox is contacted.

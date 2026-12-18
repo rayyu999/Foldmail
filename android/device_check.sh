@@ -91,22 +91,22 @@ keytool -genkeypair -noprompt -keystore "$RUNNER_TEMP/smoke.p12" -storetype PKCS
 "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$RUNNER_TEMP/smoke.p12" \
     --ks-key-alias smoke --ks-pass pass:android --key-pass pass:android \
     --out "$RUNNER_TEMP/phone.apk" app/build/outputs/apk/release/app-release-unsigned.apk
-if [[ "${GITHUB_REF_NAME:-}" == feat/android-rich-mail ]]; then
+if [[ "${GITHUB_REF_NAME:-}" == release/v0.3.4 ]]; then
     # Exercise a real in-place upgrade using a disposable key for BOTH builds.
     # Release signing stays offline. Pin the old public APK to its published digest.
     curl --fail --location --retry 3 --max-time 90 --proto '=https' \
-        'https://github.com/rayyu999/Foldmail/releases/download/v0.3.4-beta.6/Foldmail-0.3.4-beta.6-Android.apk' \
-        -o "$RUNNER_TEMP/beta6.apk"
-    echo "5191d3bc0ebdb308519e7cc1c99d0ece2f6d6c9caa4c066ed989d3beea7ba17d  $RUNNER_TEMP/beta6.apk" | sha256sum -c -
+        'https://github.com/rayyu999/Foldmail/releases/download/v0.3.4-beta.7/Foldmail-0.3.4-beta.7-Android.apk' \
+        -o "$RUNNER_TEMP/beta7.apk"
+    echo "6f03a58baef9fbf1db4bf128ef7972a6258c3d238d20c8fc87cf8298964f730e  $RUNNER_TEMP/beta7.apk" | sha256sum -c -
     "$tools/apksigner" sign --ks "$RUNNER_TEMP/smoke.p12" --ks-key-alias smoke \
         --ks-pass pass:android --key-pass pass:android --v4-signing-enabled false \
-        --out "$RUNNER_TEMP/previous.apk" "$RUNNER_TEMP/beta6.apk"
+        --out "$RUNNER_TEMP/previous.apk" "$RUNNER_TEMP/beta7.apk"
     adb install "$RUNNER_TEMP/previous.apk"
     adb shell dumpsys package com.foldmail.android > "$RUNNER_TEMP/before.txt"
-    grep -F 'versionCode=30406 ' "$RUNNER_TEMP/before.txt"
+    grep -F 'versionCode=30407 ' "$RUNNER_TEMP/before.txt"
     adb install -r "$RUNNER_TEMP/phone.apk"
     adb shell dumpsys package com.foldmail.android > "$RUNNER_TEMP/after.txt"
-    grep -F 'versionCode=30407 ' "$RUNNER_TEMP/after.txt"
+    grep -F 'versionCode=30408 ' "$RUNNER_TEMP/after.txt"
 else
     adb install "$RUNNER_TEMP/phone.apk"
 fi

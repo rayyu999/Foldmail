@@ -1,10 +1,10 @@
-/* Foldmail Android 原邮件阅读。
+/* Foldmail 原邮件阅读。
    后端只给出节点树和样式表文本，这里把它们建成固定元素，放进独立的 Shadow DOM：
    不插入发件人的 HTML 或 CSS 文本，不接触原始图片地址，只按编号向应用要位图。 */
 (() => {
   'use strict';
   const request = window.foldmailRequest;
-  if (window.foldmailPlatform !== 'android' || typeof request !== 'function') return;
+  if (!['android', 'macos', 'windows'].includes(window.foldmailPlatform) || typeof request !== 'function') return;
   const { target, confirmLink } = window.FoldmailBody;
 
   const TAGS = new Set(('a abbr address article aside b big blockquote br caption center cite code col colgroup dd del div dl dt em figcaption figure font footer h1 h2 h3 h4 h5 h6 header hr i img ins kbd main mark nav q samp section strike time var wbr ' +
@@ -264,10 +264,17 @@
   function build(session, content) {
     if (typeof content.view !== 'string' || !content.view) throw new Error('正文缺少本次阅读的标识');
     const root = session.host.attachShadow({ mode: 'open' });
-    const sheet = new CSSStyleSheet();
-    sheet.replaceSync(BASE);
-    rules(sheet, content.css);
-    root.adoptedStyleSheets = [sheet];
+    if (typeof CSSStyleSheet.prototype.replaceSync === 'function' && 'adoptedStyleSheets' in root) {
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync(BASE);
+      rules(sheet, content.css);
+      root.adoptedStyleSheets = [sheet];
+    } else {
+      // Older WKWebView versions still support inline formatting and Shadow DOM.
+      const base = document.createElement('style');
+      base.textContent = BASE;
+      root.append(base);
+    }
     const scopeEl = document.createElement('div');
     scopeEl.className = 'fm-rich';
     const context = { message: session.message, images: session.images };
