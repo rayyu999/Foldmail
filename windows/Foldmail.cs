@@ -74,22 +74,20 @@ internal sealed class Foldmail : Form
         try { path = Encoding.UTF8.GetString(Convert.FromBase64String(encoded)); }
         catch { return; }
         if (!Path.IsPathRooted(path) || !File.Exists(path)) return;
-        bool exited = false;
-        var deadline = DateTime.UtcNow.AddSeconds(30);
-        while (DateTime.UtcNow < deadline)
+        // The parent kills this helper if the user cancels closing, so wait until it exits.
+        while (true)
         {
             try
             {
                 using (var process = Process.GetProcessById(ownerPid))
                 {
-                    if (process.HasExited) { exited = true; break; }
+                    if (process.HasExited) break;
                 }
             }
-            catch (ArgumentException) { exited = true; break; }
-            catch (InvalidOperationException) { exited = true; break; }
+            catch (ArgumentException) { break; }
+            catch (InvalidOperationException) { break; }
             Thread.Sleep(100);
         }
-        if (!exited) return;
         Thread.Sleep(150);
         try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); }
         catch (Exception)
@@ -234,6 +232,9 @@ internal sealed class Foldmail : Form
     void StartInstaller(string encoded)
     {
         if (closing || IsDisposed) return;
+        try { if (installerHelper != null && !installerHelper.HasExited) return; }
+        catch (InvalidOperationException) { }
+        catch (System.ComponentModel.Win32Exception) { }
         string path;
         try { path = Encoding.UTF8.GetString(Convert.FromBase64String(encoded)); }
         catch { Fatal("无法打开系统安装器，请手动运行下载的安装包。"); return; }
