@@ -354,7 +354,10 @@ internal sealed class Foldmail : Form
                     Activate();
                 }
                 else if (line.StartsWith("#install:"))
-                    BeginInvoke(new Action(() => StartInstaller(line.Substring(9))));
+                {
+                    string encoded = line.Substring(9);
+                    BeginInvoke(new Action(() => StartInstaller(encoded)));
+                }
                 else if (line.StartsWith("[") && browser != null && browser.CoreWebView2 != null
                          && browser.CoreWebView2.Source == Home)
                 {
