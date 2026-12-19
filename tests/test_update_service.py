@@ -98,8 +98,9 @@ class WindowsDownloadTests(unittest.TestCase):
     def save(self):
         first = self.start()
         self.drain()
-        self.assertEqual(self.request("downloadStatus", first)["status"], "saved")
-        return self.folder / self.name
+        state = self.request("downloadStatus", first)
+        self.assertEqual(state["status"], "saved")
+        return Path(state["location"])
 
     def test_install_opens_only_previously_saved_package(self):
         self.assertEqual(self.request("installUpdate", {}), {"status": "unavailable"})
