@@ -85,3 +85,11 @@
 桌面安装包使用各自的原生 WebView 和隔离的测试副本。TLS 测试使用临时证书和回环连接。仅测试代码替换网卡、地址限制及服务商。应用保留局域网接口和私有 IPv4 限制。Android 接口与桌面服务的双向测试使用模拟手机存储。Android 模拟器使用合成相机帧、桌面二维码截图和模拟对端。
 
 未用实际邮箱登录。未在实体手机和两台不同系统的电脑之间实测局域网互通、摄像头取景、网络漫游或特定 VPN。桌面端通过系统网络通知和接口信息识别网络变化。若系统未报告变化且网卡、地址和掩码完全相同，应用可能无法识别网络切换。
+
+### 0.3.6-beta.2 发布记录
+
+- 功能分支已合入发布分支 `release/v0.3.6-beta.2`（合并提交 `19b4513`，版本提交 `4b3b85e`），与 0.3.5 宽版邮件修复、表格排版修复和 Windows 更新下载修复一起发布为 [v0.3.6-beta.2 预发布版](https://github.com/rayyu999/Foldmail/releases/tag/v0.3.6-beta.2)。0.3.5 正式版保持不变。
+- [Foldmail checks](https://github.com/rayyu999/Foldmail/actions/runs/50434562141)、[Windows installer](https://github.com/rayyu999/Foldmail/actions/runs/50434562146) 和 [Android APK](https://github.com/rayyu999/Foldmail/actions/runs/50434562250) 通过。Android 工作流前两次因 Maven Central 返回 429 无法下载新增的 CameraX 和 ZXing 依赖而失败，第三次重跑通过，未修改依赖配置。Android 在 Android 15 模拟器上验证了迁移用例及从公开 0.3.6-beta.1 APK 重签后的 30410→30411 覆盖安装。
+- 发布包大小和 SHA-256：Android `aef72a2719fe0acf31e4ea4a132ffe30467a2d776a2c2d08eec80cfb2b62792a`（40,579,794 字节），Windows `56418d088eb2818c89dfb5fc8e50c39ae7ec016204129e51933ba6a359073981`（15,453,620 字节），Mac DMG `be67cf4a53607d783dc3c70d4f0a2bc520498d79ad4484547ab764d402309672`（20,379,719 字节），Mac ZIP `73a78d667760efc498590cf549c39ba9520d2bdd7cffe77e159aee6ec205251c`（17,576,647 字节）。Android 签名证书与之前版本一致，v2/v3 和 16 KiB 对齐通过；Mac 构建号 12，DMG 与 ZIP 内容一致，临时签名校验通过；Windows 安装器版本 0.3.6.0。
+- 公开下载与旧客户端：0.3.5 和 0.3.6-beta.1 的三端客户端在预发布渠道均看到 v0.3.6-beta.2 并可匿名下载全部附件，下载文件与发布包逐字节一致且通过 [SHA-256 校验](https://github.com/rayyu999/Foldmail/releases/download/v0.3.6-beta.2/SHA256SUMS.txt)；正式渠道仍返回 v0.3.5 且无更新。
+- 实测范围不变：未连接真实邮箱，未在实体手机与另一台电脑之间实测局域网互通、摄像头取景、网络漫游或特定 VPN。
