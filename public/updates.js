@@ -14,7 +14,9 @@
   const STATUS = ["empty", "current", "available", "unavailable"];
   // installUpdate 的四种回答；failed 是桥调用本身出错。
   const INSTALL = {
-    opened: ["已打开系统安装器", "请按系统提示确认。取消后可再次安装。"],
+    opened: windows
+      ? ["正在打开系统安装器", "Foldmail 将退出并启动安装向导；如有未发送的邮件会先询问。"]
+      : ["已打开系统安装器", "请按系统提示确认。取消后可再次安装。"],
     ready: ["安装包已就绪", "系统安装器尚未打开，回到前台后可再次安装。"],
     invalid: ["安装包已失效", "请重新检查更新并下载。"],
     unavailable: ["无法打开系统安装器", "请重试，或在浏览器中下载后手动安装。"],
@@ -121,10 +123,11 @@
         return;
       }
       if (!done || !["saved", "browser"].includes(done.status)) throw new Error("下载结果无法识别，请重试。");
-      const ready = android && done.status === "saved" && done.installable === true ? { name: done.filename, version: result.version } : "";
+      const ready = done.status === "saved" && (android ? done.installable === true : windows)
+        ? { name: done.filename, version: result.version } : "";
       set({ busy: "", transfer: null, done, ready, install: null });
-      // 只有本次下载发起、设置窗口一直开着且应用仍在前台时，才直接交给系统安装器。
-      if (ready && dialog && dialog === origin && dialog.open && document.visibilityState === "visible") install();
+      // Android 下载完成后直接交给系统安装器；Windows 由用户点击「立即安装」再退出应用。
+      if (android && ready && dialog && dialog === origin && dialog.open && document.visibilityState === "visible") install();
     } catch (error) {
       set({ busy: "", transfer: null, error: problem("download", error) });
     }
@@ -278,7 +281,9 @@
     if (done) {
       const saved = done.status === "saved";
       return [node("strong", "", saved ? "下载完成" : "已交给浏览器下载"),
-        node("span", "detail", [done.filename, saved ? "已保存到 " + done.location + (state.ready ? "。" : "。请手动安装。") : "请在浏览器中完成下载。"].filter(Boolean).join(" · "))];
+        node("span", "detail", [done.filename, saved ? "已保存到 " + done.location +
+          (state.ready ? (windows ? "。点击「立即安装」启动安装程序，Foldmail 会自动退出。" : "。可立即安装。") : "。请手动安装。")
+          : "请在浏览器中完成下载。"].filter(Boolean).join(" · "))];
     }
     if (result) {
       const kind = result.prerelease ? "预发布版" : "正式版";

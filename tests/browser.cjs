@@ -1429,7 +1429,14 @@ function bridge(preset) {
       await action('重试').click();
       await shown(app, /下载完成/);
       assert.match(await settings.innerText(), /Windows-x64-Setup\.exe/);
+      assert.match(await settings.innerText(), /点击「立即安装」启动安装程序，Foldmail 会自动退出/);
       assert.equal((await calls()).filter(c => c.method === 'downloadUpdate').length, 3);
+      // Downloading alone never closes the app; the user chooses when to start the installer.
+      assert.equal((await calls()).filter(c => c.method === 'installUpdate').length, 0);
+      await action('立即安装').click();
+      await shown(app, /正在打开系统安装器/);
+      assert.match(await settings.innerText(), /Foldmail 将退出/);
+      assert.deepEqual((await calls()).filter(c => c.method === 'installUpdate').map(c => c.data), [{}]);
       assert.deepEqual([pageErrors, outside], [[], []]);
       await app.close();
     }

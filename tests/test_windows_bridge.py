@@ -1,4 +1,5 @@
 """Bridge tests use a disposable Windows profile and no remote mail services."""
+import base64
 from io import BytesIO
 import json
 from pathlib import Path
@@ -90,6 +91,14 @@ class WindowsBridgeTests(unittest.TestCase):
             self.assertTrue(result[2])
             self.assertNotIn("private-token", str(result))
         self.assertTrue(self.call("unknownMethod")[2])
+
+    def test_install_control_line_encodes_only_the_package_path(self):
+        path = Path(r"C:\下载 目录\Foldmail-1.0.0-Windows-x64-Setup.exe")
+        self.bridge.install_update(path)
+        self.assertEqual(self.events, ["#install:" + base64.b64encode(str(path).encode("utf-8")).decode("ascii")])
+        self.bridge.control = None
+        with self.assertRaises(self.impl.app.RequestError):
+            self.bridge.install_update(path)
 
     def test_pipe_returns_utf8_and_cancels_blocked_login_before_shutdown(self):
         import queue

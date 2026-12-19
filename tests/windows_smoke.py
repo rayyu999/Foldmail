@@ -149,6 +149,9 @@ WEB_TEST = r"""
       await step('取消下载');
       await step('重试');
       await waitFor(() => settings().innerText.includes('下载完成'), 'Windows download retry');
+      if (!settings().innerText.includes('点击「立即安装」')) throw Error('Windows install hint');
+      if (![...settings().querySelectorAll('button')].some(b => b.textContent === '立即安装' && !b.disabled))
+        throw Error('Windows install button');
       settings().close();
       await waitFor(() => !settings(), 'close update settings');
       document.querySelector('#welcome [data-provider="gmail"]').click();

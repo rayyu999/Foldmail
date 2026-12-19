@@ -5,6 +5,7 @@ using System.Drawing;
 using System.IO;
 using System.Net.NetworkInformation;
 using System.Reflection;
+using System.Text.RegularExpressions;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -23,11 +24,13 @@ internal sealed class Foldmail : Form
     const string Home = "https://foldmail.invalid/index.html";
     const string Download = "https://developer.microsoft.com/microsoft-edge/webview2/#download";
     readonly string root = AppDomain.CurrentDomain.BaseDirectory;
-    readonly WebView2 browser = new WebView2();
+    WebView2 browser;
     readonly SemaphoreSlim writes = new SemaphoreSlim(1);
     Process mail;
+    Process installerHelper;
     StreamWriter input;
-    bool loaded, checking, closing, failed;
+    bool loaded, checking, closing, failed, mailStarted, webRetryPending;
+    int webAttempts;
 
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr handle);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr handle, int command);
@@ -35,8 +38,14 @@ internal sealed class Foldmail : Form
     [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr context);
 
     [STAThread]
-    static void Main()
+    static void Main(string[] args)
     {
+        int ownerPid;
+        if (args.Length == 3 && args[0] == "--install" && Int32.TryParse(args[1], out ownerPid))
+        {
+            RunInstaller(ownerPid, args[2]);
+            return;
+        }
         bool owner;
         using (var instance = new Mutex(true, @"Local\Foldmail.Desktop", out owner))
         {
@@ -58,6 +67,38 @@ internal sealed class Foldmail : Form
         }
     }
 
+    // Wait for the old Foldmail process to release its files and mutex, then start the verified installer.
+    static void RunInstaller(int ownerPid, string encoded)
+    {
+        string path;
+        try { path = Encoding.UTF8.GetString(Convert.FromBase64String(encoded)); }
+        catch { return; }
+        if (!Path.IsPathRooted(path) || !File.Exists(path)) return;
+        bool exited = false;
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while (DateTime.UtcNow < deadline)
+        {
+            try
+            {
+                using (var process = Process.GetProcessById(ownerPid))
+                {
+                    if (process.HasExited) { exited = true; break; }
+                }
+            }
+            catch (ArgumentException) { exited = true; break; }
+            catch (InvalidOperationException) { exited = true; break; }
+            Thread.Sleep(100);
+        }
+        if (!exited) return;
+        Thread.Sleep(150);
+        try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); }
+        catch (Exception)
+        {
+            MessageBox.Show("无法打开系统安装器。请前往下载目录手动运行安装包。", "Foldmail",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
     Foldmail()
     {
         Text = "Foldmail";
@@ -67,8 +108,6 @@ internal sealed class Foldmail : Form
         Size = new Size(Math.Min(1360, available.Width - 32), Math.Min(860, available.Height - 40));
         MinimumSize = new Size(640, 480);
         BackColor = Color.FromArgb(247, 249, 252);
-        browser.Dock = DockStyle.Fill;
-        Controls.Add(browser);
         Shown += Start;
         FormClosing += CheckDraft;
         FormClosed += Stop;
@@ -76,6 +115,61 @@ internal sealed class Foldmail : Form
 
     async void Start(object sender, EventArgs args)
     {
+        webAttempts = 1;
+        try { await OpenWebView(); }
+        catch (WebView2RuntimeNotFoundException) { AskInstallRuntime(); }
+    }
+
+    static string FailureText(Exception ex)
+    {
+        return "启动失败。请检查 WebView2 运行时和安装目录。\n" + ex.GetType().Name + " (" + ex.HResult.ToString("X8") + ")";
+    }
+
+    void AskInstallRuntime()
+    {
+        if (MessageBox.Show("Foldmail 需要 Microsoft Edge WebView2 运行时。打开 Microsoft 官方下载页面吗？安装后请重新打开 Foldmail。",
+            "Foldmail", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
+        {
+            try { Process.Start(new ProcessStartInfo(Download) { UseShellExecute = true }); }
+            catch { MessageBox.Show(Download, "Microsoft WebView2"); }
+        }
+        closing = true;
+        Close();
+    }
+
+    // A WebView2 process can exit once right after an upgrade. Recreate the view before reporting a failure.
+    void RetryWebView(string message)
+    {
+        if (closing || IsDisposed || webRetryPending) return;
+        if (webAttempts >= 4) { Fatal(message); return; }
+        int delay = 400 * (1 << (webAttempts - 1));
+        webRetryPending = true;
+        webAttempts++;
+        try
+        {
+            BeginInvoke(new Action(async () =>
+            {
+                await Task.Delay(delay);
+                if (closing || IsDisposed) return;
+                webRetryPending = false;
+                try { await OpenWebView(); }
+                catch (WebView2RuntimeNotFoundException) { AskInstallRuntime(); }
+            }));
+        }
+        catch (InvalidOperationException) { webRetryPending = false; }
+    }
+
+    async Task OpenWebView()
+    {
+        if (closing) return;
+        WebView2 previous = browser;
+        browser = null;
+        if (previous != null)
+        {
+            Controls.Remove(previous);
+            previous.Dispose();
+        }
+        WebView2 view = null;
         try
         {
             string data = Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA"), "Foldmail", "WebView");
@@ -84,10 +178,13 @@ internal sealed class Foldmail : Form
             var options = env.CreateCoreWebView2ControllerOptions();
             options.ProfileName = "Foldmail";
             options.IsInPrivateModeEnabled = true;
-            await browser.EnsureCoreWebView2Async(env, options);
-            if (closing) return;
-            var core = browser.CoreWebView2;
-            browser.AllowExternalDrop = false;
+            view = new WebView2 { Dock = DockStyle.Fill };
+            browser = view;
+            Controls.Add(view);
+            await view.EnsureCoreWebView2Async(env, options);
+            if (closing || view != browser) return;
+            var core = view.CoreWebView2;
+            view.AllowExternalDrop = false;
             core.Settings.AreHostObjectsAllowed = false;
             core.Settings.AreDefaultContextMenusEnabled = false;
             core.Settings.AreDevToolsEnabled = false;
@@ -99,38 +196,79 @@ internal sealed class Foldmail : Form
             core.SetVirtualHostNameToFolderMapping("foldmail.invalid", Path.Combine(root, "public"),
                 CoreWebView2HostResourceAccessKind.Deny);
             core.NewWindowRequested += (s, e) => e.Handled = true;
-            core.NavigationStarting += (s, e) => e.Cancel = loaded || e.Uri != Home;
+            core.NavigationStarting += (s, e) => e.Cancel = view != browser || loaded || e.Uri != Home;
             core.FrameNavigationStarting += (s, e) => e.Cancel = true;
             core.DownloadStarting += (s, e) => e.Cancel = true;
             core.PermissionRequested += (s, e) => e.State = CoreWebView2PermissionState.Deny;
             core.WebMessageReceived += Request;
-            core.NavigationCompleted += (s, e) => {
+            core.NavigationCompleted += (s, e) =>
+            {
+                if (view != browser || closing) return;
                 if (e.IsSuccess && core.Source == Home) loaded = true;
-                else if (!loaded) Fatal("无法打开本地收件箱，请重新安装 Foldmail。");
+                else if (!loaded) RetryWebView("无法打开本地收件箱，请重新安装 Foldmail。");
             };
-            core.ProcessFailed += (s, e) => {
+            core.ProcessFailed += (s, e) =>
+            {
+                if (view != browser || closing) return;
                 if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited ||
                     e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited)
-                    Fatal("窗口进程已停止。请重新打开 Foldmail。");
+                {
+                    if (loaded) Fatal("窗口进程已停止。请重新打开 Foldmail。");
+                    else RetryWebView("窗口进程已停止。请重新打开 Foldmail。");
+                }
             };
-            StartMail();
+            if (!mailStarted)
+            {
+                StartMail();
+                mailStarted = true;
+            }
             core.Navigate(Home);
         }
-        catch (WebView2RuntimeNotFoundException)
-        {
-            if (MessageBox.Show("Foldmail 需要 Microsoft Edge WebView2 运行时。打开 Microsoft 官方下载页面吗？安装后请重新打开 Foldmail。",
-                "Foldmail", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
-            {
-                try { Process.Start(new ProcessStartInfo(Download) { UseShellExecute = true }); }
-                catch { MessageBox.Show(Download, "Microsoft WebView2"); }
-            }
-            closing = true;
-            Close();
-        }
+        catch (WebView2RuntimeNotFoundException) { throw; }
         catch (Exception ex)
         {
-            Fatal("启动失败。请检查 WebView2 运行时和安装目录。\n" + ex.GetType().Name + " (" + ex.HResult.ToString("X8") + ")");
+            if (!closing && view == browser) RetryWebView(FailureText(ex));
         }
+    }
+
+    void StartInstaller(string encoded)
+    {
+        if (closing || IsDisposed) return;
+        string path;
+        try { path = Encoding.UTF8.GetString(Convert.FromBase64String(encoded)); }
+        catch { Fatal("无法打开系统安装器，请手动运行下载的安装包。"); return; }
+        string name = Path.GetFileName(path);
+        if (!Path.IsPathRooted(path) || !File.Exists(path) ||
+            !Regex.IsMatch(name, @"^Foldmail-[A-Za-z0-9._-]+-Windows-x64-Setup( \([0-9]+\))?\.exe$", RegexOptions.IgnoreCase))
+        {
+            Fatal("无法打开系统安装器，请手动运行下载的安装包。");
+            return;
+        }
+        try
+        {
+            var start = new ProcessStartInfo(Application.ExecutablePath,
+                "--install " + Process.GetCurrentProcess().Id + " " + encoded)
+            {
+                UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = root
+            };
+            installerHelper = Process.Start(start);
+        }
+        catch (Exception)
+        {
+            Fatal("无法打开系统安装器，请手动运行下载的安装包。");
+            return;
+        }
+        // FormClosing still checks for an unsaved draft. Cancelling the close stops the helper.
+        Close();
+    }
+
+    void CancelInstaller()
+    {
+        if (installerHelper == null) return;
+        try { if (!installerHelper.HasExited) installerHelper.Kill(); }
+        catch (InvalidOperationException) { }
+        catch (System.ComponentModel.Win32Exception) { }
+        installerHelper = null;
     }
 
     void StartMail()
@@ -180,7 +318,8 @@ internal sealed class Foldmail : Form
 
     void Request(object sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
-        if (closing || e.Source != Home || browser.CoreWebView2.Source != Home) return;
+        if (closing || e.Source != Home || browser == null || browser.CoreWebView2 == null
+            || browser.CoreWebView2.Source != Home) return;
         string packet;
         try { packet = e.TryGetWebMessageAsString(); }
         catch { return; }
@@ -213,8 +352,14 @@ internal sealed class Foldmail : Form
                     if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
                     Activate();
                 }
-                else if (line.StartsWith("[") && browser.CoreWebView2.Source == Home)
-                    browser.CoreWebView2.PostWebMessageAsString(line);
+                else if (line.StartsWith("#install:"))
+                    BeginInvoke(new Action(() => StartInstaller(line.Substring(9))));
+                else if (line.StartsWith("[") && browser != null && browser.CoreWebView2 != null
+                         && browser.CoreWebView2.Source == Home)
+                {
+                    try { browser.CoreWebView2.PostWebMessageAsString(line); }
+                    catch { /* A crashed view is recreated by ProcessFailed. */ }
+                }
             }
         }
         catch { /* Fail closed if the pipe or renderer is gone. */ }
@@ -244,14 +389,14 @@ internal sealed class Foldmail : Form
         {
             string state = await browser.CoreWebView2.ExecuteScriptAsync(
                 "document.querySelector('#compose[open]') ? (document.querySelector('#cSend').disabled ? 2 : 1) : 0");
-            if (state == "2") { MessageBox.Show(this, "邮件正在发送。请等发送结束后再退出。", "Foldmail"); return; }
+            if (state == "2") { CancelInstaller(); MessageBox.Show(this, "邮件正在发送。请等发送结束后再退出。", "Foldmail"); return; }
             if (state != "0" && MessageBox.Show(this, "退出会丢失尚未发送的邮件。确定退出吗？", "Foldmail",
-                MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+                MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) { CancelInstaller(); return; }
         }
         catch
         {
             if (MessageBox.Show(this, "无法确认编辑状态。确定退出吗？", "Foldmail", MessageBoxButtons.YesNo)
-                != DialogResult.Yes) return;
+                != DialogResult.Yes) { CancelInstaller(); return; }
         }
         finally { checking = false; }
         closing = true;

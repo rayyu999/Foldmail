@@ -1,4 +1,5 @@
 """Foldmail mail worker. The only IPC is the two pipes owned by Foldmail.exe."""
+import base64
 import json
 import os
 from pathlib import Path
@@ -49,13 +50,18 @@ class Bridge:
         self.control = control
         self.config = root / "settings.env"
         self.service = DesktopService(launch, config=self.config, preferences=Preferences(root),
-                                      vault=WindowsVault(root / "Mailboxes"))
+                                      vault=WindowsVault(root / "Mailboxes"), install_update=self.install_update)
         self.config_warning = ""
         if self.config.is_file():
             try:
                 self.service.reload_configuration()
             except app.RequestError as exc:
                 self.config_warning = str(exc)
+
+    def install_update(self, path):
+        if self.control is None:
+            raise app.RequestError("无法打开系统安装器，请重试。")
+        self.control("#install:" + base64.b64encode(str(path).encode("utf-8")).decode("ascii"))
 
     def edit_config(self):
         try:

@@ -2,6 +2,7 @@
 import hashlib
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -14,6 +15,7 @@ HOST = ROOT / "windows"
 DIST = ROOT / "dist"
 BUNDLE = DIST / "Foldmail"
 INSTALLER = DIST / "Foldmail-0.3.6-Windows-x64-Setup.exe"
+DISPLAY_VERSION = re.search(r'^VERSION = "([^"]+)"', (ROOT / "desktop/version.py").read_text(encoding="utf-8"), re.M).group(1)
 COMPONENTS = {
     "python.zip": (
         "https://www.python.org/ftp/python/3.14.11/python-3.14.11-embed-amd64.zip",
@@ -105,7 +107,7 @@ def main():
                     "/reference:System.Windows.Forms.dll", "/reference:System.Drawing.dll",
                     "/reference:Microsoft.Web.WebView2.Core.dll", "/reference:Microsoft.Web.WebView2.WinForms.dll",
                     str(HOST / "Foldmail.cs")], cwd=BUNDLE, check=True)
-    subprocess.run([str(inno), "/Qp", str(HOST / "Foldmail.iss")], check=True)
+    subprocess.run([str(inno), "/Qp", "/DAppDisplayVersion=" + DISPLAY_VERSION, str(HOST / "Foldmail.iss")], check=True)
     digest = hashlib.sha256(INSTALLER.read_bytes()).hexdigest()
     (DIST / "SHA256SUMS.txt").write_text(f"{digest}  {INSTALLER.name}\n", encoding="ascii", newline="\n")
     print(INSTALLER.name, digest)

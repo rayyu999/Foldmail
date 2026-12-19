@@ -1,4 +1,5 @@
 """Native update requests. The web view never supplies paths, URLs or digests."""
+import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -156,18 +157,20 @@ class WindowsDownload(threading.Thread):
 
 class UpdateService:
     METHODS = frozenset(("updateSettings", "setUpdateChannel", "checkUpdates",
-                         "downloadUpdate", "downloadStatus", "cancelDownload", "openReleases"))
+                         "downloadUpdate", "downloadStatus", "cancelDownload", "openReleases", "installUpdate"))
 
-    def __init__(self, platform, preferences, open_url, save, cancelled):
+    def __init__(self, platform, preferences, open_url, save, cancelled, install=None):
         self.platform = platform or ("windows" if sys.platform == "win32" else "macos")
         self.preferences = preferences
         self.open_url = open_url
         self.save = save or save_desktop
         self.cancelled = cancelled
+        self.install = install
         self.lock = threading.Lock()
         self.preview = False
         self.release = None
         self.job = None
+        self.saved = None
         self.sequence = 0
         # One active attempt plus one cancelled native call that has not returned yet.
         self.slots = threading.BoundedSemaphore(2)
@@ -177,6 +180,35 @@ class UpdateService:
                    if self.preferences is not None else self.preview)
         return {"version": VERSION, "prerelease": "-" in VERSION.split("+")[0],
                 "channel": "preview" if preview else "stable"}
+
+    def _remember(self, asset, state):
+        location = state.get("location") if isinstance(state, dict) else None
+        if self.platform != "windows" or not isinstance(location, str) or not location:
+            return
+        self.saved = {"path": Path(location), "size": asset.size, "sha256": asset.sha256.lower()}
+
+    def _install_saved(self):
+        if self.platform != "windows" or self.install is None or self.saved is None:
+            return {"status": "unavailable"}
+        saved = self.saved
+        path = saved["path"]
+        try:
+            if not path.is_file() or path.stat().st_size != saved["size"]:
+                raise OSError
+            digest = hashlib.sha256()
+            with path.open("rb") as stream:
+                while chunk := stream.read(1024 * 1024):
+                    digest.update(chunk)
+            if digest.hexdigest() != saved["sha256"]:
+                raise OSError
+        except OSError:
+            self.saved = None
+            return {"status": "invalid"}
+        try:
+            self.install(path)
+        except (OSError, app.RequestError):
+            return {"status": "unavailable"}
+        return {"status": "opened"}
 
     def request(self, method, data):
         if method == "updateSettings":
@@ -195,6 +227,7 @@ class UpdateService:
             if self.job:
                 state = self.job.snapshot(cancel=method == "cancelDownload")
                 if state["status"] == "saved":
+                    self._remember(self.job.asset, state)
                     self.release = None
                 if control:
                     if state["status"] == "failed":
@@ -209,7 +242,11 @@ class UpdateService:
                     self.preferences.setBool_forKey_(preview, "PreviewUpdates")
                 self.preview = preview
                 self.release = None
+                self.saved = None
                 return self.settings()
+            if method == "installUpdate":
+                app.require(not data)
+                return self._install_saved()
             if method == "downloadUpdate":
                 release = self.release
                 app.require(set(data) == {"version"} and release and release.newer and release.asset
@@ -227,6 +264,7 @@ class UpdateService:
                     return {"status": "downloading", "id": job.number, "received": 0}
                 result = self.save(release.asset, self.cancelled)
                 if result["status"] == "saved":
+                    self._remember(release.asset, result)
                     self.release = None
                 return result
             app.require(not data)
