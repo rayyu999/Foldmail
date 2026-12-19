@@ -258,7 +258,7 @@ def main():
         raise SystemExit("Use the isolated Windows CI job.")
     installer, = Path('dist').resolve().glob('Foldmail-*-Windows-x64-Setup.exe')
     silent = ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-']
-    with tempfile.TemporaryDirectory() as temp:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
         base = Path(temp)
         installed = base / '安装 目录'
         profile = base / 'Profile'
