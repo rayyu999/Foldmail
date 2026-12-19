@@ -120,7 +120,9 @@ class WindowsDownloadTests(unittest.TestCase):
         path.write_bytes(b"abcdeg")
         self.assertEqual(self.request("installUpdate", {}), {"status": "invalid"})
         self.assertEqual(self.request("installUpdate", {}), {"status": "unavailable"})
-        self.save()
+        with patch.object(updates, "check", return_value=self.release):
+            self.request("checkUpdates", {})
+        path = self.save()
         path.unlink()
         self.assertEqual(self.request("installUpdate", {}), {"status": "invalid"})
         self.install.assert_not_called()
