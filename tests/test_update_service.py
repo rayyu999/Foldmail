@@ -30,8 +30,8 @@ class WindowsDownloadTests(unittest.TestCase):
         self.name = "Foldmail-1.0.0-Windows-x64-Setup.exe"
         url = f"https://github.com/{REPOSITORY}/releases/download/v1.0.0/{self.name}"
         self.asset = updates.Asset(self.name, 6, url, hashlib.sha256(b"abcdef").hexdigest())
-        release = updates.Release("1.0.0", "v1.0.0", False, True, self.asset)
-        with patch.object(updates, "check", return_value=release):
+        self.release = updates.Release("1.0.0", "v1.0.0", False, True, self.asset)
+        with patch.object(updates, "check", return_value=self.release):
             self.request("checkUpdates", {})
         self.attempt = 0
         for target, attr, kwargs in [
