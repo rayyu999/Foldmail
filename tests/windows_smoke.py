@@ -229,6 +229,30 @@ def run_ui(folder, profile, phase):
             window.wait(timeout=10)
 
 
+def verify_installer_closes_running_app(installer, installed, profile):
+    profile.mkdir()
+    env = {**os.environ, 'LOCALAPPDATA': str(profile)}
+    window = subprocess.Popen([str(installed / APP)], env=env)
+    try:
+        deadline = time.monotonic() + 30
+        while window.poll() is None and time.monotonic() < deadline:
+            check = subprocess.run(['powershell', '-NoProfile', '-Command',
+                                    f'if ((Get-Process -Id {window.pid}).MainWindowHandle -ne 0) {{ exit 0 }}; exit 1'])
+            if check.returncode == 0:
+                break
+            time.sleep(0.25)
+        assert window.poll() is None, 'running app exited early'
+        silent = ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-']
+        result = subprocess.run([str(installer), *silent, '/DIR=' + str(installed)], timeout=90)
+        assert result.returncode == 0, 'silent upgrade failed while Foldmail was running'
+        assert window.wait(timeout=15) == 0, 'installer did not close Foldmail'
+        print("Silent upgrade closed the running Foldmail without force.", flush=True)
+    finally:
+        if window.poll() is None:
+            subprocess.run(['taskkill', '/F', '/T', '/PID', str(window.pid)], check=False)
+            window.wait(timeout=10)
+
+
 def main():
     if os.environ.get('GITHUB_ACTIONS') != 'true' or os.name != 'nt':
         raise SystemExit("Use the isolated Windows CI job.")
@@ -270,6 +294,7 @@ def main():
             run_ui(folder, profile, 'offline')
             record, = (profile / 'Foldmail/Mailboxes').glob('*.vault')
             assert all(value.encode() not in record.read_bytes() for value in ('fake-code-only', '离线邮件正文', 'test@qq.com'))
+            verify_installer_closes_running_app(installer, installed, base / 'UpgradeProfile')
         finally:
             subprocess.run([str(uninstaller), *silent], check=True, timeout=90)
         assert not (installed / APP).exists() and not shortcut.exists()

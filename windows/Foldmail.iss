@@ -1,5 +1,5 @@
 ﻿#ifndef AppDisplayVersion
-  #define AppDisplayVersion "0.3.6-beta.3"
+  #define AppDisplayVersion "0.3.6-beta.4"
 #endif
 
 [Setup]
@@ -47,6 +47,50 @@ Name: "{userprograms}\Foldmail"; Filename: "{app}\Foldmail.exe"; WorkingDir: "{a
 Filename: "{app}\Foldmail.exe"; Description: "立即启动 Foldmail {#AppDisplayVersion}"; Flags: postinstall nowait skipifsilent
 
 [Code]
+function InitializeSetup(): Boolean;
+var
+  ErrorCode: Integer;
+  Waited: Integer;
+begin
+  Result := True;
+  if not CheckForMutexes('Local\Foldmail.Desktop') then
+    Exit;
+  if not WizardSilent then
+    if SuppressibleMsgBox(
+        '检测到 Foldmail 正在运行。' + #13#10 + #13#10 +
+        '点击“是”关闭 Foldmail 并继续安装；如正在写信，Foldmail 会先询问是否放弃草稿。' + #13#10 +
+        '点击“否”退出安装。',
+        mbConfirmation, MB_YESNO or MB_DEFBUTTON1 or MB_SETFOREGROUND, IDNO) <> IDYES then
+    begin
+      Result := False;
+      Exit;
+    end;
+  while CheckForMutexes('Local\Foldmail.Desktop') do
+  begin
+    if not Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM Foldmail.exe', '', SW_HIDE, ewNoWait, ErrorCode) then
+    begin
+      SuppressibleMsgBox('无法关闭 Foldmail。请手动退出 Foldmail 后重新运行安装程序。',
+        mbError, MB_OK or MB_SETFOREGROUND, IDOK);
+      Result := False;
+      Exit;
+    end;
+    Waited := 0;
+    while CheckForMutexes('Local\Foldmail.Desktop') and (Waited < 150) do
+    begin
+      Sleep(100);
+      Waited := Waited + 1;
+    end;
+    if CheckForMutexes('Local\Foldmail.Desktop') then
+      if SuppressibleMsgBox(
+          'Foldmail 尚未关闭。请先处理 Foldmail 中的提示并退出 Foldmail，然后点击“重试”继续安装，或点击“取消”退出。',
+          mbError, MB_RETRYCANCEL or MB_DEFBUTTON1 or MB_SETFOREGROUND, IDCANCEL) <> IDRETRY then
+      begin
+        Result := False;
+        Exit;
+      end;
+  end;
+end;
+
 procedure InitializeWizard;
 var
   Summary: TOutputMsgWizardPage;
