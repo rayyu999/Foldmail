@@ -4,6 +4,10 @@ Foldmail 支持 Android、Windows 和 macOS。你可以在一个收件箱中收�
 
 **[0.3.5 正式版](https://github.com/rayyu999/Foldmail/releases/tag/v0.3.5)** · [Android APK](https://github.com/rayyu999/Foldmail/releases/download/v0.3.5/Foldmail-0.3.5-Android.apk) · [Mac DMG](https://github.com/rayyu999/Foldmail/releases/download/v0.3.5/Foldmail-0.3.5-macOS-arm64.dmg) · [Windows 安装包](https://github.com/rayyu999/Foldmail/releases/download/v0.3.5/Foldmail-0.3.5-Windows-x64-Setup.exe) · [SHA-256 校验值](https://github.com/rayyu999/Foldmail/releases/download/v0.3.5/SHA256SUMS.txt)
 
+**[0.3.6-beta.2 预发布版](https://github.com/rayyu999/Foldmail/releases/tag/v0.3.6-beta.2)** · [Android APK](https://github.com/rayyu999/Foldmail/releases/download/v0.3.6-beta.2/Foldmail-0.3.6-beta.2-Android.apk) · [Mac DMG](https://github.com/rayyu999/Foldmail/releases/download/v0.3.6-beta.2/Foldmail-0.3.6-beta.2-macOS-arm64.dmg) · [Windows 安装包](https://github.com/rayyu999/Foldmail/releases/download/v0.3.6-beta.2/Foldmail-0.3.6-beta.2-Windows-x64-Setup.exe) · [SHA-256 校验值](https://github.com/rayyu999/Foldmail/releases/download/v0.3.6-beta.2/SHA256SUMS.txt)
+
+预发布版包含一次性迁移邮箱、邮件表格排版和 Windows 更新下载修复，不替换 0.3.5 正式版。
+
 ## Android 安装
 
 Android 版适用于 Android 8.0 及以上的 64 位 ARM 手机和 x86_64 模拟器。请使用最新版 Android System WebView 或 Chrome。手机可以直接收发邮件，无需连接电脑。
@@ -49,9 +53,9 @@ Windows 版支持 Windows 10 22H2 和 Windows 11 的 x64 电脑。应用使用 .
 
 仅加载公开 HTTPS 地址的外部位图。每封最多处理 64 张图片。每张最多 3 MiB 和 1600 万像素。应用阻止邮件脚本、表单和嵌入网页。应用不加载远程字体、SVG 或 CSS 背景图。复杂版面可能与原邮件有差异。固定宽度的邮件超出阅读区时会整体等比缩小到阅读区宽度，不会在右侧被裁切。打开链接前，请核对域名和完整地址。
 
-## 一次性迁移邮箱（开发分支）
+## 一次性迁移邮箱
 
-此功能尚未发布。0.3.4 和 0.3.5 正式版均不含迁移入口。两台设备都需要使用支持迁移的 Foldmail 应用。
+从 0.3.6-beta.2 预发布版开始提供。0.3.4 和 0.3.5 正式版不含迁移入口。两台设备都需要使用 0.3.6-beta.2 或支持迁移的 Foldmail 应用。
 
 1. 将两台设备连到同一可信局域网。在欢迎页或收件箱打开「设置 → 迁移邮箱」。一台选择「从这台设备发送」，另一台选择「接收到这台设备」。
 2. 在 Mac 或 Windows 上选择本机局域网地址，点击「生成二维码」。电脑可以发送，也可以接收。二维码两分钟内有效。请勿向他人分享。连接失败后请重新生成。
@@ -79,7 +83,7 @@ Windows 版支持 Windows 10 22H2 和 Windows 11 的 x64 电脑。应用使用 .
 
 Windows 0.3.4 和 0.3.5 下载时只显示「正在下载」。如果长时间没有结果，请保存草稿并退出 Foldmail。使用浏览器从 [GitHub 发布页](https://github.com/rayyu999/Foldmail/releases)下载对应版本的 Windows x64 安装包。核对同一版本的 SHA-256 后，运行安装包覆盖安装。无需卸载。
 
-[0.3.6-beta.1 预发布版](https://github.com/rayyu999/Foldmail/releases/tag/v0.3.6-beta.1)的 Windows 安装包会显示下载量、总量和百分比。关闭设置后下载继续。重新打开设置可查看进度、取消下载或打开发布页。连续 30 秒没有进展或总用时达到 10 分钟时，应用提示超时。若提示保存超时，请先检查系统下载目录。预发布版同时提供 Android、Mac 和 Windows 安装包，不替换 0.3.5 正式版。
+[0.3.6-beta.2 预发布版](https://github.com/rayyu999/Foldmail/releases/tag/v0.3.6-beta.2)的 Windows 安装包会显示下载量、总量和百分比。关闭设置后下载继续。重新打开设置可查看进度、取消下载或打开发布页。连续 30 秒没有进展或总用时达到 10 分钟时，应用提示超时。若提示保存超时，请先检查系统下载目录。预发布版同时提供 Android、Mac 和 Windows 安装包，不替换 0.3.5 正式版。
 
 ## 试用示例收件箱
 
@@ -152,7 +156,7 @@ Android 0.3.4-beta.5 起，使用 Google 登录的 Gmail 账号在收信中断�
 
 ## 使用范围与隐私
 
-- 官方登录回调只监听本机回环地址。开发分支中，只有点击「生成二维码」后，桌面应用才会在所选局域网地址临时监听随机端口。收到首次连接、取消或邀请过期时停止监听。请勿将端口转发到公网。
+- 官方登录回调只监听本机回环地址。迁移邮箱时，只有点击「生成二维码」后，桌面应用才会在所选局域网地址临时监听随机端口。收到首次连接、取消或邀请过期时停止监听。请勿将端口转发到公网。
 - 选择记住账号后，Windows 通过 DPAPI 加密记录。Mac 使用 AES-256-GCM 加密记录，每个账号在 `~/Library/Application Support/Foldmail/Mailboxes/` 中有独立的加密文件，密钥由 macOS 钥匙串保管。两种系统都只在内存中保留短期访问令牌。开发者 OAuth 配置保存在独立的本机纯文本文件中。
 - 系统询问是否允许 Foldmail 访问钥匙串时，请核对应用身份。无法解锁时，应用会保留原记录。不要删除钥匙串中的密钥，删除后将无法解密已有的本机记录。
 - 断开账号会移除应用中的连接和该账号的本机记录。临时账号在退出时清除。要撤销服务商授予的权限，请在该服务商的安全设置中撤销授权或删除应用专用密码。
