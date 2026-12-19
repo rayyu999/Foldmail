@@ -25,7 +25,7 @@ INFO = {
     "CFBundleDevelopmentRegion": "zh_CN",
     "CFBundleLocalizations": ["zh_CN", "en"],
     "CFBundleShortVersionString": "0.3.6",
-    "CFBundleVersion": "12",
+    "CFBundleVersion": "13",
     "NSHighResolutionCapable": True,
     "NSPrincipalClass": "NSApplication",
     "NSLocalNetworkUsageDescription": "迁移邮箱时，Foldmail 需要通过局域网连接你选择的另一台设备。",
