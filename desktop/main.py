@@ -6,7 +6,7 @@ from pathlib import Path
 
 import AppKit as Mac
 import objc
-from Foundation import NSMakeRect, NSMakeSize, NSObject, NSURL, NSUserDefaults
+from Foundation import NSDistributedNotificationCenter, NSMakeRect, NSMakeSize, NSObject, NSURL, NSUserDefaults
 from PyObjCTools import AppHelper
 from WebKit import WKWebView, WKWebViewConfiguration, WKWebsiteDataStore
 
@@ -63,7 +63,7 @@ def menu_bar(delegate):
     return bar
 
 
-class FoldmailDelegate(NSObject):
+class FoldmailDelegate(NSObject, protocols=[objc.protocolNamed("WKUIDelegate")]):
     def applicationDidFinishLaunching_(self, notification):
         self.service = DesktopService(lambda url: AppHelper.callAfter(self.openURL, url),
                                       vault=Vault(SUPPORT / "Mailboxes"),
@@ -89,6 +89,11 @@ class FoldmailDelegate(NSObject):
         config.setWebsiteDataStore_(WKWebsiteDataStore.nonPersistentDataStore())
         config.userContentController().addScriptMessageHandler_name_(self, "foldmail")
         self.web = WKWebView.alloc().initWithFrame_configuration_(self.window.contentView().bounds(), config)
+        self.web.setUIDelegate_(self)
+        NSDistributedNotificationCenter.defaultCenter().addObserver_selector_name_object_(
+            self, "screenLocked:", "com.apple.screenIsLocked", None)
+        NSDistributedNotificationCenter.defaultCenter().addObserver_selector_name_object_(
+            self, "screenUnlocked:", "com.apple.screenIsUnlocked", None)
         self.web.setAutoresizingMask_(Mac.NSViewWidthSizable | Mac.NSViewHeightSizable)
         self.window.setContentView_(self.web)
         self.window.makeFirstResponder_(self.web)
@@ -98,20 +103,32 @@ class FoldmailDelegate(NSObject):
 
     def windowWillClose_(self, notification):
         self.service.reader.device.visible = False
+        self.service.transfer.hide()
 
     def windowDidMiniaturize_(self, notification):
         self.service.reader.device.visible = False
+        self.service.transfer.hide()
 
     def windowDidDeminiaturize_(self, notification):
         self.service.reader.device.visible = True
 
     def applicationDidHide_(self, notification):
         self.service.reader.device.visible = False
+        self.service.transfer.hide()
 
     def applicationDidUnhide_(self, notification):
         self.service.reader.device.visible = self.window.isVisible() and not self.window.isMiniaturized()
 
+    @objc.typedSelector(b"v@:@")
+    def screenLocked_(self, notification):
+        self.service.transfer.screen_locked(True)
+
+    @objc.typedSelector(b"v@:@")
+    def screenUnlocked_(self, notification):
+        self.service.transfer.screen_locked(False)
+
     def applicationWillTerminate_(self, notification):
+        NSDistributedNotificationCenter.defaultCenter().removeObserver_(self)
         self.service.close()
         self.web.configuration().userContentController().removeScriptMessageHandlerForName_("foldmail")
 
@@ -185,6 +202,18 @@ class FoldmailDelegate(NSObject):
             self.service.cancel_login.set()
             self.alert("无法打开系统浏览器，请检查默认浏览器设置。")
 
+    def webView_runOpenPanelWithParameters_initiatedByFrame_completionHandler_(self, web, params, frame, done):
+        url = frame.request().URL()
+        if not url or not trusted_page(frame.isMainFrame(), str(url.absoluteString())):
+            done(None)
+            return
+        panel = Mac.NSOpenPanel.openPanel()
+        panel.setCanChooseDirectories_(False)
+        panel.setAllowsMultipleSelection_(False)
+        panel.setAllowedFileTypes_(["png", "jpg", "jpeg"])
+        panel.beginSheetModalForWindow_completionHandler_(
+            self.window, lambda result: done(panel.URLs() if result == Mac.NSModalResponseOK else None))
+
     @objc.typedSelector(b"v@:@@")
     def userContentController_didReceiveScriptMessage_(self, controller, message):
         frame = message.frameInfo()
@@ -222,7 +251,7 @@ class FoldmailDelegate(NSObject):
             error = str(exc)
         except Exception:
             error = "操作未完成，请检查邮箱设置和网络连接。"
-        AppHelper.callAfter(self.respond, key, result, error, method == "oauth")
+        AppHelper.callAfter(self.respond, key, result, error, method in ("oauth", "transferLogin"))
 
     @objc.python_method
     def respond(self, key, result, error, activate):

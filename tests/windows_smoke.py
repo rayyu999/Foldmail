@@ -83,6 +83,7 @@ providers.fetch_inbox = simulated_inbox
 providers.send_mail = providers.urlopen = disabled
 providers.exchange = simulated_exchange
 os.startfile = simulate_browser
+desktop_letter.install_transfer_receiver()
 from desktop import update_service, updates
 from unittest.mock import Mock
 test_file = "Foldmail-10.0.0-Windows-x64-Setup.exe"

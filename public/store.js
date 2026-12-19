@@ -318,6 +318,16 @@
     void syncOne(account);
   }
 
+  // 导入和重试会重复返回之前已成功的账号。只为新增账号收一次信，保留本机缓存和标记。
+  function addTransferred(accounts) {
+    if (!desktop || current !== live) return;
+    for (const account of accounts) {
+      if (!live.accounts.some(a => a.id === account.id || a.email.toLowerCase() === account.email.toLowerCase())) {
+        connected(account);
+      }
+    }
+  }
+
   async function connect(provider, email, password, remember = false, reconnectId) {
     const { account } = await api("connect", { provider, email, password, remember, reconnectId });
     connected(account);
@@ -341,7 +351,7 @@
 
   window.Foldmail = {
     snapshot, init, subscribe, refresh, loadMore, retry, patch, send, toast, disconnect, connect, authorize, showDemo, addSample,
-    setAutoReceive, reloadConfiguration,
+    setAutoReceive, reloadConfiguration, addTransferred,
     settings: () => ({ hosted, desktop, available, oauth, autoReceive, real: [...live.accounts], sample: [...sample.accounts] }),
   };
 })();

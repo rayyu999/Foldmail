@@ -434,7 +434,18 @@
     status.tabIndex = -1;
     actions = node("div", "update-actions");
     const panel = node("div", "panel");
-    panel.append(identity, group);
+    panel.append(identity);
+    if (box.openTransfer && box.settings().available && !box.snapshot().demo) {
+      const transfer = button("迁移邮箱", () => {
+        dialog.close();
+        box.openTransfer();
+      }, "transfer-entry");
+      transfer.id = "transferBtn";
+      transfer.prepend(window.lucide.createElement(window.lucide.QrCode));
+      transfer.append(window.lucide.createElement(window.lucide.ChevronRight));
+      panel.append(transfer);
+    }
+    panel.append(group);
     panel.append(imagesGroup());
     panel.append(status, actions);
     dialog.append(head, panel);

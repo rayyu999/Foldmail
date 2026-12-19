@@ -5,14 +5,15 @@ import re
 
 import app
 import providers
-from desktop import updates
+from desktop import transfer_transport, updates
 from desktop.service import DesktopService
+from desktop.transfer import Transfer
 
 RECORD = re.compile(r"[A-Za-z0-9_-]{22}")
 METHODS = {"session", "cached", "connect", "inbox", "send", "patch", "disconnect",
            "mailContent", "mailImage", "closeMailContent", "imageSettings", "setImageSettings",
            "autoReceive", "external", "openMailLink", "oauth", "updateSettings",
-           "setUpdateChannel", "checkUpdates", "downloadUpdate", "openReleases", "installUpdate"}
+           "setUpdateChannel", "checkUpdates", "downloadUpdate", "openReleases", "installUpdate"} | Transfer.METHODS
 
 
 class PhoneStorage:
@@ -157,7 +158,31 @@ class AndroidBridge:
             lock.release()
         return {"status": "unavailable"}
 
-    def reply(self, raw):
+    def hide(self):
+        self.service.transfer.hide()
+
+    def screen_off(self):
+        # New requests must pass Device.transferVisible(), including the keyguard check.
+        self.service.transfer.close()
+
+    def transfer_scan(self, data, scanned):
+        # Only the native callback can supply a result. Never echo arbitrary QR text to the page.
+        app.require(data.keys() == {"source"} and data["source"] in ("camera", "image"))
+        app.require(not self.service.closed.is_set() and self.device.transferVisible(), "请在应用前台重新扫码。")
+        if scanned == "denied":
+            raise app.RequestError("未授予相机权限，请选择本机二维码图片。")
+        if scanned == "unavailable":
+            raise app.RequestError("相机不可用，请选择本机二维码图片。")
+        if scanned == "cancelled":
+            raise app.RequestError("已取消扫码。")
+        invalid = "未识别到 Foldmail 邀请。请重试或选择清晰、完整的二维码图片。"
+        try:
+            transfer_transport.parse_invitation(scanned)
+        except transfer_transport.TransportError:
+            raise app.RequestError(invalid) from None
+        return {"invitation": scanned}
+
+    def reply(self, raw, scanned=None):
         if not isinstance(raw, str) or len(raw) > 512 * 1024:
             return None
         try:
@@ -171,12 +196,17 @@ class AndroidBridge:
 
         result = error = None
         try:
-            if method == "badge":
+            app.require(scanned is None or method == "transferScan")
+            if method == "transferScan":
+                result = self.transfer_scan(data, scanned)
+            elif method == "badge":
                 result = {}
             elif method == "installUpdate":
                 result = self.install_update(data)
             else:
                 app.require(method in METHODS)
+                if method in Transfer.METHODS and method not in ("transferCancel", "transferCancelLogin", "transferStatus"):
+                    app.require(self.device.transferVisible(), "请在应用前台继续迁移。")
                 result = self.service.request(method, data)
                 if method in ("updateSettings", "setUpdateChannel"):
                     name = self.device.pendingUpdate()

@@ -145,6 +145,7 @@ function bridge(preset) {
     const settle = (result, error) => { if (exclusive && !locked) state.updates.busy = false; receive(id, result, error); };
     Promise.resolve().then(() => {
       if (locked) throw new Error('正在检查或下载更新，请稍候。');
+      if (state.transfer?.[method]) return state.transfer[method](data);
       if (!methods[method]) throw new Error('未模拟的桥接方法：' + method);
       return methods[method](data);
     }).then(result => state.updates.gate ? state.updates.gate.then(() => result) : result)
@@ -179,6 +180,7 @@ function bridge(preset) {
     // A plain browser page has no native bridge, so it offers no update entry at all.
     assert.ok(await page.locator('#settingsBtn').isHidden());
     assert.ok(await page.locator('#welcomeSettings').isHidden());
+    assert.equal(await page.evaluate(() => typeof window.Foldmail.openTransfer), 'undefined');
     assert.equal(await page.evaluate(() => typeof window.foldmailMenu), 'undefined');
     const art = await page.locator('.mail-art img').boundingBox();
     assert.ok(Math.abs(art.width / art.height - 2.35) < 0.04);
@@ -1391,6 +1393,7 @@ function bridge(preset) {
     const noMacCopy = async (locator) => {
       assert.doesNotMatch(await locator.innerText(), /Mac|钥匙串|Foldmail\.app/);
     };
+    await require('./transfer-browser.cjs')({ openDesktop, openWindows, openPhone });
 
     {
       const { page: app, pageErrors, outside, calls } = await openWindows();

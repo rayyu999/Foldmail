@@ -14,6 +14,7 @@ def schedule():
     from desktop import main
     import providers
 
+    desktop_letter.install_transfer_receiver()
     application = NSApplication.sharedApplication()
     marker = Path(os.environ["FOLDMAIL_SMOKE_RESULT"])
     main.SUPPORT = marker.parent / "TestSupport"

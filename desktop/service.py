@@ -1,4 +1,5 @@
-"""In-process mailbox API. Only an active OAuth flow binds a loopback port."""
+"""In-process mailbox API. OAuth and explicit LAN transfers use separate listeners."""
+from contextlib import contextmanager
 import secrets
 import threading
 import time
@@ -11,6 +12,7 @@ import app
 import providers
 from desktop.mailbox import Mailboxes
 from desktop.update_service import UpdateService
+from desktop.transfer import Transfer
 from mail_content import MAX_LINK_CHARS, contains_link
 from mail_reader import Reader
 
@@ -105,6 +107,7 @@ class DesktopService:
         self.port = port
         self.login_lock = threading.Lock()
         self.cancel_login = threading.Event()
+        self.authorization_cancel = self.cancel_login
         self.device_cancelled = cancelled
         self.closed = threading.Event()
         self.android = platform == "android"
@@ -113,12 +116,13 @@ class DesktopService:
                                  self.android_google.refresh if self.android_google else None, rich_mail=True)
         self.preferences = preferences
         self.reader = Reader(self, reader_device if reader_device is not None else DesktopImages(preferences))
+        self.transfer = Transfer(self, reader_device if self.android else None)
         self.config = config
         self.config_keys = set()
         self.updates = UpdateService(platform, preferences, open_url, save_update, self.closed.is_set)
 
     def login_cancelled(self):
-        return (self.closed.is_set() or self.cancel_login.is_set()
+        return (self.closed.is_set() or self.authorization_cancel.is_set()
                 or (self.device_cancelled is not None and self.device_cancelled()))
 
     def oauth_options(self):
@@ -156,6 +160,11 @@ class DesktopService:
         if method == "cancelLogin":
             self.cancel_login.set()
             return {}
+        if method in Transfer.METHODS:
+            # A cancel must signal the worker even if a mailbox is persisting its inbox.
+            if method in ("transferInfo", "transferStart"):
+                self.session.load()
+            return self.transfer.request(method, data)
         self.session.load()
         if method == "reloadConfiguration":
             return self.reload_configuration()
@@ -189,26 +198,16 @@ class DesktopService:
             return {}
         if method == "oauth":
             provider = app.text(data, "provider", 20)
-            app.require(self.oauth_options().get(provider), "此邮箱的官方登录不可用。")
-            app.require(self.login_lock.acquire(blocking=False), "请先完成或取消上一次登录。")
-            try:
-                self.cancel_login.clear()
-                app.require(not self.login_cancelled(), "已取消授权。")
-                if provider == "gmail" and self.android:
-                    email = ""
-                    if data.get("reconnectId"):
-                        with self.session.lock:
-                            old = self.session.accounts.get(app.text(data, "reconnectId", 128))
-                            app.require(old and old.profile["provider"] == "gmail", "原邮箱已断开。")
-                            email = old.profile["email"]
-                    profile = self.android_google.login(email)
-                else:
-                    profile = self.login(provider)
+            email = ""
+            if self.android and provider == "gmail" and data.get("reconnectId"):
+                with self.session.lock:
+                    old = self.session.accounts.get(app.text(data, "reconnectId", 128))
+                    app.require(old and old.profile["provider"] == "gmail", "原邮箱已断开。")
+                    email = old.profile["email"]
+            with self.authorization(provider, email) as profile:
                 with self.session.lock:
                     app.require(not self.login_cancelled(), "已取消授权。")
                     return self._connect(profile, data)
-            finally:
-                self.login_lock.release()
         if method == "connect":
             return self._connect(app.password_profile(data), data)
         app.require(method in ("disconnect", "inbox", "send", "patch", "cached"))
@@ -226,6 +225,26 @@ class DesktopService:
         result = self.session.connect(profile, data)
         self._drop_stale_reader()
         return result
+
+    @contextmanager
+    def authorization(self, provider, email, cancelled=None):
+        """Keep the login slot until the caller checks identity and commits the account."""
+        app.require(self.oauth_options().get(provider), "此邮箱的官方登录不可用。")
+        app.require(self.login_lock.acquire(blocking=False), "请先完成或取消上一次登录。")
+        try:
+            if cancelled is None:
+                self.cancel_login.clear()
+            self.authorization_cancel = cancelled if cancelled is not None else self.cancel_login
+            app.require(not self.login_cancelled(), "已取消授权。")
+            if provider == "gmail" and self.android:
+                profile = self.android_google.login(email)
+            else:
+                profile = self.login(provider)
+            app.require(not self.login_cancelled(), "已取消授权。")
+            yield profile
+        finally:
+            self.authorization_cancel = self.cancel_login
+            self.login_lock.release()
 
     def login(self, provider):
         builtin = provider == "gmail" and not providers.configured("gmail")
@@ -259,6 +278,7 @@ class DesktopService:
     def close(self):
         self.closed.set()
         self.cancel_login.set()
+        self.transfer.close()
         with self.session.lock:
             self.reader.close()
             self.session.accounts.clear()

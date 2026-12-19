@@ -90,6 +90,34 @@ def disconnect_network():
     providers.fetch_inbox = offline
 
 
+def install_transfer(invitation):
+    """Keep the Android scanner and session real. Substitute the other device before any socket opens."""
+    from desktop import transfer
+    previous = transfer.Transport
+    closed = threading.Event()
+
+    class Peer:
+        def __init__(self, device):
+            assert device is not None
+
+        def join(self, value, direction):
+            assert value == invitation and direction == "receive"
+            return "001234"
+
+        def check(self):
+            assert not closed.is_set()
+
+        def close(self):
+            closed.set()
+
+    def restore():
+        transfer.Transport = previous
+        return closed.wait(3)
+
+    transfer.Transport = Peer
+    return restore
+
+
 def install_update(path):
     """Simulate GitHub only. The APK, WebView, storage and installer are real."""
     from desktop import updates

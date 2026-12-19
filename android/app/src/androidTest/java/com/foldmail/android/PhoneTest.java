@@ -54,7 +54,7 @@ import static org.junit.Assert.*;
 
 @RunWith(AndroidJUnit4.class)
 public class PhoneTest {
-    private String js(ActivityScenario<MainActivity> screen, String expression) throws Exception {
+    static String js(ActivityScenario<MainActivity> screen, String expression) throws Exception {
         ArrayBlockingQueue<String> result = new ArrayBlockingQueue<>(1);
         screen.onActivity(activity -> {
             WebView web = activity.web;
@@ -64,7 +64,7 @@ public class PhoneTest {
         return result.poll(5, TimeUnit.SECONDS);
     }
 
-    private void await(ActivityScenario<MainActivity> screen, String check) throws Exception {
+    static void await(ActivityScenario<MainActivity> screen, String check) throws Exception {
         long end = SystemClock.elapsedRealtime() + 30000;
         do {
             if ("true".equals(js(screen, "!!(" + check + ")"))) return;
@@ -403,7 +403,7 @@ public class PhoneTest {
                 assertEquals("true", js(screen, remote + ".src.startsWith('data:image/jpeg;base64,')"));
                 assertEquals("true", js(screen, "Foldmail.snapshot().messages[0].body === 'Hello'"));
                 UiAutomation ui = InstrumentationRegistry.getInstrumentation().getUiAutomation();
-                clearLauncherDialog(ui);
+                clearEmulatorDialog(ui);
                 try (InputStream capture = new android.os.ParcelFileDescriptor.AutoCloseInputStream(
                         ui.executeShellCommand("screencap -p /sdcard/foldmail-remote-image.png"))) {
                     assertEquals(-1, capture.read());
@@ -654,19 +654,21 @@ public class PhoneTest {
         }
     }
 
-    // A cold CI emulator can leave Pixel Launcher's ANR over every activity.
-    // Never dismiss errors from Foldmail, the installer, or any other package.
-    private void clearLauncherDialog(UiAutomation automation) {
+    // The cold API 35 emulator can place an unrelated system-app ANR above runtime permissions.
+    // Match only the two observed titles. Never dismiss Foldmail, installer or other errors.
+    static void clearEmulatorDialog(UiAutomation automation) {
+        if (!"ranchu".equals(Build.HARDWARE) && !"goldfish".equals(Build.HARDWARE)) return;
         AccessibilityNodeInfo root = automation.getRootInActiveWindow();
         if (root == null || !"android".equals(String.valueOf(root.getPackageName()))) return;
-        for (AccessibilityNodeInfo title : root.findAccessibilityNodeInfosByText("Pixel Launcher")) {
+        for (AccessibilityNodeInfo title : root.findAccessibilityNodeInfosByText("responding")) {
             String message = String.valueOf(title.getText()).replace('’', '\'');
-            if (!"Pixel Launcher isn't responding".equals(message)) continue;
+            if (!"Pixel Launcher isn't responding".equals(message)
+                    && !"Messages isn't responding".equals(message)) continue;
             for (AccessibilityNodeInfo button : root.findAccessibilityNodeInfosByText("Close app")) {
                 if (!"Close app".equals(String.valueOf(button.getText()))) continue;
                 while (button != null && !button.isClickable()) button = button.getParent();
                 if (button != null && button.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                    android.util.Log.i("FoldmailTest", "Closed unresponsive Pixel Launcher on CI emulator");
+                    android.util.Log.i("FoldmailTest", "Dismissed known emulator dialog: " + message);
                     SystemClock.sleep(500);
                 }
                 return;
@@ -716,7 +718,7 @@ public class PhoneTest {
                 String active = "";
                 boolean confirmed = false;
                 while (SystemClock.elapsedRealtime() < deadline) {
-                    clearLauncherDialog(automation);
+                    clearEmulatorDialog(automation);
                     AccessibilityNodeInfo root = automation.getRootInActiveWindow();
                     if (root != null) {
                         active = String.valueOf(root.getPackageName());

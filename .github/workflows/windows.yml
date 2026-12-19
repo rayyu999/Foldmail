@@ -1,7 +1,7 @@
 name: Windows installer
 on:
   push:
-    branches: [main, 'feat/gmail-sign-in', 'feat/check-updates', 'feat/windows-desktop', 'release/*']
+    branches: [main, 'feat/qr-account-transfer', 'feat/gmail-sign-in', 'feat/check-updates', 'feat/windows-desktop', 'release/*']
   pull_request:
   workflow_dispatch:
 permissions:
@@ -28,6 +28,9 @@ jobs:
           python -m unittest discover -s tests -p test_desktop.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p test_providers.py
+      - run: 'python -m pip install --only-binary=:all: cryptography==51.0.1'
+      - name: Verify mailbox transfer and native network interfaces
+        run: python -m unittest discover -s tests -p 'test_transfer*.py'
       - name: Check native image route and socket binding
         run: python -m unittest discover -s tests -p test_image_network.py
       - name: Build current-user installer
