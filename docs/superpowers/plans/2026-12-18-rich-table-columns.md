@@ -22,3 +22,4 @@
 - 没有输入用户的原始邮件。本次保留测试分支和现有 0.3.5 正式版。
 - 表格修复与 Windows 更新下载修复随 [v0.3.6-beta.1 预发布版](https://github.com/rayyu999/Foldmail/releases/tag/v0.3.6-beta.1) 发布，对应提交 `b07ffd6`。预发布版不替换 0.3.5 正式版。Mac（构建号 11）、Windows（0.3.6.0）和 Android（版本代码 30410）包内均包含表格修复。
 - 表格修复继续包含在 [v0.3.6-beta.2 预发布版](https://github.com/rayyu999/Foldmail/releases/tag/v0.3.6-beta.2) 中（合并迁移邮箱功能，版本提交 `4b3b85e`）。[Foldmail checks](https://github.com/rayyu999/Foldmail/actions/runs/50434562141) 的 Chromium 和原生 WebView 表头行数检查通过，Mac（构建号 12）、Windows（0.3.6.0）和 Android（版本代码 30411）包内均包含表格修复。
+- 表格修复继续包含在 [v0.3.6-beta.3 预发布版](https://github.com/rayyu999/Foldmail/releases/tag/v0.3.6-beta.3) 中（提交 `8e790d7`）。Chromium 与原生 WebView 表头行数检查通过，Mac（构建号 13）、Windows（0.3.6.0）和 Android（版本代码 30412）包内均包含表格修复。
