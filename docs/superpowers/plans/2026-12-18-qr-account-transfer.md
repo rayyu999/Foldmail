@@ -94,3 +94,4 @@
 - 公开下载与旧客户端：0.3.5 和 0.3.6-beta.1 的三端客户端在预发布渠道均看到 v0.3.6-beta.2 并可匿名下载全部附件，下载文件与发布包逐字节一致且通过 [SHA-256 校验](https://github.com/rayyu999/Foldmail/releases/download/v0.3.6-beta.2/SHA256SUMS.txt)；正式渠道仍返回 v0.3.5 且无更新。
 - 实测范围不变：未连接真实邮箱，未在实体手机与另一台电脑之间实测局域网互通、摄像头取景、网络漫游或特定 VPN。
 - 一次性迁移邮箱继续包含在 [v0.3.6-beta.3 预发布版](https://github.com/rayyu999/Foldmail/releases/tag/v0.3.6-beta.3) 中（版本提交 `a789544`，最终提交 `8e790d7`），迁移代码未改。Android 签名版本代码 30412，Mac 构建号 13，Windows 安装器 0.3.6.0；[Android APK](https://github.com/rayyu999/Foldmail/actions/runs/50441906535) 首次运行因模拟器媒体库重复插入失败，同一提交重跑通过。
+- 一次性迁移邮箱继续包含在 [v0.3.6-beta.4 预发布版](https://github.com/rayyu999/Foldmail/releases/tag/v0.3.6-beta.4) 中（提交 `ea88d46`），迁移传输、界面和局域网限制未改。Android 签名版本代码 30413，Mac 构建号 14，Windows 安装器 0.3.6.0；[Android APK](https://github.com/rayyu999/Foldmail/actions/runs/50446446889) 验证 30412→30413 覆盖安装。迁移仍只支持同一局域网直连，不使用云端中转。
