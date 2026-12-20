@@ -187,6 +187,20 @@ function bridge(preset) {
     await page.locator('#search').fill('产品评审');
     assert.equal(await rows.count(), 1);
     await rows.first().click();
+    await page.locator('#tForward').click();
+    assert.equal(await page.locator('#composeTitle').innerText(), '转发');
+    assert.equal(await page.locator('#cFrom').inputValue(), 'd2');
+    assert.equal(await page.locator('#cTo').inputValue(), '');
+    assert.equal(await page.locator('#cSubject').inputValue(), '转发：下周的产品评审，时间确认一下');
+    assert.match(await page.locator('#cBody').inputValue(),
+      /—— 转发邮件 ——\n发件人：陈一宁 <yining@studio\.example>\n日期：.+\n收件人：yu\.lin@outlook\.com\n主题：下周的产品评审，时间确认一下\n\n林屿，下午好/);
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'cTo');
+    await page.locator('#cCancel').click();
+    await page.locator('#forwardBtn').click();
+    assert.equal(await page.locator('#composeTitle').innerText(), '转发');
+    await page.locator('#cTo').fill('friend@example.com');
+    await page.locator('#cSend').click();
+    await page.locator('#compose').waitFor({ state: 'hidden' });
     await page.locator('#tReply').click();
     assert.equal(await page.locator('#cFrom').inputValue(), 'd2');
     assert.equal(await page.locator('#cTo').inputValue(), 'yining@studio.example');
@@ -195,6 +209,7 @@ function bridge(preset) {
     await page.locator('#compose').waitFor({ state: 'hidden' });
     await page.locator('#search').fill('');
     await page.locator('[data-view="sent"]').click();
+    assert.match(await page.locator('#rows').innerText(), /转发：下周的产品评审，时间确认一下/);
     assert.match(await page.locator('#mail').innerText(), /收到。周二见！/);
     await page.locator('[data-view="inbox"]').click();
     const count = await rows.count();
@@ -208,6 +223,8 @@ function bridge(preset) {
     assert.equal(await page.locator('#accounts li').count(), 4);
     await page.setViewportSize({ width: 375, height: 740 });
     await rows.first().click();
+    const forwardBox = await page.locator('#tForward').boundingBox();
+    assert.ok(forwardBox && forwardBox.x >= 0 && forwardBox.x + forwardBox.width <= 375);
     await page.locator('#backBtn').click();
     assert.ok(await rows.first().isVisible());
     assert.deepEqual(errors, []);

@@ -725,6 +725,8 @@ ul { list-style: none; }
 }
 
 .mail-foot {
+  display: flex;
+  gap: 8px;
   margin-top: 28px;
   padding-top: 20px;
   border-top: 1px solid var(--line-soft);

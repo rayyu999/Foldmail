@@ -662,6 +662,27 @@
     });
   }
 
+  function forward() {
+    const m = current();
+    if (!m) return;
+    const sender = m.fromEmail && m.fromName && m.fromName.toLowerCase() !== m.fromEmail.toLowerCase()
+      ? m.fromName + ' <' + m.fromEmail + '>' : m.fromEmail || m.fromName || '（未知发件人）';
+    const header = [
+      '—— 转发邮件 ——',
+      '发件人：' + sender,
+      '日期：' + (fmtFull(m.date) || '未知时间'),
+      '收件人：' + (m.to || '未显示'),
+      '主题：' + (m.subject || '（无主题）')
+    ].join('\n');
+    openCompose({
+      title: '转发',
+      accountId: m.accountId,
+      to: '',
+      subject: /^转发[:：]/.test(m.subject || '') ? m.subject : '转发：' + (m.subject || ''),
+      body: '\n\n' + header + '\n\n' + body.text(m)
+    });
+  }
+
   // ───────── 事件 ─────────
 
   if (!F || typeof F.snapshot !== 'function') {
@@ -777,6 +798,8 @@
   $('tArchive').addEventListener('click', toggleArchive);
   $('tReply').addEventListener('click', reply);
   $('replyBtn').addEventListener('click', reply);
+  $('tForward').addEventListener('click', forward);
+  $('forwardBtn').addEventListener('click', forward);
 
   $('undoBtn').addEventListener('click', () => {
     const target = undoTarget;

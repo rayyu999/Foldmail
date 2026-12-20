@@ -23,6 +23,17 @@ window.checkDesktopLetter = async function (offline) {
     throw Error('lost nowrap attribute');
   if (getComputedStyle(content().querySelector('.headline')).color !== 'rgb(20, 83, 45)' ||
       content().querySelectorAll('img').length !== 2) throw Error('sender layout');
+  const original = Foldmail.snapshot().messages[0];
+  document.querySelector('#tForward').click();
+  await wait(() => document.querySelector('#compose')?.open && document.querySelector('#composeTitle').textContent === '转发',
+    'forward compose');
+  const forwardFields = ['#cFrom', '#cTo', '#cSubject', '#cBody'].map(selector => document.querySelector(selector).value);
+  if (forwardFields[0] !== original.accountId || forwardFields[1] !== '' ||
+      forwardFields[2] !== '转发：' + original.subject ||
+      !forwardFields[3].includes('发件人：' + original.fromName + ' <' + original.fromEmail + '>') ||
+      !forwardFields[3].includes(original.body)) throw Error('forward prefill');
+  document.querySelector('#cCancel').click();
+  await wait(() => !document.querySelector('#compose').open, 'forward close');
   if (offline) {
     await wait(() => !content().querySelector('.fm-bar').hidden, 'blocked by saved setting');
     if (image('公开样图').hasAttribute('src') || content().querySelector('.fm-bar button').hidden)
