@@ -100,22 +100,22 @@ keytool -genkeypair -noprompt -keystore "$RUNNER_TEMP/smoke.p12" -storetype PKCS
 "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$RUNNER_TEMP/smoke.p12" \
     --ks-key-alias smoke --ks-pass pass:android --key-pass pass:android \
     --out "$RUNNER_TEMP/phone.apk" app/build/outputs/apk/release/app-release-unsigned.apk
-if [[ "${GITHUB_REF_NAME:-}" == release/v0.3.6-beta.4 ]]; then
+if [[ "${GITHUB_REF_NAME:-}" == release/v0.3.6-beta.5 ]]; then
     # Exercise a real in-place upgrade using a disposable key for BOTH builds.
     # Release signing stays offline. Pin the old public APK to its published digest.
     curl --fail --location --retry 3 --max-time 90 --proto '=https' \
-        'https://github.com/rayyu999/Foldmail/releases/download/v0.3.6-beta.3/Foldmail-0.3.6-beta.3-Android.apk' \
+        'https://github.com/rayyu999/Foldmail/releases/download/v0.3.6-beta.4/Foldmail-0.3.6-beta.4-Android.apk' \
         -o "$RUNNER_TEMP/old.apk"
-    echo "9ab93e9c87642ddcf9a831d1c605d489eab00c25aaa3e9847d96899331a26d70  $RUNNER_TEMP/old.apk" | sha256sum -c -
+    echo "b3930c46a27196de6d5143afb35942123ea84d9ef82920f1e743b14d2d1d8d7d  $RUNNER_TEMP/old.apk" | sha256sum -c -
     "$tools/apksigner" sign --ks "$RUNNER_TEMP/smoke.p12" --ks-key-alias smoke \
         --ks-pass pass:android --key-pass pass:android --v4-signing-enabled false \
         --out "$RUNNER_TEMP/previous.apk" "$RUNNER_TEMP/old.apk"
     adb install "$RUNNER_TEMP/previous.apk"
     adb shell dumpsys package com.foldmail.android > "$RUNNER_TEMP/before.txt"
-    grep -F 'versionCode=30412 ' "$RUNNER_TEMP/before.txt"
+    grep -F 'versionCode=30413 ' "$RUNNER_TEMP/before.txt"
     adb install -r "$RUNNER_TEMP/phone.apk"
     adb shell dumpsys package com.foldmail.android > "$RUNNER_TEMP/after.txt"
-    grep -F 'versionCode=30413 ' "$RUNNER_TEMP/after.txt"
+    grep -F 'versionCode=30414 ' "$RUNNER_TEMP/after.txt"
 else
     adb install "$RUNNER_TEMP/phone.apk"
 fi
