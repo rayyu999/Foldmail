@@ -933,6 +933,8 @@ ul { list-style: none; }
 
   .back-btn { display: inline-flex; }
   .toolbar { padding: 0 8px; }
+  .tool-btn { padding: 0 8px; }
+  .tool-btn span { display: none; }
   .reader-inner { padding: 0 18px 48px; }
   .mail-subject { margin-top: 20px; font-size: 22px; }
   .mail-meta { grid-template-columns: 44px minmax(0, 1fr); }
@@ -1000,7 +1002,7 @@ ul { list-style: none; }
 .is-android { --font: Roboto, "Noto Sans CJK SC", sans-serif; }
 .is-android body { overscroll-behavior: none; -webkit-tap-highlight-color: transparent; }
 .is-android :is(.icon-btn, .back-btn, .tool-btn, .nav-row, .btn, .fm-head .fm-round) { min-height: 44px; }
-.is-android :is(.icon-btn, .fm-head .fm-round) { min-width: 44px; }
+.is-android :is(.icon-btn, .tool-btn, .fm-head .fm-round) { min-width: 44px; }
 .is-android .welcome { padding: 28px 20px; }
 .is-android .welcome-mark { width: 52px; height: 52px; margin-bottom: 10px; }
 .is-android .welcome-providers { margin-top: 20px; }
