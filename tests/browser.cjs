@@ -586,6 +586,13 @@ function bridge(preset) {
       assert.ok(await app.locator('#chip').isHidden());
       assert.equal(await app.locator('#rows .row.is-unread').count(), 2);
       assert.deepEqual((await calls()).filter(c => ['mailContent', 'patch'].includes(c.method)), []);
+      assert.ok(await app.locator('#mail').isHidden());
+      assert.ok(await app.locator('#readerEmpty').isVisible());
+      assert.equal(await app.locator('#rows .row-main[tabindex="0"]').count(), 1);
+      await app.evaluate(() => window.dispatchEvent(new Event('foldmailInboxChanged')));
+      assert.equal(await app.locator('#mail .mail-body').count(), 0);
+      await app.locator('#rows .row-main').first().click();
+      assert.ok(await app.locator('#mail').isVisible());
       assert.deepEqual(pageErrors, []);
       await app.close();
     }

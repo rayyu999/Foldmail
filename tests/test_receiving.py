@@ -313,3 +313,30 @@ class ReceivingTests(unittest.TestCase):
         self.inbox(key, page("3", warning="offline"))
         self.inbox(key, page("3", "2", "1"))
         self.assertEqual(self.notifications, [1, 1])
+
+    def test_replanning_background_keeps_foreground_notification(self):
+        self.configure()
+        key = self.connect()
+        self.inbox(key, page("1"))
+
+        def reschedule(*args, **kwargs):
+            self.configure(interval=60)
+            return page("2")
+
+        with patch.object(providers, "fetch_inbox", side_effect=reschedule):
+            self.req("inbox", {"accountId": key})
+        self.assertEqual(self.notifications, [1])
+
+    def test_disconnect_during_final_job_check_suppresses_notification(self):
+        self.configure()
+        key = self.connect()
+        self.inbox(key, page("1"))
+
+        def check():
+            if self.changed.called and key in self.service.session.accounts:
+                self.req("disconnect", {"accountId": key})
+            return True
+
+        with patch.object(providers, "fetch_inbox", return_value=page("2")):
+            self.assertEqual(self.receiving.poll(allowed=check), 0)
+        self.assertFalse(self.notifications)

@@ -56,6 +56,43 @@ public class ReceivingTest {
         assertEquals(TimeUnit.MINUTES.toMillis(minutes), job.getIntervalMillis());
     }
 
+    @Test public void disablingBeforeExitIsNotQueuedBehindInboxRequests() throws Exception {
+        CountDownLatch busy = new CountDownLatch(6);
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch writesDone = new CountDownLatch(1);
+        try {
+            try (ActivityScenario<MainActivity> screen = ActivityScenario.launch(MainActivity.class)) {
+                await(screen, "window.Foldmail?.snapshot().welcome");
+                save(screen, true, 30, false);
+                assertScheduled(30);
+                screen.onActivity(activity -> {
+                    for (int i = 0; i < 6; i++) {
+                        MailSession.attach(activity).dispatch("inbox", () -> {
+                            busy.countDown();
+                            try {
+                                release.await(30, TimeUnit.SECONDS);
+                            } catch (InterruptedException ex) {
+                                Thread.currentThread().interrupt();
+                            }
+                        });
+                    }
+                });
+                assertTrue(busy.await(10, TimeUnit.SECONDS));
+                js(screen, "foldmailRequest('setReceiveSettings',{background:false,interval:30,notifications:false});"
+                        + "foldmailRequest('session').then(()=>window.requestQueued=true)");
+                await(screen, "window.requestQueued");
+                screen.onActivity(activity -> MailSession.attach(activity).finishAfterWrites(writesDone::countDown));
+                assertTrue(writesDone.await(5, TimeUnit.SECONDS));
+            }
+            assertNull(scheduler.getPendingJob(MailJob.ID));
+            assertFalse(new JSONObject(new Device(context).receiveSettings()).getBoolean("background"));
+        } finally {
+            release.countDown();
+            scheduler.cancel(MailJob.ID);
+            new Device(context).setReceiveSettings(null);
+        }
+    }
+
     @Test public void persistedJobFollowsSettingsEvenWhenNotificationPermissionIsDenied() throws Exception {
         try (ActivityScenario<MainActivity> screen = ActivityScenario.launch(MainActivity.class)) {
             await(screen, "window.Foldmail?.snapshot().welcome");
