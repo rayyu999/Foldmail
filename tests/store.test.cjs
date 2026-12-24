@@ -198,7 +198,7 @@ function categoryClient() {
 test("automatic categories classify sample mail and leave personal mail unlabelled", () => {
   const ctx = categoryClient();
   const categories = ctx.FoldmailCategories;
-  assert.deepEqual(categories.list.map(c => c.id), ["notice", "news", "bill", "social", "promo"]);
+  assert.deepEqual(Array.from(categories.list, c => c.id), ["notice", "news", "bill", "social", "promo"]);
   const kind = m => categories.classify(m)?.id || null;
   const find = text => ctx.FoldmailSample.messages.find(m => m.subject.includes(text));
   assert.equal(kind(find("沿着海岸线")), "news");
