@@ -134,13 +134,17 @@ class Mailbox:
                 box.cache_reader(mid, source)
         return box
 
-    def _arrivals(self, latest, source):
+    def _arrivals(self, latest, incoming):
         # A refresh may fill the bottom of a page after deletions. Compare IMAP
         # UIDs within their epoch, or the UTC dates returned by the API providers.
+        source = getattr(incoming, "source", "")
+        received = getattr(incoming, "received", None)
         reset = bool(self.progress.source and source and source != self.progress.source)
         imap = source.startswith("imap:")
 
         def position(mid, item):
+            if received is not None:
+                return received.get(mid, "")
             if not imap:
                 return item.get("date", "")
             uid = mid.rsplit(":", 1)[-1]
@@ -161,7 +165,10 @@ class Mailbox:
                     and item["unread"] and (current > self.newest if imap else current >= self.newest)):
                 arrivals.append(mid)
             newest = max(newest, current)
-        self.newest = newest
+        # Don't advance past an undelivered detail. A retry may return a new
+        # message between the previous boundary and this incomplete page.
+        if not getattr(incoming, "warning", ""):
+            self.newest = newest
         self.recent_ids = list(dict.fromkeys([*latest, *self.recent_ids]))[:4 * app.PAGE_SIZE]
         return arrivals
 
@@ -174,8 +181,8 @@ class Mailbox:
         # A failed detail leaves a gap even on the final page. Keep the original
         # cursor, head and last successful refresh until that page is complete.
         warning = getattr(incoming, "warning", "")
-        if not more and not warning:
-            ids = self._arrivals(latest, getattr(incoming, "source", ""))
+        if not more and (not warning or self.last_sync):
+            ids = self._arrivals(latest, incoming)
             if arrivals is not None:
                 arrivals.extend(ids)
         partial = bool(warning) or self.progress.accept(incoming, more)

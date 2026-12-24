@@ -236,8 +236,7 @@
         : await request("receiveSettings", {});
     } catch (error) {
       state.receiving = change ? previous : null;
-      state.receiveError = (change ? "保存收信设置失败：" : "读取收信设置失败：") +
-        (error?.message || "请重新打开设置后重试。");
+      state.receiveError = error?.message || (change ? "无法保存收信设置，请重试。" : "无法读取收信设置，请重新打开设置。");
     }
     state.receiveBusy = false;
     renderReceiving();

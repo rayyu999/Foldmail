@@ -103,11 +103,12 @@ class ProviderError(Exception):
 class InboxPage(list):
     """List-compatible page. Its continuation stays in the backend."""
 
-    def __init__(self, messages, cursor=None, *, source="", warning=""):
+    def __init__(self, messages, cursor=None, *, source="", warning="", received=None):
         super().__init__(messages)
         self.cursor = cursor
         self.source = source
         self.warning = warning
+        self.received = received
 
 
 def _continuation(value, previous):
@@ -1294,6 +1295,13 @@ def _gmail_walk(part, plain_parts, html_parts, source=None):
         html_parts.append(text)
 
 
+def _gmail_received(data):
+    try:
+        return datetime.fromtimestamp(int(data.get("internalDate")) / 1000, timezone.utc)
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
 def _parse_gmail_message(data, account_id, fallback_id, sources=None):
     payload = data.get("payload") if isinstance(data.get("payload"), dict) else {}
     headers = _gmail_headers(payload)
@@ -1302,10 +1310,7 @@ def _parse_gmail_message(data, account_id, fallback_id, sources=None):
     subject = _gmail_header(headers, "subject")
     dt = _parse_date_header(_gmail_header(headers, "date"))
     if dt is None:
-        try:
-            dt = datetime.fromtimestamp(int(data.get("internalDate")) / 1000, timezone.utc)
-        except (TypeError, ValueError, OverflowError, OSError):
-            dt = datetime.now(timezone.utc)
+        dt = _gmail_received(data) or datetime.now(timezone.utc)
     plain_parts = []
     html_parts = []
     source = {"inline": {}, "attachments": {}} if sources is not None else None
@@ -1440,6 +1445,7 @@ def _gmail_page(account, limit, cached, cursor, reader):
     ids = ids[:limit]
     cached_map = _cached_records(cached, account_id)
     entries = []
+    received = {}
     failures = []
     for mid in ids:
         cached_record = cached_map.get(mid)
@@ -1460,6 +1466,11 @@ def _gmail_page(account, limit, cached, cursor, reader):
                 raise
             continue
         labels = _validate_gmail_message(data, mid, require_payload=cached_record is None)
+        # Keep the sender's Date for display. Only Gmail's delivery timestamp
+        # can establish the notification boundary. Minimal replies may omit it.
+        delivered = _gmail_received(data)
+        if delivered is not None:
+            received[mid] = _iso_utc(delivered)
         if cached_record is not None:
             record = _reuse_cached_record(cached_record, "UNREAD" in labels, "STARRED" in labels)
             dt = _parse_iso_datetime(record["date"]) or datetime.now(timezone.utc)
@@ -1474,9 +1485,9 @@ def _gmail_page(account, limit, cached, cursor, reader):
         raise ProviderError("Gmail 本页邮件详情均超过 2 MiB，已保留本机邮件。")
     entries.sort(key=lambda item: item[0], reverse=True)
     if failures:
-        return InboxPage((item[1] for item in entries), cursor, source="gmail",
+        return InboxPage((item[1] for item in entries), cursor, source="gmail", received=received,
                          warning=f"已收取部分邮件。{failures[0]}")
-    return InboxPage((item[1] for item in entries), next_cursor, source="gmail")
+    return InboxPage((item[1] for item in entries), next_cursor, source="gmail", received=received)
 
 
 # ---------------------------------------------------------------------------
