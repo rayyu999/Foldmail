@@ -13,6 +13,7 @@ class Receiving:
         self._poll = threading.Lock()
         self._thread = None
         self._generation = 0
+        self._schedule = 0
         self.bind()
         try:
             settings = json.loads(service.preferences.stringForKey_("Receiving"))
@@ -60,7 +61,8 @@ class Receiving:
             with self._state:
                 app.require(not self.service.closed.is_set())
                 self._persist(data)
-                if self._settings_changed:
+                reschedule = any(data[key] != previous[key] for key in ("background", "interval"))
+                if reschedule and self._settings_changed:
                     try:
                         self._settings_changed(data.copy())
                     except Exception:
@@ -69,7 +71,9 @@ class Receiving:
                         raise app.RequestError("无法更新后台收信任务，请稍后重试。") from None
                 self._settings = data.copy()
                 self._generation += 1
-                self._state.notify_all()
+                if reschedule:
+                    self._schedule += 1
+                    self._state.notify_all()
                 return data.copy()
 
     @staticmethod
@@ -117,10 +121,11 @@ class Receiving:
         try:
             with self._state:
                 generation = self._generation
+                schedule = self._schedule
 
             def active():
                 with self._state:
-                    return (self._settings["background"] and self._generation == generation
+                    return (self._settings["background"] and self._schedule == schedule
                             and not self.service.closed.is_set() and self._try(allowed))
 
             if not active():
@@ -162,12 +167,12 @@ class Receiving:
             with self._state:
                 if self.service.closed.is_set():
                     return
-                generation = self._generation
+                schedule = self._schedule
                 timeout = self._settings["interval"] * 60 if self._settings["background"] else None
-                if self._state.wait_for(lambda: self.service.closed.is_set() or generation != self._generation,
+                if self._state.wait_for(lambda: self.service.closed.is_set() or schedule != self._schedule,
                                         timeout=timeout):
                     continue
-            self.poll(allowed=lambda: not self.service.reader.device.visible and self._generation == generation)
+            self.poll(allowed=lambda: not self.service.reader.device.visible and self._schedule == schedule)
 
     def close(self):
         with self._state:
