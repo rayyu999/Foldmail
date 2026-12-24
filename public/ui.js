@@ -5,6 +5,7 @@
 
   const F = window.Foldmail;
   const body = window.FoldmailBody;
+  const categoryApi = window.FoldmailCategories;
   const $ = (id) => document.getElementById(id);
   const app = $('app');
   const dlg = $('compose');
@@ -24,6 +25,18 @@
   const PROVIDERS = { gmail: 'Gmail', outlook: 'Outlook', qq: 'QQ 邮箱', 163: '网易 163 邮箱', icloud: 'iCloud 邮箱' };
   const TINTS = ['#5b8def', '#e2725b', '#3faa78', '#a977d9', '#dd9a2f', '#2fa3b5', '#d9609a'];
   const EMAIL = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
+
+  function categoryView(id) {
+    return categoryApi ? categoryApi.get(id) : null;
+  }
+
+  function viewInfo(id) {
+    return VIEWS.find((v) => v.id === id) || categoryView(id);
+  }
+
+  function categoryOf(m) {
+    return categoryApi ? categoryApi.classify(m) : null;
+  }
 
   const state = {
     demo: null,        // 最近一次快照的模式，用来发现示例与真实之间的切换
@@ -153,6 +166,11 @@
 
   function visible(m) {
     if (state.accountId && m.accountId !== state.accountId) return false;
+    const category = categoryView(state.view);
+    if (category) {
+      const actual = categoryOf(m);
+      return m.folder === 'inbox' && !!actual && actual.id === category.id;
+    }
     if (state.view === 'unread') return m.folder === 'inbox' && (m.unread || keyOf(m) === state.keep);
     if (state.view === 'starred') return !!m.starred;
     if (state.view === 'sent') return m.folder === 'sent';
@@ -164,8 +182,10 @@
     return [m.fromName, m.fromEmail, m.to, m.subject, m.body].some((s) => String(s == null ? '' : s).toLowerCase().includes(q));
   }
 
-  function unreadCount(snap, accountId) {
-    return snap.messages.reduce((n, m) => n + (m.unread && m.folder === 'inbox' && (!accountId || m.accountId === accountId) ? 1 : 0), 0);
+  function unreadCount(snap, accountId, categoryId) {
+    return snap.messages.reduce((n, m) => n +
+      (m.unread && m.folder === 'inbox' && (!accountId || m.accountId === accountId) &&
+      (!categoryId || categoryOf(m)?.id === categoryId) ? 1 : 0), 0);
   }
 
   function applyView() {
@@ -272,6 +292,17 @@
       count ? h('span', { class: 'nav-count' + (v.id === 'inbox' ? ' unread' : '') }, String(count)) : null));
     }));
 
+    if (categoryApi) {
+      $('categories').replaceChildren(...categoryApi.list.map((c) => {
+        const count = unreadCount(snap, state.accountId, c.id);
+        return h('li', null, h('button', {
+          class: 'nav-row', type: 'button', 'data-view': c.id, 'data-f': 'cat:' + c.id,
+          'aria-current': state.view === c.id ? 'true' : null
+        }, icon(c.icon), h('span', { class: 'nav-label' }, c.label),
+        count ? h('span', { class: 'nav-count unread' }, String(count)) : null));
+      }));
+    }
+
     $('accounts').replaceChildren(...snap.accounts.map((a) => {
       const count = unreadCount(snap, a.id);
       const error = snap.errors && snap.errors[a.id];
@@ -297,13 +328,16 @@
   function rowEl(m) {
     const key = keyOf(m);
     const selected = key === state.selected;
+    const category = categoryOf(m);
     const main = h('button', {
       class: 'row-main', type: 'button', 'data-f': 'row:' + key, tabindex: selected ? 0 : -1,
       'aria-current': selected ? 'true' : null
     },
     avatar(m),
     h('span', { class: 'row-text' },
-      h('span', { class: 'from' }, m.fromName || m.fromEmail || '（未知发件人）'),
+      h('span', { class: 'from' },
+        h('span', { class: 'from-name' }, m.fromName || m.fromEmail || '（未知发件人）'),
+        category ? h('span', { class: 'cat-badge cat-' + category.id }, category.label) : null),
       h('span', { class: 'subject' }, m.subject || '（无主题）'),
       h('span', { class: 'snippet' }, body.text(m, true).slice(0, 240).replace(/\s+/g, ' ').trim())),
     h('span', { class: 'date' }, fmtList(m.date)));
@@ -339,9 +373,15 @@
     } else if (state.view === 'inbox') {
       title = '收件箱是空的';
       sub = '新邮件会出现在这里。';
+    } else if (categoryView(state.view)) {
+      const category = categoryView(state.view);
+      ico = category.icon;
+      title = '「' + category.label + '」里还没有邮件';
+      sub = 'Foldmail 会根据发件人和内容自动归类邮件。';
     } else {
+      const view = viewInfo(state.view);
       title = '这里没有邮件';
-      sub = '「' + VIEWS.find((v) => v.id === state.view).label + '」中还没有邮件。';
+      sub = '「' + (view ? view.label : '') + '」中还没有邮件。';
     }
     const button = action ? h('button', { class: 'btn', type: 'button' }, action[0]) : null;
     if (button) button.addEventListener('click', action[1]);
@@ -361,9 +401,9 @@
   }
 
   function renderList(snap) {
-    const view = VIEWS.find((v) => v.id === state.view);
+    const view = viewInfo(state.view);
     const account = state.accountId ? accountById.get(state.accountId) : null;
-    $('viewTitle').textContent = view.label;
+    $('viewTitle').textContent = view ? view.label : '';
     $('viewCount').textContent = shown.length ? shown.length + ' 封' : '';
 
     const chip = $('chip');
@@ -389,7 +429,7 @@
     const content = document.createDocumentFragment();
     for (const m of shown) content.append(cachedRow(m));
     if (!shown.length) content.append(emptyState(snap));
-    if (['inbox', 'unread', 'starred'].includes(state.view) &&
+    if ((['inbox', 'unread', 'starred'].includes(state.view) || categoryView(state.view)) &&
         snap.moreAccounts.some(id => !state.accountId || state.accountId === id)) {
       const button = h('button', {
         type: 'button', class: 'link-btn', id: 'loadMore', 'data-f': 'load-more', disabled: snap.busy
@@ -463,6 +503,7 @@
     setIcon(archive, m.folder === 'archive' ? 'inbox' : 'archive');
 
     const account = accountById.get(m.accountId);
+    const category = categoryOf(m);
     const sent = m.folder === 'sent';
     const recipient = (m.to || '').trim();
     const recipients = sent || !account ? recipient : recipient.split(/,\s*(?=[^,]*@)/).filter(part => {
@@ -484,6 +525,7 @@
         h('div', { class: 'meta-main' },
           h('div', { class: 'meta-from' },
             h('strong', null, m.fromName || m.fromEmail || '（未知发件人）'),
+            category ? h('span', { class: 'cat-badge cat-' + category.id }, category.label) : null,
             showFrom ? h('span', { class: 'addr' }, '<' + m.fromEmail + '>') : null),
           to),
         h('time', { class: 'meta-date', datetime: m.date || '' }, fmtFull(m.date))),
@@ -537,7 +579,7 @@
     const m = current();
     if (!m) return;
     const toInbox = m.folder === 'archive';
-    if (!toInbox && (state.view === 'inbox' || state.view === 'sent')) {
+    if (!toInbox && (state.view === 'inbox' || state.view === 'sent' || categoryView(state.view))) {
       // 邮件会离开当前视图，预先把选择移到相邻的邮件。
       const i = shown.findIndex((x) => keyOf(x) === state.selected);
       const next = shown[i + 1] || shown[i - 1];
@@ -690,12 +732,22 @@
     return;
   }
 
+  function selectView(view) {
+    state.view = view;
+    if (state.sideOpen) setSide(false);
+    reselect();
+  }
+
   $('folders').addEventListener('click', (e) => {
     const btn = e.target.closest('[data-view]');
     if (!btn) return;
-    state.view = btn.getAttribute('data-view');
-    if (state.sideOpen) setSide(false);
-    reselect();
+    selectView(btn.getAttribute('data-view'));
+  });
+
+  $('categories').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-view]');
+    if (!btn) return;
+    selectView(btn.getAttribute('data-view'));
   });
 
   $('accounts').addEventListener('click', (e) => {
@@ -716,7 +768,7 @@
     const rows = event.currentTarget;
     const down = rows.scrollTop > lastScroll;
     lastScroll = rows.scrollTop;
-    if (!down || state.q || state.view !== 'inbox' || !$('banner').hidden) return;
+    if (!down || state.q || (state.view !== 'inbox' && !categoryView(state.view)) || !$('banner').hidden) return;
     if (rows.scrollHeight - rows.scrollTop - rows.clientHeight < 150) {
       const button = $('loadMore');
       if (button && !button.disabled) run(F.loadMore(state.accountId));

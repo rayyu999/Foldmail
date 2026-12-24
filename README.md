@@ -1,6 +1,6 @@
 # Foldmail
 
-Foldmail 支持 Android、Windows 和 macOS。你可以在一个收件箱中收取、搜索和回复多个账号的邮件。
+Foldmail 支持 Android、Windows 和 macOS。你可以在一个收件箱中收取、搜索、自动分类和回复多个账号的邮件。
 
 **[0.3.5 正式版](https://github.com/rayyu999/Foldmail/releases/tag/v0.3.5)** · [Android APK](https://github.com/rayyu999/Foldmail/releases/download/v0.3.5/Foldmail-0.3.5-Android.apk) · [Mac DMG](https://github.com/rayyu999/Foldmail/releases/download/v0.3.5/Foldmail-0.3.5-macOS-arm64.dmg) · [Windows 安装包](https://github.com/rayyu999/Foldmail/releases/download/v0.3.5/Foldmail-0.3.5-Windows-x64-Setup.exe) · [SHA-256 校验值](https://github.com/rayyu999/Foldmail/releases/download/v0.3.5/SHA256SUMS.txt)
 
@@ -56,6 +56,10 @@ Windows 版支持 Windows 10 22H2 和 Windows 11 的 x64 电脑。应用使用 .
 ## 转发邮件
 
 从 0.3.6-beta.5 预发布版开始提供。打开邮件后点击「转发」，检查发件账号并填写收件人即可。转发会以纯文本填入原邮件的发件人、日期、收件人和主题，以及原邮件的文字正文；原邮件的图片、附件和图文排版不会带入。发送前仍需确认发件人和收件人。
+
+## 自动分类
+
+侧栏的「自动分类」会把收件箱中的邮件归入通知、资讯、账单、社交和推广，并在列表和阅读区显示分类标记。分类只根据已加载邮件的发件人、主题和正文线索在本机判断，不联网、不改动原邮件，也不会上传邮件内容。拿不准的邮件保留在收件箱中，不强行归类。分类视图只统计收件箱中的邮件，不包含已发送和已归档的邮件；尚未加载的历史邮件会在加载后归类。
 
 ## 一次性迁移邮箱
 
@@ -164,7 +168,7 @@ Android 0.3.4-beta.5 起，使用 Google 登录的 Gmail 账号在收信中断�
 - 选择记住账号后，Windows 通过 DPAPI 加密记录。Mac 使用 AES-256-GCM 加密记录，每个账号在 `~/Library/Application Support/Foldmail/Mailboxes/` 中有独立的加密文件，密钥由 macOS 钥匙串保管。两种系统都只在内存中保留短期访问令牌。开发者 OAuth 配置保存在独立的本机纯文本文件中。
 - 系统询问是否允许 Foldmail 访问钥匙串时，请核对应用身份。无法解锁时，应用会保留原记录。不要删除钥匙串中的密钥，删除后将无法解密已有的本机记录。
 - 断开账号会移除应用中的连接和该账号的本机记录。临时账号在退出时清除。要撤销服务商授予的权限，请在该服务商的安全设置中撤销授权或删除应用专用密码。
-- 每个账号先读取最新一页，每页最多 30 封。向下滚动收件箱或点击“加载更早的邮件”可继续翻页。刷新时更新最新一页。搜索、未读和星标只检查已加载的数据。已读和星标跟随本机缓存。每个账号的本机归档和已发送记录分别最多保留 100 封。已发送列表只含由 Foldmail 发出的邮件。整理操作不会更改服务商中的邮件状态。
+- 每个账号先读取最新一页，每页最多 30 封。向下滚动收件箱或点击“加载更早的邮件”可继续翻页。刷新时更新最新一页。搜索、未读、星标和自动分类只检查已加载的数据。已读和星标跟随本机缓存。每个账号的本机归档和已发送记录分别最多保留 100 封。已发送列表只含由 Foldmail 发出的邮件。整理操作不会更改服务商中的邮件状态。
 - **真实发送会投递邮件。** 发送前请核对发件人、收件人和主题。服务商可能保留已发送邮件。若发送时网络中断，请先到原邮箱确认结果，再决定是否重试。
 - 每次可向一个收件人发送纯文本邮件。暂不支持附件和推送。浏览器调试版保留标题、段落、列表、引用和网页链接，不加载远程图片或发件人提供的样式。三端应用的图片设置见上文。打开链接前，请核对域名和完整地址。超大邮件可能只显示部分正文。IMAP 收信时每封最多读取前 256 KiB。Android、Mac 和 Windows 打开截断的邮件时可按编号补取前 5 MiB。Gmail API 跳过大于 2 MiB 的单封响应，Microsoft Graph 单次响应上限为 8 MiB。超出时会自动减少每页封数。如果单封仍超出上限，只读取摘要。
 - 示例收件箱使用虚构邮件。头像使用保存在本地的 Unsplash 示例照片（[1](https://images.unsplash.com/photo-1534528741775-53994a69daeb)、[2](https://images.unsplash.com/photo-1500648767791-00dcc994a43e)、[3](https://images.unsplash.com/photo-1531123897727-8f129e1688ce)、[4](https://images.unsplash.com/photo-1506794778202-cad84cf45f1d)）。界面图标来自 [Lucide](public/assets/lucide-LICENSE.txt)。

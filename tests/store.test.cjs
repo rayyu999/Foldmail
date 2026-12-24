@@ -184,3 +184,48 @@ test("retry of interrupted Gmail history continues the same page without losing 
   assert.equal(box.snapshot().messages.length, 3);
   assert.equal(box.snapshot().errors[a.id], undefined);
 });
+
+function categoryClient() {
+  const ctx = { console };
+  ctx.window = ctx;
+  vm.createContext(ctx);
+  for (const file of ["sample", "categories"]) {
+    vm.runInContext(readFileSync("public/" + file + ".js", "utf8"), ctx);
+  }
+  return ctx;
+}
+
+test("automatic categories classify sample mail and leave personal mail unlabelled", () => {
+  const ctx = categoryClient();
+  const categories = ctx.FoldmailCategories;
+  assert.deepEqual(categories.list.map(c => c.id), ["notice", "news", "bill", "social", "promo"]);
+  const kind = m => categories.classify(m)?.id || null;
+  const find = text => ctx.FoldmailSample.messages.find(m => m.subject.includes(text));
+  assert.equal(kind(find("沿着海岸线")), "news");
+  assert.equal(kind(find("旧车站")), "news");
+  assert.equal(kind(find("Weekly activity")), "news");
+  assert.equal(kind(find("本周更新摘要")), "news");
+  assert.equal(kind(find("提到了你")), "social");
+  for (const subject of ["产品评审", "周六骑行", "独立书店", "元旦聚餐", "照片已经洗好", "访谈纪要", "书展门票"]) {
+    assert.equal(kind(find(subject)), null, subject);
+  }
+  assert.equal(kind(ctx.FoldmailSample.messages.find(m => m.folder === "sent")), null);
+});
+
+test("automatic categories cover notifications, bills, promotions and English mail", () => {
+  const categories = categoryClient().FoldmailCategories;
+  const kind = fields => categories.classify({ id: "x", folder: "inbox", fromName: "", fromEmail: "",
+    subject: "", body: "", ...fields })?.id || null;
+  assert.equal(kind({ subject: "【示例】验证码 482913", body: "10 分钟内有效" }), "notice");
+  assert.equal(kind({ subject: "New sign-in from Mac", fromEmail: "security@example.org" }), "notice");
+  assert.equal(kind({ subject: "会议邀请：周二产品评审", fromName: "日历" }), "notice");
+  assert.equal(kind({ subject: "您的订单已发货", fromName: "商店" }), "bill");
+  assert.equal(kind({ subject: "Your invoice INV-2031 is ready", fromEmail: "billing@example.org" }), "bill");
+  assert.equal(kind({ subject: "限时优惠：全场满 200 减 30", fromName: "商店" }), "promo");
+  assert.equal(kind({ subject: "Flash sale: 50% off this weekend", fromEmail: "deals@example.org" }), "promo");
+  assert.equal(kind({ subject: "林语评论了你的照片", fromEmail: "updates@example.org" }), "social");
+  assert.equal(kind({ subject: "Alex mentioned you in a comment", fromEmail: "notify@example.org" }), "social");
+  assert.equal(kind({ subject: "Product Weekly Digest", body: "Top stories this week" }), "news");
+  assert.equal(kind({ subject: "普通问候", body: "最近怎么样？" }), null);
+  assert.equal(kind({ subject: "您的订单已发货", folder: "sent" }), null);
+});

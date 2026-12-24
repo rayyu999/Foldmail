@@ -448,9 +448,30 @@ ul { list-style: none; }
   white-space: nowrap;
 }
 
-.from { padding-right: 52px; font-size: 14px; font-weight: 500; line-height: 1.35; }
+.from { display: flex; align-items: center; gap: 6px; padding-right: 52px; font-size: 14px; font-weight: 500; line-height: 1.35; }
+.from-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .subject { font-size: 14px; font-weight: 400; line-height: 1.4; }
 .snippet { color: var(--text-3); font-size: 12.5px; line-height: 1.45; }
+
+.cat-badge {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--cat-soft);
+  color: var(--cat);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: 0.02em;
+}
+
+.cat-notice { --cat: #1b5bc4; --cat-soft: #e6f0ff; }
+.cat-news { --cat: #1f7550; --cat-soft: #e4f4ed; }
+.cat-bill { --cat: #8a5a00; --cat-soft: #fbf0d9; }
+.cat-social { --cat: #6b42a8; --cat-soft: #f0e8fb; }
+.cat-promo { --cat: #a33c3c; --cat-soft: #fce8e8; }
 
 .date {
   position: absolute;
@@ -501,6 +522,7 @@ ul { list-style: none; }
 
 .rows-wrap:focus-within .row.is-selected .snippet,
 .rows-wrap:focus-within .row.is-selected .date { color: rgba(255, 255, 255, 0.82); }
+.rows-wrap:focus-within .row.is-selected .cat-badge { background: rgba(255, 255, 255, 0.22); color: #fff; }
 
 .rows-wrap:focus-within .row.is-selected .row-star { color: rgba(255, 255, 255, 0.78); }
 .rows-wrap:focus-within .row.is-selected .row-star:hover { background: rgba(255, 255, 255, 0.18); }

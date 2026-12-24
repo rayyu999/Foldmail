@@ -8,8 +8,8 @@ with ZipFile(sys.argv[1]) as apk:
     names = apk.namelist()
     for abi in ("arm64-v8a", "x86_64"):
         assert f"lib/{abi}/libpython3.12.so" in names
-    for file in ("index.html", "desktop.js", "ui.js", "mail-body.js", "rich-mail.js", "store.js", "accounts.js",
-                 "updates.js", "updates.css", "transfer.js", "transfer-qr.js", "transfer.css"):
+    for file in ("index.html", "desktop.js", "ui.js", "mail-body.js", "rich-mail.js", "categories.js", "store.js",
+                 "accounts.js", "updates.js", "updates.css", "transfer.js", "transfer-qr.js", "transfer.css"):
         assert apk.read("assets/" + file) == (Path("../public") / file).read_bytes()
     assert "assets/zxing.min.js" not in names
     assert apk.read("assets/transfer-licenses.txt") == Path("app/src/main/assets/transfer-licenses.txt").read_bytes()
