@@ -44,6 +44,7 @@
     accountId: null,   // 账号筛选
     q: '',             // 搜索词（小写）
     selected: null,    // 选中邮件的键
+    waitForSelection: false, // 点击通知后保留空阅读区，直到用户选信
     opened: null,      // 用户主动打开的邮件键；只有它会读取原邮件正文
     keep: null,        // 在“未读”视图中额外保留的已读邮件（刚打开的那封）
     page: 'list',      // 窄屏当前页：list 或 read
@@ -237,6 +238,7 @@
     if (state.demo !== snap.demo) {
       // 示例与真实模式互斥，切换后旧选择、旧筛选和旧搜索都不再适用。
       if (dlg.open) dlg.close();
+      if (state.demo !== null) state.waitForSelection = false;
       state.demo = snap.demo;
       state.view = 'inbox';
       state.accountId = null;
@@ -266,7 +268,7 @@
         applyView();
       }
       state.opened = null;
-      state.selected = shown.length ? keyOf(shown[0]) : null;
+      state.selected = !state.waitForSelection && shown.length ? keyOf(shown[0]) : null;
     }
 
     renderSide(snap);
@@ -325,12 +327,12 @@
     $('exitDemo').hidden = !(snap.demo && settings.desktop && !settings.real.length);
   }
 
-  function rowEl(m) {
+  function rowEl(m, tabStop) {
     const key = keyOf(m);
     const selected = key === state.selected;
     const category = categoryOf(m);
     const main = h('button', {
-      class: 'row-main', type: 'button', 'data-f': 'row:' + key, tabindex: selected ? 0 : -1,
+      class: 'row-main', type: 'button', 'data-f': 'row:' + key, tabindex: tabStop ? 0 : -1,
       'aria-current': selected ? 'true' : null
     },
     avatar(m),
@@ -393,10 +395,11 @@
 
   function cachedRow(m) {
     const selected = keyOf(m) === state.selected;
+    const tabStop = selected || (!state.selected && shown[0] === m);
     const cached = rowCache.get(m);
-    if (cached && cached.selected === selected) return cached.row;
-    const row = rowEl(m);
-    rowCache.set(m, { row, selected });
+    if (cached && cached.selected === selected && cached.tabStop === tabStop) return cached.row;
+    const row = rowEl(m, tabStop);
+    rowCache.set(m, { row, selected, tabStop });
     return row;
   }
 
@@ -539,6 +542,7 @@
   function open(key) {
     const m = byKey.get(key);
     if (!m) return;
+    state.waitForSelection = false;
     state.selected = key;
     state.opened = key;
     // 打开未读邮件会把它标为已读；在“未读”视图中保留它，避免从眼前消失。
@@ -986,11 +990,13 @@
   if (window.foldmailRequest) {
     window.foldmailMenu = (action) => {
       if (document.querySelector('dialog[open]')) return;
+      if (action === 'inbox' && viewMode === 'boot') state.waitForSelection = true;
       if (viewMode !== 'app' && action !== 'add' && action !== 'manage' && action !== 'settings') return;
       if (state.sideOpen) setSide(false);
       if (action === 'compose') compose();
       else if (action === 'inbox') {
         if (state.demo && F.settings().real.length) F.showDemo(false);
+        state.waitForSelection = true;
         state.accountId = null;
         state.selected = null;
         state.q = '';

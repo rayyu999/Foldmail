@@ -12,7 +12,7 @@ class Receiving:
         self._save = threading.Lock()
         self._poll = threading.Lock()
         self._thread = None
-        self._generation = 0
+        self._notification_generation = 0
         self._schedule = 0
         self.bind()
         try:
@@ -70,7 +70,8 @@ class Receiving:
                         self._try(self._settings_changed, previous.copy())
                         raise app.RequestError("无法更新后台收信任务，请稍后重试。") from None
                 self._settings = data.copy()
-                self._generation += 1
+                if data["notifications"] != previous["notifications"]:
+                    self._notification_generation += 1
                 if reschedule:
                     self._schedule += 1
                     self._state.notify_all()
@@ -88,7 +89,11 @@ class Receiving:
 
     def _publish(self, arrivals, generation, allowed):
         session = self.service.session
-        with session.lock:
+        # Final job check, mailbox identity and native submission share the
+        # same boundary as disconnect and settings changes. No provider I/O.
+        with session.lock, self._state:
+            if self.service.closed.is_set() or generation != self._notification_generation or not allowed():
+                return 0
             count = 0
             for box, ids in arrivals:
                 if session.accounts.get(box.id) is not box:
@@ -98,16 +103,13 @@ class Receiving:
                     flags = box.changes.get(mid, {})
                     if item and flags.get("unread", item["unread"]) and flags.get("folder", "inbox") == "inbox":
                         count += 1
-        with self._state:
-            if self.service.closed.is_set() or generation != self._generation or not allowed():
-                return 0
             if count and self._settings["notifications"]:
                 self._try(self._notify, count)
         return count
 
     def inbox(self, data):
         with self._state:
-            generation = self._generation
+            generation = self._notification_generation
         arrivals = []
         result = self.service.session.request("inbox", data, arrivals=arrivals)
         self.service._drop_stale_reader()
@@ -120,7 +122,7 @@ class Receiving:
             return 0
         try:
             with self._state:
-                generation = self._generation
+                generation = self._notification_generation
                 schedule = self._schedule
 
             def active():
