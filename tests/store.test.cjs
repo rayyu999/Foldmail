@@ -271,3 +271,22 @@ test("a delayed cache refresh cannot replace a newer foreground sync", async () 
   await stale;
   assert.equal(box.snapshot().messages[0].id, "newer");
 });
+
+test("a cache invalidation during a foreground request is consumed after the response", async () => {
+  const events = {};
+  let release, reads = 0;
+  const box = desktopClient(async method => {
+    if (method === "session") return { accounts: [{...a}], autoReceive: false };
+    if (method === "cached") return { messages: [{...mail, id: ++reads === 1 ? "old" : "latest"}] };
+    if (method === "inbox") return new Promise(resolve => { release = resolve; });
+    assert.fail(method);
+  }, events);
+  await box.init();
+  const foreground = box.refresh();
+  await events.foldmailInboxChanged();
+  await events.foldmailInboxChanged();
+  release({ messages: [mail] });
+  await foreground;
+  assert.equal(reads, 2);
+  assert.equal(box.snapshot().messages[0].id, "latest");
+});

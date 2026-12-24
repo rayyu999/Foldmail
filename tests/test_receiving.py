@@ -302,6 +302,7 @@ class ReceivingTests(unittest.TestCase):
         sync("first", 1797500000000, 2099)
         self.start()
         sync("new", 1797500001000, 2026)
+        self.assertEqual(self.notifications, [1])
         sync("history", 1797499999000, 2100)
         self.assertEqual(self.notifications, [1])
 
