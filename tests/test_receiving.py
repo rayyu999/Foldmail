@@ -285,3 +285,30 @@ class ReceivingTests(unittest.TestCase):
                 self.service.close()
                 self.receiving._thread.join(3)
             self.assertFalse(self.receiving._thread.is_alive())
+
+    def test_gmail_uses_server_receipt_time_even_when_sender_date_is_in_the_future(self):
+        self.configure()
+        key = self.connect()
+
+        def sync(mid, received_ms, sent_year):
+            message = dict(id=mid, labelIds=["INBOX", "UNREAD"], internalDate=str(received_ms),
+                           payload={"mimeType": "text/plain", "headers": [
+                               {"name": "Date", "value": f"17 Dec {sent_year} 12:00:00 +0000"}]})
+            with patch.object(providers, "_api", side_effect=[{"messages": [{"id": mid}]}, message]):
+                result = self.req("inbox", {"accountId": key})
+            self.assertTrue(result["messages"][0]["date"].startswith(str(sent_year)))
+            self.assertNotIn("internalDate", str(result))
+
+        sync("first", 1797500000000, 2099)
+        self.start()
+        sync("new", 1797500001000, 2026)
+        sync("history", 1797499999000, 2100)
+        self.assertEqual(self.notifications, [1])
+
+    def test_partial_refresh_after_baseline_notifies_each_delivered_message_once(self):
+        self.configure()
+        key = self.connect()
+        self.inbox(key, page("1"))
+        self.inbox(key, page("3", warning="offline"))
+        self.inbox(key, page("3", "2", "1"))
+        self.assertEqual(self.notifications, [1, 1])
