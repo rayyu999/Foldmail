@@ -10,6 +10,9 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
 
+import org.json.JSONException;
+import org.json.JSONObject;
+
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -38,6 +41,19 @@ final class MailNotifications {
         if (!manager.areNotificationsEnabled()) return false;
         NotificationChannel channel = manager.getNotificationChannel(CHANNEL);
         return channel == null || channel.getImportance() != NotificationManager.IMPORTANCE_NONE;
+    }
+
+    boolean mayPrompt() {
+        if (Build.VERSION.SDK_INT < 33 || context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                == PackageManager.PERMISSION_GRANTED) return false;
+        // If permission was revoked externally an existing enabled preference
+        // still must not send a change of polling frequency to a login worker.
+        try {
+            String current = device.receiveSettings();
+            return current == null || !new JSONObject(current).optBoolean("notifications");
+        } catch (JSONException | ClassCastException invalid) {
+            return true;
+        }
     }
 
     boolean request() {

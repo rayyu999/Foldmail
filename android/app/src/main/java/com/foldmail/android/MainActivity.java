@@ -178,6 +178,12 @@ public final class MainActivity extends ComponentActivity {
                             reply.postMessage("[" + request.getLong("id") + ",{},null]");
                             return;
                         }
+                        if ("setReceiveSettings".equals(method)) {
+                            JSONObject data = request.optJSONObject("data");
+                            session.saveReceiving(data != null && data.optBoolean("notifications"),
+                                    () -> respond(method, packet, reply, null));
+                            return;
+                        }
                         if ("transferScan".equals(method)) {
                             JSONObject data = request.optJSONObject("data");
                             String source = data != null && data.length() == 1 ? data.optString("source") : "";

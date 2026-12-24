@@ -127,7 +127,6 @@ final class MailSession {
             case "inbox":
             case "connect":
             case "send":
-            case "setReceiveSettings": // May wait for the system notification permission dialog.
             case "checkUpdates":
             case "downloadUpdate":
             case "installUpdate":
@@ -137,6 +136,15 @@ final class MailSession {
                 LOCAL.execute(request);
         }
         return true;
+    }
+
+    void saveReceiving(boolean notifications, Runnable request) {
+        // A normal settings write must finish before exit, even if every
+        // network worker is busy. Only a new permission prompt can wait for UI.
+        LOCAL.execute(() -> {
+            if (notifications && device.notifications.mayPrompt()) LOGIN.execute(request);
+            else request.run();
+        });
     }
 
     void screenOff() {
