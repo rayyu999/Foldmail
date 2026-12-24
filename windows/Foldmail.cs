@@ -25,11 +25,13 @@ internal sealed class Foldmail : Form
     const string Download = "https://developer.microsoft.com/microsoft-edge/webview2/#download";
     readonly string root = AppDomain.CurrentDomain.BaseDirectory;
     WebView2 browser;
+    NotifyIcon mailIcon;
     readonly SemaphoreSlim writes = new SemaphoreSlim(1);
     Process mail;
     Process installerHelper;
     StreamWriter input;
     bool loaded, checking, closing, failed, mailStarted, webRetryPending;
+    bool inboxChanged, inboxRequested;
     int webAttempts;
 
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr handle);
@@ -202,7 +204,11 @@ internal sealed class Foldmail : Form
             core.NavigationCompleted += (s, e) =>
             {
                 if (view != browser || closing) return;
-                if (e.IsSuccess && core.Source == Home) loaded = true;
+                if (e.IsSuccess && core.Source == Home)
+                {
+                    loaded = true;
+                    FlushInbox();
+                }
                 else if (!loaded) RetryWebView("无法打开本地收件箱，请重新安装 Foldmail。");
             };
             core.ProcessFailed += (s, e) =>
@@ -313,8 +319,71 @@ internal sealed class Foldmail : Form
 
     void WindowVisibility(object sender, EventArgs args)
     {
-        if (!closing) SendPacket(Visible && WindowState != FormWindowState.Minimized
-            ? "#window:visible" : "#window:hidden");
+        if (closing) return;
+        bool visible = Visible && WindowState != FormWindowState.Minimized;
+        SendPacket(visible ? "#window:visible" : "#window:hidden");
+        if (visible) FlushInbox();
+    }
+
+    // WebView2 can suspend a minimized page. One event reloads the latest cache on return.
+    async void FlushInbox()
+    {
+        if ((!inboxChanged && !inboxRequested) || !loaded || closing || IsDisposed
+            || !Visible || WindowState == FormWindowState.Minimized) return;
+        bool changed = inboxChanged, open = inboxRequested;
+        try
+        {
+            if (browser == null || browser.CoreWebView2 == null || browser.CoreWebView2.Source != Home) return;
+            inboxChanged = inboxRequested = false;
+            string script = changed ? "window.dispatchEvent(new Event('foldmailInboxChanged'));" : "";
+            if (open) script += "window.foldmailMenu('inbox');";
+            await browser.CoreWebView2.ExecuteScriptAsync(script);
+        }
+        catch (Exception)
+        {
+            inboxChanged |= changed;
+            inboxRequested |= open;
+        }
+    }
+
+    void OpenInbox(object sender, EventArgs args)
+    {
+        if (closing || IsDisposed) return;
+        inboxRequested = true;
+        if (!Visible) Show();
+        if (WindowState == FormWindowState.Minimized) ShowWindow(Handle, 9);
+        Activate();
+        SetForegroundWindow(Handle);
+        FlushInbox();
+    }
+
+    void NotifyMail(int count)
+    {
+        if (count <= 0 || closing || IsDisposed) return;
+        try
+        {
+            if (mailIcon == null)
+            {
+                mailIcon = new NotifyIcon { Icon = Icon, Text = "Foldmail" };
+                mailIcon.BalloonTipClicked += OpenInbox;
+                mailIcon.Click += OpenInbox;
+            }
+            mailIcon.Visible = true;
+            mailIcon.ShowBalloonTip(5000, "Foldmail", "收到 " + count + " 封新邮件", ToolTipIcon.None);
+        }
+        catch (Exception)
+        {
+            // A missing shell must not break the worker pipe or interrupt mail delivery.
+            ReleaseMailIcon();
+        }
+    }
+
+    void ReleaseMailIcon()
+    {
+        if (mailIcon == null) return;
+        mailIcon.Visible = false;
+        mailIcon.Dispose();
+        mailIcon = null;
     }
 
     void Request(object sender, CoreWebView2WebMessageReceivedEventArgs e)
@@ -348,6 +417,16 @@ internal sealed class Foldmail : Form
                 int count;
                 if (line.StartsWith("#badge:") && Int32.TryParse(line.Substring(7), out count))
                     Text = count > 0 ? "Foldmail (" + count + ")" : "Foldmail";
+                else if (line.StartsWith("#notify:") && Int32.TryParse(line.Substring(8),
+                         System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out count))
+                    NotifyMail(count);
+                else if (line == "#notifications:off")
+                    ReleaseMailIcon();
+                else if (line == "#inbox:changed")
+                {
+                    inboxChanged = true;
+                    FlushInbox();
+                }
                 else if (line == "#activate")
                 {
                     if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
@@ -413,6 +492,7 @@ internal sealed class Foldmail : Form
         NetworkChange.NetworkAddressChanged -= NetworkChanged;
         NetworkChange.NetworkAvailabilityChanged -= NetworkChanged;
         closing = true;
+        ReleaseMailIcon();
         if (mail == null) return;
         try
         {

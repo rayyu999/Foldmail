@@ -113,6 +113,24 @@ def send(*args):
 updates._send = send
 request = DesktopService.request
 def observe(self, method, data):
+    if method == "smokeBackground":
+        import ctypes
+        import time
+        command = f"(Get-Process -Id {os.getppid()}).MainWindowHandle.ToInt64()"
+        hwnd = ctypes.c_void_p(int(subprocess.check_output(
+            ["powershell", "-NoProfile", "-Command", command], stdin=subprocess.DEVNULL,
+            creationflags=subprocess.CREATE_NO_WINDOW, timeout=10)))
+        show = ctypes.windll.user32.ShowWindowAsync
+        show(hwnd, 6)  # SW_MINIMIZE
+        try:
+            deadline = time.monotonic() + 5
+            while self.reader.device.visible and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert not self.reader.device.visible
+            self.receiving.poll(allowed=lambda: not self.reader.device.visible)
+        finally:
+            show(hwnd, 9)  # SW_RESTORE
+        return {}
     if method == "smoke":
         marker.write_text(data["result"], encoding="utf-8")
         return {}
@@ -133,6 +151,12 @@ WEB_TEST = r"""
   try {
     await waitFor(() => !F.snapshot().starting && F.settings().available, 'bridge startup');
     if (window.foldmailPlatform !== 'windows') throw Error('wrong platform');
+    if ('PHASE' === 'welcome') {
+      await window.foldmailRequest('setReceiveSettings', {background: true, interval: 30, notifications: false});
+    }
+    const receiving = await window.foldmailRequest('receiveSettings');
+    if (!receiving.background || receiving.interval !== 30 || receiving.notifications)
+      throw Error('receiving preferences across restarts');
     if ('PHASE' === 'welcome') {
       await waitFor(() => F.snapshot().welcome && document.querySelectorAll('#welcome [data-provider]').length === 5,
                     'five providers');
@@ -183,6 +207,10 @@ WEB_TEST = r"""
       F.showDemo(false);
       await F.connect('qq', 'test@qq.com', 'fake-code-only', true);
       await waitFor(() => !F.snapshot().busy && F.snapshot().messages[0]?.body === '离线邮件正文', 'first sync');
+      let changed = false;
+      window.addEventListener('foldmailInboxChanged', () => { changed = true; }, {once: true});
+      await window.foldmailRequest('smokeBackground');
+      await waitFor(() => changed, 'inbox change after restoring the window');
       await window.foldmailRequest('patch', {accountId: F.snapshot().accounts[0].id,
         id: 'test-id', fields: {starred: true}});
     } else {

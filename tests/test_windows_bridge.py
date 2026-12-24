@@ -32,6 +32,61 @@ class WindowsBridgeTests(unittest.TestCase):
     def call(self, *args, **kw):
         return self.bridge.reply(self.packet(*args, **kw))
 
+    def test_receiving_settings_survive_restart_without_changing_foreground_mail(self):
+        settings = {"background": True, "interval": 30, "notifications": False}
+        self.assertEqual(self.call("receiveSettings")[1],
+                         {"background": False, "interval": 15, "notifications": False})
+        with patch.object(self.impl, "notifications_available", side_effect=AssertionError("unexpected prompt")):
+            self.assertIsNone(self.call("setReceiveSettings", settings)[2])
+        self.bridge.service.close()
+        self.make_bridge()
+        self.assertEqual(self.call("receiveSettings"), [1, settings, None])
+        self.assertTrue(self.call("session")[1]["autoReceive"])
+        with patch.object(self.impl, "notifications_available", return_value=False):
+            denied = self.call("setReceiveSettings", {**settings, "notifications": True})
+            self.assertIn("通知权限", denied[2])
+        self.assertEqual(self.call("receiveSettings"), [1, settings, None])
+        with patch.object(self.impl, "notifications_available", return_value=True):
+            self.assertIsNone(self.call("setReceiveSettings", {**settings, "notifications": True})[2])
+        self.bridge.service.close()
+        self.make_bridge()
+        self.assertTrue(self.call("receiveSettings")[1]["notifications"])
+        self.assertFalse(any(event.startswith("#notify:") for event in self.events))
+        self.events.clear()
+        self.bridge.notify(1)
+        self.assertIsNone(self.call("setReceiveSettings", settings)[2])
+        self.assertEqual(self.events, ["#notify:1", "#notifications:off"])
+
+    def test_only_native_counts_and_cache_changes_reach_the_host(self):
+        for value in (0, -1, True, 1.5, "1\n#activate", {"subject": "private"}):
+            self.bridge.notify(value)
+        self.assertTrue(self.call("notify", {"count": 2, "subject": "private"})[2])
+        self.bridge.notify(3)
+        self.bridge.inbox_changed()
+        self.bridge.service.close()
+        self.bridge.notify(5)
+        self.bridge.inbox_changed()
+        self.assertEqual(self.events, ["#notify:3", "#inbox:changed"])
+
+    def test_minimizing_and_restoring_the_host_update_background_visibility(self):
+        device = self.bridge.service.reader.device
+
+        def packets():
+            yield b"#window:hidden\n"
+            self.assertFalse(device.visible)
+            yield b"#window:visible\n"
+            self.assertTrue(device.visible)
+            yield b""
+
+        source = packets()
+
+        class Input:
+            def readline(self, limit):
+                return next(source)
+
+        self.impl.serve(self.bridge, Input(), BytesIO())
+        self.assertTrue(self.bridge.service.closed.is_set())
+
     def test_external_image_choice_survives_restart(self):
         self.assertEqual(self.call("imageSettings"), [1, {"autoImages": True}, None])
         self.assertTrue(self.call("setImageSettings", {"autoImages": 1})[2])

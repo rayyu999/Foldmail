@@ -6,11 +6,14 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import threading
+from types import SimpleNamespace
 
 
 def schedule():
     from AppKit import NSApplication
     from PyObjCTools import AppHelper
+    import UserNotifications as UN
     from desktop import main
     import providers
 
@@ -21,6 +24,28 @@ def schedule():
     main.CONFIG = main.SUPPORT / "settings.env"
     vault = main.Vault
     main.Vault = lambda directory: vault(directory, key_source=lambda create: b"T" * 32)
+
+    class Center:
+        """Keep the real notification objects, without contacting the system daemon."""
+        delegate = None
+        prompts = 0
+        messages = []
+
+        def setDelegate_(self, delegate):
+            self.delegate = delegate
+
+        def requestAuthorizationWithOptions_completionHandler_(self, options, done):
+            self.prompts += 1
+            done(options == UN.UNAuthorizationOptionAlert, None)
+
+        def addNotificationRequest_withCompletionHandler_(self, request, done):
+            content = request.content()
+            self.messages.append((str(content.title()), str(content.body()), dict(content.userInfo())))
+            if done:
+                done(None)
+
+    center = Center()
+    main.notification_center = lambda: center
     phase = os.environ["FOLDMAIL_SMOKE_PHASE"]
     for provider in ("MICROSOFT", "GOOGLE"):
         for field in ("CLIENT_ID", "CLIENT_SECRET"):
@@ -30,11 +55,14 @@ def schedule():
         raise providers.ProviderError("模拟离线")
 
     providers.connect_password = lambda provider, email, password: dict(provider=provider, email=email, password=password)
+    arrivals = []
+
     def inbox(profile, *args, **kwargs):
         desktop_letter.capture(profile, "example")
-        return [{"id": "example", "fromName": "缓存测试", "fromEmail": "sender@example.org",
-                 "to": "test@qq.com", "subject": "恢复测试", "body": "离线缓存正文",
-                 "date": "2026-12-17T12:00:00Z", "unread": True}]
+        original = {"id": "example", "fromName": "缓存测试", "fromEmail": "sender@example.org",
+                    "to": "test@qq.com", "subject": "恢复测试", "body": "离线缓存正文",
+                    "date": "2026-12-17T12:00:00Z", "unread": True}
+        return [*arrivals, original]
     providers.fetch_inbox = offline if phase == "offline" else inbox
     providers.send_mail = offline
     ready = """
@@ -123,12 +151,63 @@ def schedule():
             marker.write_text(str(ok))
             application.terminate_(None)
             return
-        service = application.delegate().service
         if phase == "welcome":
+            application.delegate().web.evaluateJavaScript_completionHandler_("""
+                window.foldmailMenu('compose');
+                document.querySelector('#cSubject').value = '草稿';
+                const menu = window.foldmailMenu;
+                window.foldmailMenu = action => { window.menuAction = action; menu(action); };
+                window.addEventListener('foldmailInboxChanged', () => { window.cacheChanged = true; });
+                document.querySelector('#compose').open;
+            """, simulate_notification)
+        else:
+            finish()
+
+    def simulate_notification(ok, error):
+        delegate = application.delegate()
+        assert ok and not error and center.prompts == 0 and center.delegate is delegate
+        delegate.window.close()
+        assert not delegate.service.reader.device.visible
+
+        def receive():
+            settings = {"background": True, "interval": 30, "notifications": True}
+            service = delegate.service
+            service.request("setReceiveSettings", settings)
+            assert center.prompts == 1
+            delegate.notify("private message")
             key = service.request("connect", {"provider": "qq", "email": "test@qq.com",
                                               "password": "fake-code", "remember": True})["account"]["id"]
             service.request("inbox", {"accountId": key})
+            arrivals.extend({"id": mid, "subject": "private", "date": "2026-12-18T12:00:00Z", "unread": True}
+                            for mid in ("new-1", "new-2"))
+            assert service.receiving.poll(allowed=lambda: not service.reader.device.visible) == 2
+            arrivals.clear()
+            service.request("inbox", {"accountId": key})
             service.request("patch", {"accountId": key, "id": "example", "fields": {"starred": True}})
+            response = SimpleNamespace(actionIdentifier=lambda: UN.UNNotificationDefaultActionIdentifier)
+            delegate.userNotificationCenter_didReceiveNotificationResponse_withCompletionHandler_(
+                center, response, lambda: AppHelper.callAfter(check_notification))
+
+        threading.Thread(target=receive, daemon=True).start()
+
+    def check_notification():
+        delegate = application.delegate()
+        assert center.messages == [("Foldmail", "收到 2 封新邮件", {})]
+        assert delegate.window.isVisible() and delegate.service.reader.device.visible
+        delegate.web.evaluateJavaScript_completionHandler_("""
+            window.cacheChanged && window.menuAction === 'inbox' &&
+                document.querySelector('#compose').open && document.querySelector('#cSubject').value === '草稿'
+        """, checked_notification)
+
+    def checked_notification(ok, error):
+        assert ok and not error
+        finish()
+
+    def finish():
+        service = application.delegate().service
+        if phase != "welcome":
+            settings = service.request("receiveSettings", {})
+            assert settings["background"] and settings["interval"] == 30 and settings["notifications"]
         close = service.close
 
         def verify_shutdown():
@@ -149,7 +228,7 @@ def smoke():
         shutil.copytree("dist/Foldmail.app", bundle, symlinks=True)
         info = bundle / "Contents/Info.plist"
         metadata = plistlib.loads(info.read_bytes())
-        metadata["CFBundleIdentifier"] = "com.foldmail.desktop.smoketest"
+        metadata["CFBundleIdentifier"] = "com.foldmail.desktop.smoketest." + Path(folder).name.replace("_", "-")
         info.write_bytes(plistlib.dumps(metadata))
         resources = bundle / "Contents/Resources"
         shutil.copyfile(__file__, resources / "macos_smoke.py")

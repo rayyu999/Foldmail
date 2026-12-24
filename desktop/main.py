@@ -6,6 +6,7 @@ from pathlib import Path
 
 import AppKit as Mac
 import objc
+import UserNotifications as UN
 from Foundation import NSDistributedNotificationCenter, NSMakeRect, NSMakeSize, NSObject, NSURL, NSUserDefaults
 from PyObjCTools import AppHelper
 from WebKit import WKWebView, WKWebViewConfiguration, WKWebsiteDataStore
@@ -14,6 +15,10 @@ import app
 import providers
 from desktop.service import CONFIG, SUPPORT, DesktopService, trusted_page
 from desktop.vault import Vault
+
+
+def notification_center():
+    return UN.UNUserNotificationCenter.currentNotificationCenter()
 
 
 def menu_item(menu, title, selector, key="", target=None):
@@ -63,7 +68,17 @@ def menu_bar(delegate):
     return bar
 
 
-class FoldmailDelegate(NSObject, protocols=[objc.protocolNamed("WKUIDelegate")]):
+class FoldmailDelegate(NSObject, protocols=[objc.protocolNamed("WKUIDelegate"),
+                                           objc.protocolNamed("WKNavigationDelegate"),
+                                           objc.protocolNamed("UNUserNotificationCenterDelegate")]):
+    def applicationWillFinishLaunching_(self, notification):
+        self.pageReady = self.pendingChange = self.pendingInbox = False
+        try:
+            self.center = notification_center()
+            self.center.setDelegate_(self)
+        except Exception:
+            self.center = None
+
     def applicationDidFinishLaunching_(self, notification):
         self.service = DesktopService(lambda url: AppHelper.callAfter(self.openURL, url),
                                       vault=Vault(SUPPORT / "Mailboxes"),
@@ -90,6 +105,7 @@ class FoldmailDelegate(NSObject, protocols=[objc.protocolNamed("WKUIDelegate")])
         config.userContentController().addScriptMessageHandler_name_(self, "foldmail")
         self.web = WKWebView.alloc().initWithFrame_configuration_(self.window.contentView().bounds(), config)
         self.web.setUIDelegate_(self)
+        self.web.setNavigationDelegate_(self)
         NSDistributedNotificationCenter.defaultCenter().addObserver_selector_name_object_(
             self, "screenLocked:", "com.apple.screenIsLocked", None)
         NSDistributedNotificationCenter.defaultCenter().addObserver_selector_name_object_(
@@ -100,6 +116,87 @@ class FoldmailDelegate(NSObject, protocols=[objc.protocolNamed("WKUIDelegate")])
         self.web.loadFileURL_allowingReadAccessToURL_(
             NSURL.fileURLWithPath_(str(app.PUBLIC / "index.html")), NSURL.fileURLWithPath_(str(app.PUBLIC)))
         self.showInbox_(None)
+        self.service.receiving.bind(notify=self.notify, changed=self.inboxChanged,
+                                    permission=self.requestNotificationPermission)
+        self.service.receiving.start_desktop()
+
+    @objc.python_method
+    def requestNotificationPermission(self):
+        # Called on a request worker. Keep the AppKit thread free for the system prompt.
+        if self.center is None or self.service.closed.is_set():
+            return False
+        completed = threading.Event()
+        allowed = False
+
+        def answered(granted, error):
+            nonlocal allowed
+            allowed = bool(granted and error is None)
+            completed.set()
+
+        try:
+            with objc.autorelease_pool():
+                self.center.requestAuthorizationWithOptions_completionHandler_(UN.UNAuthorizationOptionAlert, answered)
+            return completed.wait(60) and allowed and not self.service.closed.is_set()
+        except Exception:
+            return False
+
+    @objc.python_method
+    def notify(self, count):
+        if type(count) is not int or count <= 0 or self.center is None or self.service.closed.is_set():
+            return
+        try:
+            with objc.autorelease_pool():
+                content = UN.UNMutableNotificationContent.alloc().init()
+                content.setTitle_("Foldmail")
+                content.setBody_(f"收到 {count} 封新邮件")
+                request = UN.UNNotificationRequest.requestWithIdentifier_content_trigger_("inbox", content, None)
+                self.center.addNotificationRequest_withCompletionHandler_(request, None)
+        except Exception:
+            pass  # Mail is already stored even if the notification service is unavailable.
+
+    def userNotificationCenter_willPresentNotification_withCompletionHandler_(self, center, notification, done):
+        done(UN.UNNotificationPresentationOptionBanner | UN.UNNotificationPresentationOptionList)
+
+    def userNotificationCenter_didReceiveNotificationResponse_withCompletionHandler_(self, center, response, done):
+        try:
+            if response.actionIdentifier() == UN.UNNotificationDefaultActionIdentifier:
+                AppHelper.callAfter(self.openNotification)
+        finally:
+            done()
+
+    @objc.python_method
+    def openNotification(self):
+        self.pendingInbox = True
+        if getattr(self, "window", None) and not self.service.closed.is_set():
+            self.showInbox_(None)
+
+    @objc.python_method
+    def inboxChanged(self):
+        AppHelper.callAfter(self.markInboxChanged)
+
+    @objc.python_method
+    def markInboxChanged(self):
+        self.pendingChange = True
+        self.flushInbox()
+
+    def webView_didFinishNavigation_(self, web, navigation):
+        self.pageReady = True
+        self.flushInbox()
+
+    @objc.python_method
+    def flushInbox(self):
+        # WKWebView can suspend a hidden page. Coalesce changes until it is visible again.
+        if (not (self.pendingChange or self.pendingInbox) or not self.pageReady
+                or self.service.closed.is_set() or not self.service.reader.device.visible):
+            return
+        current = self.web.URL()
+        if not current or not trusted_page(True, str(current.absoluteString())):
+            return
+        script = "window.dispatchEvent(new Event('foldmailInboxChanged'));" if self.pendingChange else ""
+        if self.pendingInbox:
+            script += "window.foldmailMenu('inbox');"
+        self.web.evaluateJavaScript_completionHandler_(script, None)
+        self.pendingChange = self.pendingInbox = False
 
     def windowWillClose_(self, notification):
         self.service.reader.device.visible = False
@@ -110,7 +207,8 @@ class FoldmailDelegate(NSObject, protocols=[objc.protocolNamed("WKUIDelegate")])
         self.service.transfer.hide()
 
     def windowDidDeminiaturize_(self, notification):
-        self.service.reader.device.visible = True
+        self.service.reader.device.visible = not Mac.NSApplication.sharedApplication().isHidden()
+        self.flushInbox()
 
     def applicationDidHide_(self, notification):
         self.service.reader.device.visible = False
@@ -118,6 +216,7 @@ class FoldmailDelegate(NSObject, protocols=[objc.protocolNamed("WKUIDelegate")])
 
     def applicationDidUnhide_(self, notification):
         self.service.reader.device.visible = self.window.isVisible() and not self.window.isMiniaturized()
+        self.flushInbox()
 
     @objc.typedSelector(b"v@:@")
     def screenLocked_(self, notification):
@@ -130,6 +229,8 @@ class FoldmailDelegate(NSObject, protocols=[objc.protocolNamed("WKUIDelegate")])
     def applicationWillTerminate_(self, notification):
         NSDistributedNotificationCenter.defaultCenter().removeObserver_(self)
         self.service.close()
+        if self.center is not None:
+            self.center.setDelegate_(None)
         self.web.configuration().userContentController().removeScriptMessageHandlerForName_("foldmail")
 
     @objc.typedSelector(objc._C_NSBOOL + b"@:@" + objc._C_NSBOOL)
@@ -139,11 +240,15 @@ class FoldmailDelegate(NSObject, protocols=[objc.protocolNamed("WKUIDelegate")])
 
     @objc.IBAction
     def showInbox_(self, sender):
+        application = Mac.NSApplication.sharedApplication()
+        if application.isHidden():
+            application.unhide_(None)
         if self.window.isMiniaturized():
             self.window.deminiaturize_(None)
         self.service.reader.device.visible = True
         self.window.makeKeyAndOrderFront_(None)
-        Mac.NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
+        application.activateIgnoringOtherApps_(True)
+        self.flushInbox()
 
     @objc.python_method
     def command(self, name):

@@ -11,6 +11,10 @@
     "url": "https://files.pythonhosted.org/packages/5a/1c/b63723f331800828bda26088e87d09c0400480c4ba98c6ebbffd02bcb956/pyobjc_framework_webkit-13.1-cp312-cp312-macosx_10_13_universal2.whl",
     "sha256": "8e3b7ad228dfe609b8d608d7c26512f1fd06333b3ce4e93453fd1d4b9c038b7a"
   },
+  "pyobjc-framework-UserNotifications.whl": {
+    "url": "https://files.pythonhosted.org/packages/be/aa/fd8534a88d919f9600cbcd5c96afeae738615406c0ab797ba673f0fa3e0a/pyobjc_framework_usernotifications-13.1-cp312-cp312-macosx_10_13_universal2.whl",
+    "sha256": "a38c3584352450515b90b49217b348f16e9b54fb94d4184ee5c3de90d74eee44"
+  },
   "certifi.whl": {
     "url": "https://files.pythonhosted.org/packages/6d/39/5eec3296860b94ac20bb8ed807725b88f6adfab3f343df592afd975f5f86/certifi-2026.11.20-py3-none-any.whl",
     "sha256": "7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f"

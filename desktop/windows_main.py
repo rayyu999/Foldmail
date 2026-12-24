@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import threading
 
 import app
@@ -18,6 +19,7 @@ MAX_PACKET = 512 * 1024
 class Preferences:
     """Keep app preferences separate from encrypted mail."""
     def __init__(self, root):
+        self.receiving = root / "receiving.json"
         self.paths = {"PauseAutoReceive": root / "pause-auto-receive",
                       "PreviewUpdates": root / "preview-updates",
                       "BlockRemoteImages": root / "block-remote-images"}
@@ -36,6 +38,50 @@ class Preferences:
         except OSError:
             raise app.RequestError("无法保存应用设置，请检查目录权限。") from None
 
+    def stringForKey_(self, key):
+        app.require(key == "Receiving")
+        try:
+            return self.receiving.read_text(encoding="utf-8")
+        except (FileNotFoundError, UnicodeError):
+            return None
+        except OSError:
+            raise app.RequestError("无法读取收信设置，请检查目录权限。") from None
+
+    def setObject_forKey_(self, value, key):
+        app.require(key == "Receiving" and isinstance(value, str))
+        path = self.receiving
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=path.parent, prefix=".receiving-") as folder:
+                temp = Path(folder) / path.name
+                temp.write_text(value, encoding="utf-8")
+                temp.replace(path)
+        except OSError:
+            raise app.RequestError("无法保存收信设置，请检查目录权限。") from None
+
+
+def notifications_available():
+    # NotifyIcon uses the shell and has no per-app permission prompt.
+    if sys.platform != "win32":
+        return False
+    import ctypes
+    import winreg
+    try:
+        if not ctypes.windll.user32.FindWindowW("Shell_TrayWnd", None):
+            return False
+        for subkey, name in (("PushNotifications", "ToastEnabled"),
+                             (r"Explorer\Advanced", "EnableBalloonTips")):
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                                    "Software\\Microsoft\\Windows\\CurrentVersion\\" + subkey) as key:
+                    if winreg.QueryValueEx(key, name)[0] == 0:
+                        return False
+            except FileNotFoundError:
+                pass  # These overrides are absent on a default profile.
+        return True
+    except OSError:
+        return False
+
 
 def open_link(url):
     # DesktopService validates help URLs and creates the provider login URLs.
@@ -51,12 +97,28 @@ class Bridge:
         self.config = root / "settings.env"
         self.service = DesktopService(launch, config=self.config, preferences=Preferences(root),
                                       vault=WindowsVault(root / "Mailboxes"), install_update=self.install_update)
+        self.service.receiving.bind(notify=self.notify, changed=self.inbox_changed,
+                                    permission=lambda: self.control is not None and notifications_available(),
+                                    settings_changed=self.receiving_settings_changed)
         self.config_warning = ""
         if self.config.is_file():
             try:
                 self.service.reload_configuration()
             except app.RequestError as exc:
                 self.config_warning = str(exc)
+
+    def notify(self, count):
+        if (type(count) is int and 0 < count <= 2**31 - 1
+                and self.control is not None and not self.service.closed.is_set()):
+            self.control("#notify:" + str(count))
+
+    def inbox_changed(self):
+        if self.control is not None and not self.service.closed.is_set():
+            self.control("#inbox:changed")
+
+    def receiving_settings_changed(self, settings):
+        if not settings["notifications"] and self.control is not None:
+            self.control("#notifications:off")
 
     def install_update(self, path):
         if self.control is None:
@@ -135,6 +197,7 @@ def serve(bridge, source, output):
     if bridge.control is None:
         bridge.control = write
     try:
+        bridge.service.receiving.start_desktop()
         while not bridge.service.closed.is_set():
             line = source.readline(MAX_PACKET * 4 + 2)
             if not line or not line.endswith(b"\n"):

@@ -18,7 +18,7 @@ class Receiving:
         try:
             settings = json.loads(service.preferences.stringForKey_("Receiving"))
             self._validate(settings)
-        except (AttributeError, TypeError, ValueError, OSError, app.RequestError):
+        except (AttributeError, TypeError, ValueError, OSError, RecursionError, app.RequestError):
             settings = dict(background=False, interval=15, notifications=False)
         self._settings = settings
 
@@ -62,7 +62,7 @@ class Receiving:
                 app.require(not self.service.closed.is_set())
                 self._persist(data)
                 reschedule = any(data[key] != previous[key] for key in ("background", "interval"))
-                if reschedule and self._settings_changed:
+                if self._settings_changed:
                     try:
                         self._settings_changed(data.copy())
                     except Exception:
