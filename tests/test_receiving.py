@@ -211,3 +211,77 @@ class ReceivingTests(unittest.TestCase):
             self.assertEqual(self.receiving.poll(), 0)
         self.assertFalse(self.notifications)
         self.assertFalse(self.vault)
+
+    def test_notification_switch_does_not_interrupt_other_accounts_or_replay_mail(self):
+        self.configure()
+        a, b = self.connect(), self.connect("other")
+        for key in (a, b):
+            self.inbox(key, page("1"))
+
+        def receive(*args, **kwargs):
+            self.configure(notifications=False)
+            return page("2", "1")
+
+        with patch.object(providers, "fetch_inbox", side_effect=receive) as fetch:
+            self.receiving.poll()
+            self.assertEqual(fetch.call_count, 2)
+        self.configure()
+        with patch.object(providers, "fetch_inbox", return_value=page("2", "1")):
+            self.receiving.poll()
+        self.assertFalse(self.notifications)
+
+    def test_only_persisted_arrivals_can_notify_and_native_failure_does_not_undo_sync(self):
+        self.configure()
+        key = self.connect()
+        self.inbox(key, page("1"))
+        with patch.object(self.vault, "save", side_effect=OSError("private")):
+            self.assertIn("保存失败", self.inbox(key, page("2"))["warning"])
+        self.assertFalse(self.notifications)
+        notify = Mock(side_effect=OSError("private"))
+        self.receiving.bind(notify=notify, changed=Mock(side_effect=OSError("private")))
+        with patch.object(providers, "fetch_inbox", return_value=page("3", "2")):
+            self.assertEqual(self.receiving.poll(), 1)
+        notify.assert_called_once_with(1)
+        self.assertIn("3", self.vault[key]["remote"])
+
+    def test_desktop_timer_sleeps_when_off_reschedules_and_only_polls_hidden(self):
+        from queue import Queue
+        waits = Queue()
+        original = self.receiving._state.wait_for
+        device = self.service.reader.device
+        self.connect()
+
+        def wait_for(predicate, timeout=None):
+            waits.put(timeout)
+            # Expire a visible timer then a hidden one. All other waits are
+            # woken by real settings changes or shutdown, without wall-clock sleeps.
+            if timeout == 300 and not expired[0]:
+                expired[0] = True
+                return False
+            if timeout == 1800 and not expired[1]:
+                expired[1] = True
+                return False
+            return original(predicate, timeout)
+
+        expired = [False, False]
+        with patch.object(self.receiving._state, "wait_for", side_effect=wait_for), \
+                patch.object(providers, "fetch_inbox", return_value=page("1")) as fetch:
+            self.receiving.start_desktop()
+            self.receiving.start_desktop()
+            try:
+                self.assertIsNone(waits.get(timeout=3))
+                self.configure(interval=5)
+                self.assertEqual(waits.get(timeout=3), 300)
+                self.assertEqual(waits.get(timeout=3), 300)
+                fetch.assert_not_called()
+                device.visible = False
+                self.configure(interval=30)
+                self.assertEqual(waits.get(timeout=3), 1800)
+                self.assertEqual(waits.get(timeout=3), 1800)
+                fetch.assert_called_once()
+                self.configure(background=False)
+                self.assertIsNone(waits.get(timeout=3))
+            finally:
+                self.service.close()
+                self.receiving._thread.join(3)
+            self.assertFalse(self.receiving._thread.is_alive())
