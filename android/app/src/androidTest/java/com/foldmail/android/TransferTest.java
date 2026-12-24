@@ -154,7 +154,7 @@ public class TransferTest {
             await(screen, "document.getElementById('transferScan')");
             clearEmulatorDialog(inst.getUiAutomation());
             js(screen, "document.getElementById('transferScan').click()");
-            denyCamera(inst.getUiAutomation());
+            denyPermission(inst.getUiAutomation());
             await(screen, "document.querySelector('#transferDialog [role=alert]')?.textContent.includes('图片')"
                     + "&&!document.getElementById('transferImage').disabled");
             assertEquals(PackageManager.PERMISSION_DENIED, context.checkSelfPermission(Manifest.permission.CAMERA));
@@ -179,7 +179,7 @@ public class TransferTest {
         }
     }
 
-    private void denyCamera(UiAutomation ui) {
+    static void denyPermission(UiAutomation ui) {
         long deadline = SystemClock.elapsedRealtime() + 15000;
         String active = "";
         while (SystemClock.elapsedRealtime() < deadline) {
@@ -200,7 +200,7 @@ public class TransferTest {
             }
             SystemClock.sleep(100);
         }
-        fail("Did not see the camera denial action, active package: " + active);
+        fail("Did not see the permission denial action, active package: " + active);
     }
 
     private void scanImage(ActivityScenario<MainActivity> screen, Instrumentation inst, String value,

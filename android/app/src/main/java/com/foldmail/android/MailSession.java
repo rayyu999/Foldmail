@@ -2,6 +2,8 @@ package com.foldmail.android;
 
 import android.app.Activity;
 import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
 
 import com.chaquo.python.PyObject;
 import com.chaquo.python.Python;
@@ -10,8 +12,9 @@ import com.chaquo.python.android.AndroidPlatform;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.BooleanSupplier;
 
-/** One service per running task. A browser handoff can outlive its Activity. */
+/** The Activity and the system job share one Python service and its per-mailbox locks. */
 final class MailSession {
     // All local mutations, teardown and the next service's startup share one queue.
     // No network call can delay it or write back after a new session has loaded.
@@ -21,21 +24,51 @@ final class MailSession {
     private static final ExecutorService LOGIN = Executors.newSingleThreadExecutor();
     // The Python service owns transfer I/O. Serialize controls with hide, away from inbox and login work.
     private static final ExecutorService TRANSFER = Executors.newSingleThreadExecutor();
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static MailSession current;
 
     final Device device;
     private volatile PyObject service;
     private CompletableFuture<Void> login;
 
-    private MailSession(Activity activity) {
-        device = new Device(activity);
+    private boolean headless = true;
+    private boolean polling;
+
+    private MailSession(Context context) {
+        device = new Device(context);
     }
 
     // Called on the main thread. The session never holds a strong Activity reference.
     static MailSession attach(Activity activity) {
         if (current == null) current = new MailSession(activity);
+        current.headless = false;
         current.device.attach(activity);
         return current;
+    }
+
+    // JobService callbacks and Activity lifecycle changes run on the main thread.
+    static boolean poll(Context context, BooleanSupplier allowed, Runnable done) {
+        if (current == null) current = new MailSession(context);
+        MailSession session = current;
+        if (session.polling || session.device.readerVisible()) return false;
+        session.polling = true;
+        session.start(context, backend -> NETWORK.execute(() -> {
+            Device device = session.device;
+            device.job.set(allowed);
+            try {
+                if (backend != null && device.pollAllowed()) backend.callAttr("poll");
+            } catch (RuntimeException ignored) {
+                // Leave the next attempt to the periodic job. Never launch UI for a failed sync.
+            } finally {
+                device.job.remove();
+                MAIN.post(() -> {
+                    session.polling = false;
+                    if (session.headless && current == session) session.retire();
+                    done.run();
+                });
+            }
+        }));
+        return true;
     }
 
     void start(Context context, java.util.function.Consumer<PyObject> ready) {
@@ -94,6 +127,7 @@ final class MailSession {
             case "inbox":
             case "connect":
             case "send":
+            case "setReceiveSettings": // May wait for the system notification permission dialog.
             case "checkUpdates":
             case "downloadUpdate":
             case "installUpdate":
@@ -125,8 +159,13 @@ final class MailSession {
 
     void detach(Activity activity) {
         if (!device.detach(activity) || !activity.isFinishing()) return;
+        retire();
+    }
+
+    private void retire() {
         current = null;
         device.cancelled = true;
+        device.notifications.complete(false);
         LOCAL.execute(() -> {
             device.retire();
             if (service != null) service.callAttr("close");

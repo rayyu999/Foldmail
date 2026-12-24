@@ -12,7 +12,8 @@ from desktop.transfer import Transfer
 RECORD = re.compile(r"[A-Za-z0-9_-]{22}")
 METHODS = {"session", "cached", "connect", "inbox", "send", "patch", "disconnect",
            "mailContent", "mailImage", "closeMailContent", "imageSettings", "setImageSettings",
-           "autoReceive", "external", "openMailLink", "oauth", "updateSettings",
+           "autoReceive", "receiveSettings", "setReceiveSettings",
+           "external", "openMailLink", "oauth", "updateSettings",
            "setUpdateChannel", "checkUpdates", "downloadUpdate", "openReleases", "installUpdate"} | Transfer.METHODS
 
 
@@ -48,6 +49,22 @@ class PhoneStorage:
     def remove(self, key):
         try:
             self.device.removeRecord(key)
+        except Exception:
+            raise OSError from None
+
+    def stringForKey_(self, key):
+        if key != "Receiving":
+            return None
+        try:
+            return self.device.receiveSettings()
+        except Exception:
+            raise OSError from None
+
+    def setObject_forKey_(self, value, key):
+        if key != "Receiving":
+            raise KeyError(key)
+        try:
+            self.device.setReceiveSettings(value)
         except Exception:
             raise OSError from None
 
@@ -112,6 +129,24 @@ class AndroidBridge:
                                       cancelled=device.isLoginCancelled, platform="android",
                                       save_update=self.save_update, android_google=AndroidGoogle(device),
                                       reader_device=device)
+        self.service.receiving.bind(notify=device.notifyMail, changed=device.inboxChanged,
+                                    permission=device.requestNotifications, settings_changed=self.schedule)
+        # A force-stop can remove persisted jobs. Reconcile on startup without resetting an existing timer.
+        try:
+            self.schedule(self.service.receiving.settings())
+        except OSError:
+            # A scheduler failure must not prevent access to the local inbox.
+            pass
+
+    def schedule(self, settings):
+        try:
+            self.device.scheduleReceiving(settings["background"], settings["interval"])
+        except Exception:
+            raise OSError from None
+
+    def poll(self):
+        # This entry point is for JobService only. It isn't part of the WebView API.
+        return self.service.receiving.poll(allowed=self.device.pollAllowed)
 
     def save_update(self, asset, cancelled):
         path = None

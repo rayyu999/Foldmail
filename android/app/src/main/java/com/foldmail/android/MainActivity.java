@@ -24,6 +24,8 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 
 import androidx.activity.ComponentActivity;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.core.content.ContextCompat;
 import androidx.webkit.JavaScriptReplyProxy;
 import androidx.webkit.WebViewCompat;
@@ -45,6 +47,10 @@ public final class MainActivity extends ComponentActivity {
     private static final String POLICY = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
             + "img-src 'self' data:; base-uri 'none'; frame-src 'none'; form-action 'none'; frame-ancestors 'none'";
     private MailSession session;
+    final ActivityResultLauncher<String> notificationPermission = registerForActivityResult(
+            new ActivityResultContracts.RequestPermission(), granted -> session.device.notifications.complete(granted));
+    private boolean pageReady;
+    private boolean openInbox;
     private TransferScanner scanner;
     private final BroadcastReceiver screenOff = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
@@ -62,6 +68,8 @@ public final class MainActivity extends ComponentActivity {
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        openInbox = saved == null ? MailNotifications.OPEN_INBOX.equals(getIntent().getAction())
+                : saved.getBoolean("openInbox");
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.WHITE);
         if (Build.VERSION.SDK_INT >= 30) {
@@ -149,7 +157,11 @@ public final class MainActivity extends ComponentActivity {
             }
 
             @Override public void onPageFinished(WebView view, String url) {
-                if (HOME.equals(url) && !closed) view.setVisibility(View.VISIBLE);
+                if (HOME.equals(url) && !closed) {
+                    view.setVisibility(View.VISIBLE);
+                    pageReady = true;
+                    deliverInboxEvents();
+                }
             }
         });
         WebViewCompat.addWebMessageListener(web, "foldmailAndroid", Collections.singleton(ORIGIN),
@@ -184,6 +196,33 @@ public final class MainActivity extends ComponentActivity {
         root.removeAllViews();
         root.addView(web);
         web.loadUrl(HOME);
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (MailNotifications.OPEN_INBOX.equals(intent.getAction())) {
+            openInbox = true;
+            deliverInboxEvents();
+        }
+    }
+
+    @Override protected void onSaveInstanceState(Bundle out) {
+        out.putBoolean("openInbox", openInbox);
+        super.onSaveInstanceState(out);
+    }
+
+    void deliverInboxEvents() {
+        if (closed || !pageReady || session.device.activity() != this
+                || !session.device.readerVisible() || !HOME.equals(web.getUrl())) return;
+        boolean changed = Device.takeInboxChange();
+        if (!changed && !openInbox) return;
+        String events = (changed ? "window.dispatchEvent(new Event('foldmailInboxChanged'));" : "")
+                + (openInbox ? "window.foldmailMenu('inbox');" : "");
+        openInbox = false;
+        // The WebView can finish loading before the encrypted account list has been restored.
+        web.evaluateJavascript("(()=>{const deliver=()=>{" + events + "};"
+                + "if(!Foldmail.snapshot().starting)return deliver();"
+                + "const off=Foldmail.subscribe(()=>{if(!Foldmail.snapshot().starting){off();deliver()}})})()", null);
     }
 
     private WebResourceResponse asset(WebResourceRequest request) {
@@ -265,6 +304,7 @@ public final class MainActivity extends ComponentActivity {
         if (session != null) session.device.setVisible(this, true);
         if (web != null) web.onResume();
         scanner.resume();
+        deliverInboxEvents();
     }
 
     @Override protected void onDestroy() {

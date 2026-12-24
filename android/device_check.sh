@@ -46,7 +46,9 @@ export JAVA_HOME="$JAVA_HOME_17_X64"
 tools="$ANDROID_HOME/build-tools/35.0.0"
 release=app/build/outputs/apk/release/app-release-unsigned.apk
 "$tools/aapt" dump badging "$release" > "$RUNNER_TEMP/foldmail-manifest.txt"
-grep -F "uses-permission: name='android.permission.CAMERA'" "$RUNNER_TEMP/foldmail-manifest.txt"
+for permission in CAMERA RECEIVE_BOOT_COMPLETED POST_NOTIFICATIONS; do
+    grep -F "uses-permission: name='android.permission.$permission'" "$RUNNER_TEMP/foldmail-manifest.txt"
+done
 if grep -E "^(uses-feature|uses-implied-feature): name='android.hardware.camera|^uses-permission: name='android.permission.(READ_MEDIA_IMAGES|READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE)'" "$RUNNER_TEMP/foldmail-manifest.txt"; then
     echo "The scanner must allow installation without a camera and need no storage permission."
     exit 1
@@ -74,7 +76,9 @@ if ! gradle --console=plain :app:connectedDebugAndroidTest; then
     exit 1
 fi
 grep -rql 'denialKeepsImagePickerAvailableAndScanNeverNavigates' app/build/outputs/androidTest-results/connected
-echo "Verified the Android transfer instrumentation ran on API 35."
+grep -rql 'noActivityJobReadsAndUpdatesAnEncryptedMailbox' app/build/outputs/androidTest-results/connected
+grep -rql 'persistedJobFollowsSettingsEvenWhenNotificationPermissionIsDenied' app/build/outputs/androidTest-results/connected
+echo "Verified the Android transfer and mail receiving instrumentation ran on API 35."
 adb pull /sdcard/foldmail-remote-image.png screenshots/remote-image.png
 # Gradle reinstalls the target and resets AppOps. Run the authorized-source
 # scenario separately, after the final install, on this disposable AVD only.

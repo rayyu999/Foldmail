@@ -33,6 +33,8 @@ import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
 import java.util.Arrays;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
@@ -45,6 +47,8 @@ public final class Device {
     private static final Pattern ID = Pattern.compile("[A-Za-z0-9_-]{22}");
     private static final Pattern UPDATE_NAME = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]*\\.apk");
     private static final int IV_BYTES = 12;
+    // A headless session may be released before the next Activity is created.
+    private static final AtomicBoolean PENDING_INBOX = new AtomicBoolean();
     private final Context context;
     private final File directory;
     private final File cacheDirectory;
@@ -52,18 +56,20 @@ public final class Device {
     final GoogleAuth googleAuth;
     final TransferNetwork transferNetwork;
     private final UpdateInstaller installer;
-    private volatile WeakReference<Activity> owner;
+    final MailNotifications notifications;
+    final ThreadLocal<BooleanSupplier> job = new ThreadLocal<>();
+    private volatile WeakReference<Activity> owner = new WeakReference<>(null);
     volatile boolean cancelled;
     volatile Thread loginThread;
     private volatile boolean visible;
     private boolean retired;
 
-    Device(Activity activity) {
-        attach(activity);
-        context = activity.getApplicationContext();
-        directory = new File(activity.getNoBackupFilesDir(), "mailboxes");
-        cacheDirectory = new File(activity.getCacheDir(), "updates");
-        preferences = activity.getSharedPreferences("foldmail", Context.MODE_PRIVATE);
+    Device(Context source) {
+        context = source.getApplicationContext();
+        directory = new File(context.getNoBackupFilesDir(), "mailboxes");
+        cacheDirectory = new File(context.getCacheDir(), "updates");
+        preferences = context.getSharedPreferences("foldmail", Context.MODE_PRIVATE);
+        notifications = new MailNotifications(context, this);
         googleAuth = new GoogleAuth(this, context, new GoogleAuth.PlayGateway(this), GoogleAuth.TIMEOUT_MS);
         transferNetwork = new TransferNetwork(context.getSystemService(ConnectivityManager.class));
         installer = new UpdateInstaller(context, cacheDirectory, preferences);
@@ -168,6 +174,47 @@ public final class Device {
 
     public void setAutoReceive(boolean enabled) {
         preferences.edit().putBoolean("autoReceive", enabled).apply();
+    }
+
+    public String receiveSettings() {
+        return preferences.getString("Receiving", null);
+    }
+
+    public synchronized void setReceiveSettings(String value) throws IOException {
+        checkWritable();
+        if (!preferences.edit().putString("Receiving", value).commit()) throw new IOException();
+    }
+
+    public synchronized void scheduleReceiving(boolean enabled, int interval) throws IOException {
+        checkWritable();
+        MailJob.schedule(context, enabled, interval);
+    }
+
+    public boolean pollAllowed() {
+        BooleanSupplier active = job.get();
+        return active != null && active.getAsBoolean() && !visible && !stopped();
+    }
+
+    public boolean requestNotifications() {
+        return notifications.request();
+    }
+
+    public void notifyMail(int count) {
+        notifications.post(count);
+    }
+
+    boolean canNotify() {
+        // A foreground sync on another worker is independent of a cancelled system job.
+        return job.get() == null ? !stopped() : pollAllowed();
+    }
+
+    static boolean takeInboxChange() {
+        return PENDING_INBOX.getAndSet(false);
+    }
+
+    public void inboxChanged() {
+        PENDING_INBOX.set(true);
+        if (activity() instanceof MainActivity screen) screen.runOnUiThread(screen::deliverInboxEvents);
     }
 
     public boolean previewUpdates() {

@@ -31,6 +31,13 @@ class Device:
     def __init__(self):
         self.records = {}
         self.paused = False
+        self.receiving = None
+        self.schedule = None
+        self.permission = False
+        self.permission_requests = 0
+        self.notifications = []
+        self.changes = 0
+        self.poll_active = True
         self.images = True
         self.visible = True
         self.urls = []
@@ -81,6 +88,28 @@ class Device:
 
     def setAutoReceive(self, enabled):
         self.paused = not enabled
+
+    def receiveSettings(self):
+        return self.receiving
+
+    def setReceiveSettings(self, value):
+        self.receiving = value
+
+    def scheduleReceiving(self, enabled, interval):
+        self.schedule = interval if enabled else None
+
+    def requestNotifications(self):
+        self.permission_requests += 1
+        return self.permission
+
+    def notifyMail(self, count):
+        self.notifications.append(count)
+
+    def inboxChanged(self):
+        self.changes += 1
+
+    def pollAllowed(self):
+        return self.poll_active
 
     def previewUpdates(self):
         return self.preview
@@ -626,6 +655,113 @@ class AndroidTest(unittest.TestCase):
             self.assertTrue(json.loads(reply)[2])
         for raw in ("[]", "bad", '{"id":true,"method":"session","data":{}}', "x" * 530000):
             self.assertIsNone(self.bridge.reply(raw))
+
+    def test_receiving_preferences_schedule_and_denial_are_independent(self):
+        initial = dict(background=False, interval=15, notifications=False)
+        self.assertEqual(self.call("receiveSettings"), initial)
+        self.assertIsNone(self.device.schedule)
+        self.assertEqual(self.device.permission_requests, 0)
+        settings = dict(initial, background=True, interval=30)
+        self.call("setReceiveSettings", **settings)
+        self.assertEqual(json.loads(PhoneStorage(self.device).stringForKey_("Receiving")), settings)
+        self.assertEqual(self.device.schedule, 30)
+        self.assertEqual(self.device.permission_requests, 0)
+        packet = dict(id=7, method="setReceiveSettings", data=dict(settings, notifications=True))
+        self.assertIn("通知权限", json.loads(self.bridge.reply(json.dumps(packet)))[2])
+        self.assertEqual(self.device.permission_requests, 1)
+        self.assertFalse(self.call("receiveSettings")["notifications"])
+        self.assertEqual(self.device.schedule, 30)
+        self.device.schedule = None
+        self.reopen()
+        self.assertEqual(self.device.schedule, 30)
+        self.assertEqual(self.device.permission_requests, 1)
+        self.assertTrue(self.device.autoReceive())
+        self.call("setReceiveSettings", **dict(settings, background=False))
+        self.assertIsNone(self.device.schedule)
+        self.assertEqual(self.call("receiveSettings")["interval"], 30)
+        self.assertFalse(self.device.records)
+
+    def test_damaged_receiving_preference_does_not_block_the_local_inbox(self):
+        key = self.connect(True)
+        with patch.object(self.device, "receiveSettings", side_effect=RuntimeError("private")):
+            self.assertEqual(self.reopen()["accounts"][0]["id"], key)
+        self.assertEqual(self.call("receiveSettings"), dict(background=False, interval=15, notifications=False))
+        self.assertIsNone(self.device.schedule)
+
+    def test_page_cannot_start_a_job_supply_notification_text_or_set_a_short_interval(self):
+        for method, data in (("poll", {}), ("notifyMail", {"count": 1, "subject": "untrusted"}),
+                             ("setReceiveSettings", dict(background=True, interval=5, notifications=True))):
+            packet = json.dumps(dict(id=7, method=method, data=data))
+            self.assertTrue(json.loads(self.bridge.reply(packet))[2])
+        self.assertIsNone(self.device.schedule)
+        self.assertEqual(self.device.permission_requests, 0)
+        self.assertFalse(self.device.notifications)
+
+    def test_headless_job_restores_the_vault_and_only_reports_new_mail_counts(self):
+        key = self.connect(True)
+        self.device.permission = True
+        self.call("setReceiveSettings", background=True, interval=60, notifications=True)
+        self.bridge.close()
+        self.device.visible = False
+        self.bridge = AndroidBridge(self.device)
+        old = {"id": "3:1", "unread": True, "body": "private body", "date": "2026-12-01T08:00:00Z"}
+        new = dict(old, id="3:2", date="2026-12-02T08:00:00Z")
+        with patch.object(providers, "fetch_inbox", side_effect=[
+                providers.InboxPage([old], source="imap:3"), providers.InboxPage([new, old], source="imap:3")]):
+            self.bridge.poll()
+            self.assertEqual(self.device.notifications, [])
+            self.bridge.poll()
+        self.assertEqual(self.device.notifications, [1])
+        self.assertEqual(type(self.device.notifications[0]), int)
+        self.assertGreater(self.device.changes, 0)
+        self.assertEqual(self.device.permission_requests, 1)
+        self.assertFalse(self.device.urls)
+        self.reopen()
+        self.assertEqual({m["id"] for m in self.call("cached", accountId=key)["messages"]}, {"3:1", "3:2"})
+
+    def test_headless_google_refresh_uses_only_the_saved_identity_and_never_prompts(self):
+        email = "me@example.org"
+        self.device.googleToken = Mock(return_value=json.dumps({"email": email, "token": "short-lived"}))
+        with patch.object(providers, "_http_json", return_value={"emailAddress": email}):
+            key = self.call("oauth", provider="gmail", remember=True)["account"]["id"]
+        self.call("setReceiveSettings", background=True, interval=15, notifications=False)
+        self.bridge.close()
+        self.device.googleToken.reset_mock()
+        self.device.visible = False
+        self.bridge = AndroidBridge(self.device)
+
+        def fetch(profile, **kwargs):
+            token = providers._get_access_token(profile)
+            return providers.InboxPage([{"id": "1", "body": "synced" if token == "short-lived" else ""}],
+                                       source="gmail")
+
+        with patch.object(providers, "_http_json", return_value={"emailAddress": email}), patch.object(
+                providers, "fetch_inbox", side_effect=fetch):
+            self.bridge.poll()
+        self.device.googleToken.assert_called_once_with(email, "", False)
+        self.assertEqual(self.call("cached", accountId=key)["messages"][0]["body"], "synced")
+        self.assertNotIn("short-lived", self.device.records[key])
+        self.assertFalse(self.device.urls)
+
+    def test_job_stopped_while_waiting_for_the_provider_cannot_notify(self):
+        key = self.connect(True)
+        self.device.permission = True
+        self.call("setReceiveSettings", background=True, interval=15, notifications=True)
+        first = {"id": "3:1", "unread": True, "date": "2026-12-01T08:00:00Z"}
+        with patch.object(providers, "fetch_inbox", return_value=providers.InboxPage([first], source="imap:3")):
+            self.call("inbox", accountId=key)
+        self.device.visible = False
+
+        def stopped(*args, **kwargs):
+            self.device.poll_active = False
+            return providers.InboxPage([dict(first, id="3:2", date="2026-12-02T08:00:00Z"), first], source="imap:3")
+
+        with patch.object(providers, "fetch_inbox", side_effect=stopped) as fetch:
+            self.bridge.poll()
+            fetch.assert_called_once()
+            self.bridge.poll()
+            fetch.assert_called_once()
+        self.assertFalse(self.device.notifications)
 
     def test_update_preferences_default_persist_and_stay_independent(self):
         storage = PhoneStorage(self.device)
