@@ -68,9 +68,10 @@ test("disconnect invalidates pending mail and blocks stale send", async () => {
   await assert.rejects(box.send({ accountId: a.id, to: "b@example.org", subject: "Hi", body: "body" }));
 });
 
-function desktopClient(request) {
+function desktopClient(request, events = {}) {
   const ctx = { location: { origin: "file://", search: "" }, URLSearchParams, Date, console, setTimeout, clearTimeout };
   ctx.window = ctx;
+  ctx.addEventListener = (event, callback) => { events[event] = callback; };
   ctx.foldmailRequest = (method, payload) => request(method, payload);
   vm.createContext(ctx);
   for (const file of ["sample", "store"]) vm.runInContext(readFileSync("public/" + file + ".js", "utf8"), ctx);
@@ -228,4 +229,45 @@ test("automatic categories cover notifications, bills, promotions and English ma
   assert.equal(kind({ subject: "Product Weekly Digest", body: "Top stories this week" }), "news");
   assert.equal(kind({ subject: "普通问候", body: "最近怎么样？" }), null);
   assert.equal(kind({ subject: "您的订单已发货", folder: "sent" }), null);
+});
+
+test("native background completion merges local cache without another network request or losing local flags", async () => {
+  const events = {};
+  let reads = 0;
+  const box = desktopClient(async (method, data) => {
+    if (method === "session") return { accounts: [{...a}], autoReceive: false };
+    if (method === "cached") {
+      assert.equal(data.accountId, a.id);
+      reads++;
+      return { messages: reads === 1 ? [mail] : [mail, {...mail, id: "new"}], lastSync: "2026-12-24T09:30:00Z" };
+    }
+    if (method === "patch") return {};
+    assert.fail(method);
+  }, events);
+  await box.init();
+  box.patch(a.id, mail.id, { starred: true });
+  await events.foldmailInboxChanged();
+  assert.equal(reads, 2);
+  assert.equal(box.snapshot().messages.length, 2);
+  assert.equal(box.snapshot().messages.find(m => m.id === mail.id).starred, true);
+  assert.equal(box.snapshot().accounts[0].lastSync, "2026-12-24T09:30:00Z");
+});
+
+test("a delayed cache refresh cannot replace a newer foreground sync", async () => {
+  const events = {};
+  let release, first = true;
+  const box = desktopClient(async method => {
+    if (method === "session") return { accounts: [{...a}], autoReceive: false };
+    if (method === "cached" && first) { first = false; return { messages: [mail] }; }
+    if (method === "cached") return new Promise(resolve => { release = resolve; });
+    if (method === "inbox") return { messages: [{...mail, id: "newer"}] };
+    assert.fail(method);
+  }, events);
+  await box.init();
+  const stale = events.foldmailInboxChanged();
+  await new Promise(resolve => setImmediate(resolve));
+  await box.refresh();
+  release({ messages: [mail] });
+  await stale;
+  assert.equal(box.snapshot().messages[0].id, "newer");
 });
