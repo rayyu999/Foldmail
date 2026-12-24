@@ -13,6 +13,8 @@ function bridge(preset) {
     serial: 0,
     // The native session offers Google sign-in without configuration; preset.session overrides it.
     session: Object.assign({ accounts: [], oauth: { outlook: true, gmail: true }, storageWarning: '', autoReceive: true }, preset.session),
+    receiving: { background: false, interval: 15, notifications: false },
+    denyNotifications: false,
     // Simulated update service; `gate` holds every reply until the test releases it. As in the app, only one update request runs at a time.
     updates: Object.assign({
       version: '0.3.4-beta.2', channel: 'stable', prerelease: true,
@@ -52,6 +54,14 @@ function bridge(preset) {
     },
     reloadConfiguration: () => ({ oauth: { ...state.session.oauth } }),
     autoReceive: ({ enabled }) => { state.session.autoReceive = enabled; return {}; },
+    receiveSettings: () => ({ ...state.receiving }),
+    setReceiveSettings: ({ background, interval, notifications }) => {
+      if (notifications && !state.receiving.notifications && state.denyNotifications) {
+        throw new Error('未获系统通知权限，请在系统设置中允许通知。');
+      }
+      state.receiving = { background, interval, notifications };
+      return methods.receiveSettings();
+    },
     connect: data => connect(data, data.email),
     // oauthError fails the authorization; holdLogin keeps it pending, as the native side does while the browser or the account chooser is open.
     oauth: data => {
@@ -180,6 +190,7 @@ function bridge(preset) {
     // A plain browser page has no native bridge, so it offers no update entry at all.
     assert.ok(await page.locator('#settingsBtn').isHidden());
     assert.ok(await page.locator('#welcomeSettings').isHidden());
+    assert.equal(await page.evaluate(() => typeof window.Foldmail.openSettings), 'undefined');
     assert.equal(await page.evaluate(() => typeof window.Foldmail.openTransfer), 'undefined');
     assert.equal(await page.evaluate(() => typeof window.foldmailMenu), 'undefined');
     const art = await page.locator('.mail-art img').boundingBox();
@@ -547,6 +558,34 @@ function bridge(preset) {
       await app.locator('#manageBtn').click();
       await dialog.getByRole('button', { name: '返回欢迎页' }).click();
       await app.locator('#welcome').waitFor({ state: 'visible' });
+      assert.deepEqual(pageErrors, []);
+      await app.close();
+    }
+
+    // Clicking a notification must respect a draft, then return to all inboxes without opening a letter.
+    {
+      const accounts = ['first', 'second'].map(id => ({
+        id, email: id + '@example.org', provider: 'outlook', remembered: true, lastSync: '',
+      }));
+      const { page: app, pageErrors, calls } = await openDesktop({ accounts, autoReceive: false });
+      const inbox = () => app.evaluate(() => window.foldmailMenu('inbox'));
+      await app.locator('#accounts [data-account="first"]').click();
+      await app.locator('#categories [data-view="social"]').click();
+      await app.locator('#search').fill('无匹配结果');
+      await app.locator('#composeBtn').click();
+      await app.locator('#cBody').fill('还在编辑的正文');
+      await inbox();
+      assert.ok(await app.locator('#compose').isVisible());
+      assert.equal(await app.locator('#cBody').inputValue(), '还在编辑的正文');
+      assert.equal(await app.evaluate(() => document.activeElement.id), 'cBody');
+      assert.equal(await app.locator('#viewTitle').innerText(), '社交');
+      await app.locator('#cCancel').click();
+      await inbox();
+      assert.equal(await app.locator('#viewTitle').innerText(), '收件箱');
+      assert.equal(await app.locator('#search').inputValue(), '');
+      assert.ok(await app.locator('#chip').isHidden());
+      assert.equal(await app.locator('#rows .row.is-unread').count(), 2);
+      assert.deepEqual((await calls()).filter(c => ['mailContent', 'patch'].includes(c.method)), []);
       assert.deepEqual(pageErrors, []);
       await app.close();
     }
@@ -1425,6 +1464,94 @@ function bridge(preset) {
     const noMacCopy = async (locator) => {
       assert.doesNotMatch(await locator.innerText(), /Mac|钥匙串|Foldmail\.app/);
     };
+    // Each native platform stores a single set of receiving preferences, separate from foreground polling.
+    for (const [platform, open] of [['macos', openDesktop], ['windows', openWindows], ['android', openPhone]]) {
+      const client = await open();
+      const app = client.page || client.phone;
+      const mobile = platform === 'android';
+      if (mobile) await app.setViewportSize({ width: 320, height: 568 });
+      const settings = app.locator('#updateSettings');
+      const background = settings.getByRole('checkbox', { name: '后台收信', exact: true });
+      const frequency = settings.getByRole('combobox', { name: '后台收信频率' });
+      const notifications = settings.getByRole('checkbox', { name: '新邮件通知', exact: true });
+      const ready = () => settings.getByRole('checkbox', { name: '后台收信', disabled: false }).waitFor();
+      const calls = method => app.evaluate(name => window.__bridge.calls.filter(c => c.method === name).map(c => c.data), method);
+      const reopen = async () => {
+        await settings.getByRole('button', { name: '关闭' }).click();
+        await settings.waitFor({ state: 'detached' });
+        await app.locator('#welcomeSettings').click();
+      };
+      await app.locator('#welcomeSettings').click();
+      await ready();
+      assert.deepEqual(await calls('receiveSettings'), [{}]);
+      assert.ok(!await background.isChecked() && !await notifications.isChecked());
+      assert.ok(await notifications.isEnabled() && await frequency.isDisabled());
+      assert.equal(await frequency.inputValue(), '15');
+      assert.deepEqual(await frequency.evaluate(el => Array.from(el.options, o => Number(o.value))),
+        mobile ? [15, 30, 60] : [5, 15, 30, 60]);
+      if (mobile) {
+        assert.ok(await settings.locator('.fm-panel').evaluate(el => el.scrollWidth <= el.clientWidth));
+        for (const box of [background, notifications]) {
+          assert.ok(await box.evaluate(el => el.labels[0].getBoundingClientRect().height >= 44));
+        }
+        assert.ok((await frequency.boundingBox()).height >= 44);
+      }
+
+      // Explanatory text is safe to tap. A slow save locks only the receiving controls.
+      await settings.getByText('保存在本机的邮箱').click();
+      assert.deepEqual(await calls('setReceiveSettings'), []);
+      await holdReplies(app);
+      await background.press('Space');
+      for (const control of [background, frequency, notifications]) assert.ok(await control.isDisabled());
+      await notifications.evaluate(el => el.click());
+      await releaseReplies(app);
+      await ready();
+      assert.ok(await background.evaluate(el => document.activeElement === el));
+      assert.deepEqual(await calls('setReceiveSettings'), [{ background: true, interval: 15, notifications: false }]);
+      const interval = mobile ? 30 : 5;
+      await frequency.selectOption(String(interval));
+      await ready();
+      assert.deepEqual((await calls('setReceiveSettings')).at(-1), { background: true, interval, notifications: false });
+
+      // Permission denial rolls back the notification switch alone.
+      await app.evaluate(() => { window.__bridge.denyNotifications = true; });
+      await notifications.click();
+      const denied = settings.getByRole('alert').filter({ hasText: '未获系统通知权限，请在系统设置中允许通知。' });
+      await denied.waitFor();
+      assert.ok(!await notifications.isChecked() && await background.isChecked());
+      assert.equal(await frequency.inputValue(), String(interval));
+      if (process.env.CI) await settings.screenshot({ path: platform + '-receiving-update.png' });
+
+      // Notifications also work without background polling. Reopening cannot bypass a pending write.
+      await background.uncheck();
+      await ready();
+      assert.ok(await frequency.isDisabled());
+      await app.evaluate(() => { window.__bridge.denyNotifications = false; });
+      await holdReplies(app);
+      await notifications.click();
+      await reopen();
+      assert.ok(await background.isDisabled() && await notifications.isDisabled());
+      await releaseReplies(app);
+      await ready();
+      assert.deepEqual((await calls('setReceiveSettings')).at(-1), { background: false, interval, notifications: true });
+      await reopen();
+      await ready();
+      assert.ok(await notifications.isChecked() && !await background.isChecked());
+      assert.ok(await denied.isHidden());
+      assert.equal(await frequency.inputValue(), String(interval));
+      await background.check();
+      await ready();
+      assert.equal(await frequency.inputValue(), String(interval));
+      assert.deepEqual((await calls('setReceiveSettings')).at(-1), { background: true, interval, notifications: true });
+      await notifications.uncheck();
+      await ready();
+      assert.deepEqual((await calls('setReceiveSettings')).at(-1), { background: true, interval, notifications: false });
+      assert.deepEqual(await calls('autoReceive'), []);
+      assert.deepEqual(client.pageErrors || client.errors, []);
+      assert.deepEqual(client.outside || [], []);
+      await app.close();
+    }
+
     await require('./transfer-browser.cjs')({ openDesktop, openWindows, openPhone });
 
     {
@@ -1743,6 +1870,7 @@ function bridge(preset) {
       return route.fulfill({ path: path.join('public', url.pathname === '/' ? 'index.html' : url.pathname) });
     });
     await hosted.goto('http://localhost:8765/');
+    assert.ok(await hosted.locator('#settingsBtn').isHidden());
     const hostedRows = hosted.locator('#rows .row-main');
     await hostedRows.filter({ hasText: '演示账号' }).first().click();
     assert.equal(await hosted.locator('.mail-body img').count(), 0);

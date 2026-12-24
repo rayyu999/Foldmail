@@ -1,12 +1,26 @@
-/* ───────── 检查更新设置 ───────── */
+/* ───────── 设备设置与更新 ───────── */
 #welcomeSettings { margin-top: 8px; font-size: 13px; }
 #settingsBtn { margin-top: auto; flex: none; }
 #settingsBtn:not([hidden]) + .side-note { margin-top: 0; padding-top: 6px; }
-#updateSettings .fm-identity { flex: none; padding-block: 4px 2px; }
+#updateSettings[open] { display: flex; flex-direction: column; }
+#updateSettings .fm-head, #updateSettings .fm-panel > * { flex: none; }
+#updateSettings .fm-panel { min-height: 0; overflow-y: auto; scroll-padding: 6px; }
+#updateSettings .fm-identity { padding-block: 4px 2px; }
 #updateSettings .fm-icon { width: 38px; height: 38px; }
 #updateSettings .fm-caption { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 #updateSettings .fm-name { font-size: 16px; }
 #updateSettings .fm-detail { font-size: 13px; color: #5d6b80; }
+
+#updateSettings .fm-receiving { display: grid; gap: 6px; overflow-wrap: anywhere; }
+#updateSettings .fm-receiving .fm-auto { justify-self: start; min-height: 28px; }
+#updateSettings .fm-receive-interval {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px;
+  font-size: 13px;
+}
+#updateSettings .fm-receive-interval select { width: auto; max-width: 100%; padding: 6px 10px; font-size: 14px; }
+#updateSettings .fm-receive-interval select:disabled { color: #5d6b80; background: #f3f6fa; }
+.is-android #updateSettings .fm-receiving :is(.fm-auto, select) { min-height: 44px; }
+.is-android #updateSettings .fm-receive-interval select { font-size: 16px; }
 
 .fm-dialog .fm-update-channel { display: grid; gap: 8px; }
 .fm-dialog .fm-channels { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }

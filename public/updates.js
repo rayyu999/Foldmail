@@ -2,7 +2,7 @@
   "use strict";
   const box = window.Foldmail;
   const request = window.foldmailRequest;
-  // 浏览器预览没有原生桥接，无法检查或下载更新。
+  // 浏览器预览没有原生桥接，不显示设备设置。
   if (typeof request !== "function") return;
   const { node, button } = box.ui;
   const android = window.foldmailPlatform === "android";
@@ -28,9 +28,11 @@
   // ready 是已验证、可安装的包；install 是最近一次安装请求的回答。
   // images 是外部图片的自动加载开关，由原生端保存；读到之前按默认开启显示。
   const state = { info: null, busy: "", result: null, done: null, error: null, pending: "stable", ready: "", install: null,
-    transfer: null, images: null, imageBusy: false, imageError: "" };
+    transfer: null, images: null, imageBusy: false, imageError: "",
+    receiving: null, receiveBusy: false, receiveError: "" };
   let dialog = null;
   let title, version, status, actions, imageBox, imageError;
+  let backgroundBox, intervalSelect, notificationBox, receiveError;
   const channels = [];
   let refreshPending = false;
 
@@ -219,6 +221,47 @@
     }
   }
 
+  // 三项设置由原生端一起保存。读写期间锁定整组，关闭再打开也要等上次请求结束。
+  async function syncReceiving(change) {
+    if (state.receiveBusy || (change && !state.receiving)) return renderReceiving();
+    const previous = state.receiving;
+    const active = document.activeElement;
+    state.receiveBusy = true;
+    state.receiveError = "";
+    if (change) state.receiving = { ...previous, ...change };
+    renderReceiving();
+    try {
+      state.receiving = change
+        ? await request("setReceiveSettings", state.receiving)
+        : await request("receiveSettings", {});
+    } catch (error) {
+      state.receiving = change ? previous : null;
+      state.receiveError = (change ? "保存收信设置失败：" : "读取收信设置失败：") +
+        (error?.message || "请重新打开设置后重试。");
+    }
+    state.receiveBusy = false;
+    renderReceiving();
+    // 禁用控件会使它失去焦点。只在原窗口内恢复，用户已移到别处时不打断。
+    if (change && dialog?.open && dialog.contains(active) &&
+        (document.activeElement === document.body || document.activeElement === dialog)) {
+      active.focus({ preventScroll: true });
+      if (state.receiveError) receiveError.scrollIntoView({ block: "nearest" });
+    }
+  }
+
+  function renderReceiving() {
+    if (!dialog) return;
+    const value = state.receiving;
+    const locked = state.receiveBusy || !value;
+    backgroundBox.checked = !!value?.background;
+    backgroundBox.disabled = locked;
+    intervalSelect.value = String(value?.interval ?? 15);
+    intervalSelect.disabled = locked || !value.background;
+    notificationBox.checked = !!value?.notifications;
+    notificationBox.disabled = locked;
+    receiveError.textContent = state.receiveError;
+  }
+
   function retry() {
     const scope = state.error ? state.error.scope : "check";
     if (scope === "settings") load();
@@ -375,6 +418,45 @@
     }
   }
 
+  function receivingGroup() {
+    const group = node("div", "receiving");
+    const toggle = (field, text, description) => {
+      const input = node("input", "check");
+      input.type = "checkbox";
+      input.id = "fm-receive-" + field;
+      input.addEventListener("change", () => syncReceiving({ [field]: input.checked }));
+      const label = node("label", "auto");
+      label.append(input, text);
+      const note = node("p", "note", description);
+      note.id = input.id + "-note";
+      input.setAttribute("aria-describedby", note.id);
+      group.append(label, note);
+      return input;
+    };
+    group.append(node("h3", "group", "收信与通知"));
+    backgroundBox = toggle("background", "后台收信", android
+      ? "只为保存在本机的邮箱收信。网络或省电限制可能延迟收信。"
+      : "窗口隐藏或最小化时，只为保存在本机的邮箱收信。退出应用后停止。");
+
+    const row = node("div", "receive-interval");
+    const label = node("label", "", "后台收信频率");
+    intervalSelect = node("select", "input");
+    intervalSelect.id = "fm-receive-interval";
+    label.htmlFor = intervalSelect.id;
+    for (const minutes of android ? [15, 30, 60] : [5, 15, 30, 60]) {
+      intervalSelect.append(new Option(minutes + " 分钟", String(minutes)));
+    }
+    intervalSelect.addEventListener("change", () => syncReceiving({ interval: Number(intervalSelect.value) }));
+    row.append(label, intervalSelect);
+    group.append(row);
+
+    notificationBox = toggle("notifications", "新邮件通知", "系统通知只显示新邮件数量。");
+    receiveError = node("p", "error");
+    receiveError.setAttribute("role", "alert");
+    group.append(receiveError);
+    return group;
+  }
+
   // 外部图片的隐私代价写在这里：发件人能知道 IP 地址和阅读时间。
   function imagesGroup() {
     const group = node("div", "update-images");
@@ -396,6 +478,7 @@
     if (dialog) {
       // A native menu command may arrive before the previous close event.
       if (!dialog.open) {
+        syncReceiving();
         dialog.showModal();
         title.focus({ preventScroll: true });
       }
@@ -450,9 +533,7 @@
       transfer.append(window.lucide.createElement(window.lucide.ChevronRight));
       panel.append(transfer);
     }
-    panel.append(group);
-    panel.append(imagesGroup());
-    panel.append(status, actions);
+    panel.append(receivingGroup(), imagesGroup(), group, status, actions);
     dialog.append(head, panel);
     // 关闭即移除，保证页面上同时只有一个 .fm-dialog。
     dialog.addEventListener("close", () => {
@@ -466,6 +547,7 @@
     const refresh = android && state.info && !state.busy && !state.ready;
     if (!state.info && !state.busy) load();
     if (state.images === null && !state.imageBusy) loadImages();
+    syncReceiving();
     render();
     document.body.append(dialog);
     dialog.showModal();
