@@ -5,6 +5,7 @@
   const live = { accounts: [], messages: [], errors: {} };
   const listeners = new Set();
   const loading = new Map();
+  const cacheReads = new WeakMap();
   const continuations = new Set();
   const failedPages = new Set();
   let viewId;
@@ -155,8 +156,35 @@
     }
   }
 
+  async function reloadCache(account) {
+    const id = account.id;
+    const pending = loading.get(id);
+    if (pending) {
+      pending.reload = true;
+      return;
+    }
+    const request = {};
+    cacheReads.set(account, request);
+    try {
+      const result = await api("cached", { accountId: id });
+      if (cacheReads.get(account) !== request || !live.accounts.includes(account)) return;
+      merge(account, result);
+      if (result.lastSync) account.lastSync = result.lastSync;
+    } catch {
+      // A disconnected mailbox or a closing native host must not clear the list.
+    }
+  }
+
+  if (desktop && window.addEventListener) {
+    window.addEventListener("foldmailInboxChanged", async () => {
+      await Promise.all(live.accounts.filter(a => a.remembered !== false).map(reloadCache));
+      notify();
+    });
+  }
+
   async function syncOne(account, more = false) {
     const id = account.id;
+    cacheReads.delete(account);
     const request = { more };
     loading.set(id, request);
     delete live.errors[id];
@@ -180,6 +208,7 @@
     } finally {
       if (loading.get(id) === request) {
         loading.delete(id);
+        if (request.reload) await reloadCache(account);
         notify();
       }
     }

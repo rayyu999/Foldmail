@@ -989,6 +989,14 @@
       if (viewMode !== 'app' && action !== 'add' && action !== 'manage' && action !== 'settings') return;
       if (state.sideOpen) setSide(false);
       if (action === 'compose') compose();
+      else if (action === 'inbox') {
+        if (state.demo && F.settings().real.length) F.showDemo(false);
+        state.accountId = null;
+        state.selected = null;
+        state.q = '';
+        $('search').value = '';
+        selectView('inbox');
+      }
       else if (action === 'refresh') $('refreshBtn').click();
       else if (action === 'manage' || action === 'add') openAccounts(action);
       else if (action === 'settings') openSettings();

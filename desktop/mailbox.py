@@ -53,6 +53,8 @@ class Mailbox:
     network: threading.Lock = field(default_factory=threading.Lock)
     reader_sources: dict = field(default_factory=dict)
     reader_sizes: dict = field(default_factory=dict)
+    recent_ids: list = field(default_factory=list)
+    newest: str = ""
 
     def cache_reader(self, mid, source):
         # Separate from public messages. This data is covered by the existing vault encryption.
@@ -92,6 +94,7 @@ class Mailbox:
             if name in self.profile:
                 identity[name] = self.profile[name]
         return {"version": 1, "id": self.id, "profile": identity, "lastSync": self.last_sync,
+                "recentIds": self.recent_ids, "newest": self.newest,
                 **({"readerSources": self.reader_sources} if self.reader_sources else {}),
                 "remote": self.remote, "changes": self.changes, "sent": self.sent, "progress": self.progress.record()}
 
@@ -120,13 +123,49 @@ class Mailbox:
             else:
                 progress.source = profile["provider"]
         box = cls(profile, True, record["lastSync"], record["remote"], record["changes"], record["sent"], progress)
+        recent = record.get("recentIds")
+        if isinstance(recent, list):
+            box.recent_ids = [mid for mid in recent[:4 * app.PAGE_SIZE] if isinstance(mid, str)]
+        if isinstance(record.get("newest"), str):
+            box.newest = record["newest"]
         sources = record.get("readerSources")
         if isinstance(sources, dict):
             for mid, source in sources.items():
                 box.cache_reader(mid, source)
         return box
 
-    def merge(self, incoming, more, sources=None):
+    def _arrivals(self, latest, source):
+        # A refresh may fill the bottom of a page after deletions. Compare IMAP
+        # UIDs within their epoch, or the UTC dates returned by the API providers.
+        reset = bool(self.progress.source and source and source != self.progress.source)
+        imap = source.startswith("imap:")
+
+        def position(mid, item):
+            if not imap:
+                return item.get("date", "")
+            uid = mid.rsplit(":", 1)[-1]
+            return uid.zfill(10) if uid.isdecimal() else ""
+
+        if reset:
+            self.recent_ids = []
+            self.newest = ""
+        elif self.last_sync and not self.newest:
+            # Upgrade an older encrypted mailbox in place.
+            self.newest = max((position(k, m) for k, m in self.remote.items()), default="")
+        known = set(self.recent_ids)
+        arrivals = []
+        newest = self.newest
+        for mid, item in latest.items():
+            current = position(mid, item)
+            if (self.last_sync and not reset and mid not in known and mid not in self.remote
+                    and item["unread"] and (current > self.newest if imap else current >= self.newest)):
+                arrivals.append(mid)
+            newest = max(newest, current)
+        self.newest = newest
+        self.recent_ids = list(dict.fromkeys([*latest, *self.recent_ids]))[:4 * app.PAGE_SIZE]
+        return arrivals
+
+    def merge(self, incoming, more, sources=None, arrivals=None):
         latest = {}
         for msg in incoming:
             item = app.public_message(msg, self.id)
@@ -135,6 +174,10 @@ class Mailbox:
         # A failed detail leaves a gap even on the final page. Keep the original
         # cursor, head and last successful refresh until that page is complete.
         warning = getattr(incoming, "warning", "")
+        if not more and not warning:
+            ids = self._arrivals(latest, getattr(incoming, "source", ""))
+            if arrivals is not None:
+                arrivals.extend(ids)
         partial = bool(warning) or self.progress.accept(incoming, more)
         if not partial:
             # A complete inbox can evict vanished messages. Local archives survive.
@@ -277,11 +320,13 @@ class Mailboxes:
                         if rotated:
                             self.persist(box)
 
-    def request(self, method, data):
+    def request(self, method, data, *, arrivals=None, expected=None, allowed=None):
         key = app.text(data, "accountId", 128)
         with self.lock:
             box = self.accounts.get(key)
             app.require(box and not self.closed.is_set(), REMOVED, 404)
+            if expected is not None:
+                app.require(box is expected and box.remembered, REMOVED, 404)
             if method == "disconnect":
                 if box.remembered:
                     try:
@@ -310,6 +355,8 @@ class Mailboxes:
                 cached = list(box.remote.values()) if method == "inbox" else None
             try:
                 if method == "inbox":
+                    if allowed is not None:
+                        app.require(allowed())
                     incoming = box.progress.fetch(profile, more, cached)
                 else:
                     to, subject, body = app.envelope(data)
@@ -332,7 +379,8 @@ class Mailboxes:
                     raise app.RequestError(REMOVED, 404)
                 box.profile = profile
                 if method == "inbox":
-                    result = box.merge(incoming, more, sources)
+                    ids = []
+                    result = box.merge(incoming, more, sources, ids)
                 else:
                     message = {"id": "sent-" + secrets.token_urlsafe(16), "accountId": key, "folder": "sent",
                                "date": now(), "fromName": "我", "fromEmail": profile["email"], "to": to,
@@ -347,4 +395,7 @@ class Mailboxes:
                     else:
                         status = result.get("warning", "收信成功。")
                         result["warning"] = f"{status}本机记录保存失败。请检查磁盘空间和{STORAGE_ACCESS}。"
+                else:
+                    if method == "inbox" and arrivals is not None and ids:
+                        arrivals.append((box, ids))
                 return result

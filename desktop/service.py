@@ -11,6 +11,7 @@ from urllib.request import url2pathname
 import app
 import providers
 from desktop.mailbox import Mailboxes
+from desktop.receiving import Receiving
 from desktop.update_service import UpdateService
 from desktop.transfer import Transfer
 from mail_content import MAX_LINK_CHARS, contains_link
@@ -120,6 +121,7 @@ class DesktopService:
         self.config = config
         self.config_keys = set()
         self.updates = UpdateService(platform, preferences, open_url, save_update, self.closed.is_set, install_update)
+        self.receiving = Receiving(self)
 
     def login_cancelled(self):
         return (self.closed.is_set() or self.authorization_cancel.is_set()
@@ -145,6 +147,11 @@ class DesktopService:
         app.require(not self.closed.is_set() and isinstance(data, dict))
         if method in UpdateService.METHODS:
             return self.updates.request(method, data)
+        if method == "receiveSettings":
+            app.require(not data)
+            return self.receiving.settings()
+        if method == "setReceiveSettings":
+            return self.receiving.configure(data)
         if method in ("imageSettings", "setImageSettings"):
             if method == "setImageSettings":
                 app.require(type(data.get("autoImages")) is bool)
@@ -211,8 +218,10 @@ class DesktopService:
         if method == "connect":
             return self._connect(app.password_profile(data), data)
         app.require(method in ("disconnect", "inbox", "send", "patch", "cached"))
+        if method == "inbox":
+            return self.receiving.inbox(data)
         result = self.session.request(method, data)
-        if method in ("disconnect", "inbox"):
+        if method == "disconnect":
             self._drop_stale_reader()
         return result
 
@@ -277,6 +286,7 @@ class DesktopService:
 
     def close(self):
         self.closed.set()
+        self.receiving.close()
         self.cancel_login.set()
         self.transfer.close()
         with self.session.lock:
