@@ -15,6 +15,7 @@ with ZipFile(sys.argv[1]) as apk:
     assert apk.read("assets/transfer-licenses.txt") == Path("app/src/main/assets/transfer-licenses.txt").read_bytes()
     # Release builds do not shrink or obfuscate classes. Verify the decoder and camera shipped.
     required = {b"Lcom/google/zxing/qrcode/QRCodeReader;", b"Landroidx/camera/view/LifecycleCameraController;",
+                b"Lcom/foldmail/android/MailJob;", b"Lcom/foldmail/android/MailNotifications;",
                 b"Lcom/foldmail/android/TransferScanner;", b"Lcom/foldmail/android/TransferNetwork;"}
     for name in names:
         if name.startswith("classes") and name.endswith(".dex"):
@@ -26,7 +27,7 @@ with ZipFile(sys.argv[1]) as apk:
     with ZipFile(BytesIO(apk.read(packages[0]))) as source:
         modules = {str(Path(name).with_suffix("")) for name in source.namelist() if not name.endswith("/")}
         expected = {"android_backend", "mail_reader", "rich_parser", "mail_images", "app", "providers", "mail_content",
-                    "desktop/__init__", "desktop/mailbox", "desktop/service", "desktop/transfer",
+                    "desktop/__init__", "desktop/mailbox", "desktop/service", "desktop/receiving", "desktop/transfer",
                     "desktop/transfer_transport",
                     "desktop/version", "desktop/updates", "desktop/release_page", "desktop/update_service"}
         assert modules == expected, modules
