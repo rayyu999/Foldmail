@@ -1,4 +1,5 @@
 """Native update requests. The web view never supplies paths, URLs or digests."""
+from dataclasses import dataclass
 import hashlib
 import os
 from pathlib import Path
@@ -155,17 +156,24 @@ class WindowsDownload(threading.Thread):
             self.slots.release()
 
 
+@dataclass(frozen=True)
+class VerifiedInstaller:
+    """Native handoff only. The Windows host, not the worker, replies to the page."""
+    path: Path
+    sha256: str
+
+
 class UpdateService:
     METHODS = frozenset(("updateSettings", "setUpdateChannel", "checkUpdates",
-                         "downloadUpdate", "downloadStatus", "cancelDownload", "openReleases", "installUpdate"))
+                         "downloadUpdate", "downloadStatus", "cancelDownload", "openReleases",
+                         "installUpdate", "revealUpdate"))
 
-    def __init__(self, platform, preferences, open_url, save, cancelled, install=None):
+    def __init__(self, platform, preferences, open_url, save, cancelled):
         self.platform = platform or ("windows" if sys.platform == "win32" else "macos")
         self.preferences = preferences
         self.open_url = open_url
         self.save = save or save_desktop
         self.cancelled = cancelled
-        self.install = install
         self.lock = threading.Lock()
         self.preview = False
         self.release = None
@@ -187,8 +195,8 @@ class UpdateService:
             return
         self.saved = {"path": Path(location), "size": asset.size, "sha256": asset.sha256.lower()}
 
-    def _install_saved(self):
-        if self.platform != "windows" or self.install is None or self.saved is None:
+    def _verify_saved(self):
+        if self.platform != "windows" or self.saved is None:
             return {"status": "unavailable"}
         saved = self.saved
         path = saved["path"]
@@ -204,11 +212,7 @@ class UpdateService:
         except OSError:
             self.saved = None
             return {"status": "invalid"}
-        try:
-            self.install(path)
-        except (OSError, app.RequestError):
-            return {"status": "unavailable"}
-        return {"status": "opened"}
+        return VerifiedInstaller(path, saved["sha256"])
 
     def request(self, method, data):
         if method == "updateSettings":
@@ -244,9 +248,9 @@ class UpdateService:
                 self.release = None
                 self.saved = None
                 return self.settings()
-            if method == "installUpdate":
+            if method in ("installUpdate", "revealUpdate"):
                 app.require(not data)
-                return self._install_saved()
+                return self._verify_saved()
             if method == "downloadUpdate":
                 release = self.release
                 app.require(set(data) == {"version"} and release and release.newer and release.asset

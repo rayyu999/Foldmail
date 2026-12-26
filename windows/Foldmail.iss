@@ -53,6 +53,16 @@ var
   Waited: Integer;
 begin
   Result := True;
+  { The update button starts Setup before the old window releases its files. }
+  if ExpandConstant('{param:FOLDMAILUPDATE|0}') = '1' then
+  begin
+    Waited := 0;
+    while CheckForMutexes('Local\Foldmail.Desktop') and (Waited < 60) do
+    begin
+      Sleep(100);
+      Waited := Waited + 1;
+    end;
+  end;
   if not CheckForMutexes('Local\Foldmail.Desktop') then
     Exit;
   if not WizardSilent then

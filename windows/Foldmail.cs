@@ -2,11 +2,13 @@
 using System;
 using System.Diagnostics;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.Net.NetworkInformation;
 using System.Reflection;
 using System.Text.RegularExpressions;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -28,7 +30,6 @@ internal sealed class Foldmail : Form
     NotifyIcon mailIcon;
     readonly SemaphoreSlim writes = new SemaphoreSlim(1);
     Process mail;
-    Process installerHelper;
     StreamWriter input;
     bool loaded, checking, closing, failed, mailStarted, webRetryPending;
     bool inboxChanged, inboxRequested;
@@ -40,14 +41,8 @@ internal sealed class Foldmail : Form
     [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr context);
 
     [STAThread]
-    static void Main(string[] args)
+    static void Main()
     {
-        int ownerPid;
-        if (args.Length == 3 && args[0] == "--install" && Int32.TryParse(args[1], out ownerPid))
-        {
-            RunInstaller(ownerPid, args[2]);
-            return;
-        }
         bool owner;
         using (var instance = new Mutex(true, @"Local\Foldmail.Desktop", out owner))
         {
@@ -66,36 +61,6 @@ internal sealed class Foldmail : Form
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             using (var window = new Foldmail()) Application.Run(window);
-        }
-    }
-
-    // Wait for the old Foldmail process to release its files and mutex, then start the verified installer.
-    static void RunInstaller(int ownerPid, string encoded)
-    {
-        string path;
-        try { path = Encoding.UTF8.GetString(Convert.FromBase64String(encoded)); }
-        catch { return; }
-        if (!Path.IsPathRooted(path) || !File.Exists(path)) return;
-        // The parent kills this helper if the user cancels closing, so wait until it exits.
-        while (true)
-        {
-            try
-            {
-                using (var process = Process.GetProcessById(ownerPid))
-                {
-                    if (process.HasExited) break;
-                }
-            }
-            catch (ArgumentException) { break; }
-            catch (InvalidOperationException) { break; }
-            Thread.Sleep(100);
-        }
-        Thread.Sleep(150);
-        try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); }
-        catch (Exception)
-        {
-            MessageBox.Show("无法打开系统安装器。请前往下载目录手动运行安装包。", "Foldmail",
-                MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 
@@ -235,47 +200,111 @@ internal sealed class Foldmail : Form
         }
     }
 
-    void StartInstaller(string encoded)
+    // ShellExecuteEx gives system prompts a live owner and returns a process handle for EXEs.
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct ShellExecuteInfo
     {
-        if (closing || IsDisposed) return;
-        try { if (installerHelper != null && !installerHelper.HasExited) return; }
-        catch (InvalidOperationException) { }
-        catch (System.ComponentModel.Win32Exception) { }
-        string path;
-        try { path = Encoding.UTF8.GetString(Convert.FromBase64String(encoded)); }
-        catch { Fatal("无法打开系统安装器，请手动运行下载的安装包。"); return; }
-        string name = Path.GetFileName(path);
-        if (!Path.IsPathRooted(path) || !File.Exists(path) ||
-            !Regex.IsMatch(name, @"^Foldmail-[A-Za-z0-9._-]+-Windows-x64-Setup( \([0-9]+\))?\.exe$", RegexOptions.IgnoreCase))
-        {
-            Fatal("无法打开系统安装器，请手动运行下载的安装包。");
-            return;
-        }
-        try
-        {
-            var start = new ProcessStartInfo(Application.ExecutablePath,
-                "--install " + Process.GetCurrentProcess().Id + " " + encoded)
-            {
-                UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = root
-            };
-            installerHelper = Process.Start(start);
-        }
-        catch (Exception)
-        {
-            Fatal("无法打开系统安装器，请手动运行下载的安装包。");
-            return;
-        }
-        // FormClosing still checks for an unsaved draft. Cancelling the close stops the helper.
-        Close();
+        public int size, mask;
+        public IntPtr owner;
+        public string verb, file, parameters, directory;
+        public int show;
+        public IntPtr instance, idList, className, classKey;
+        public int hotKey;
+        public IntPtr icon, process;
     }
 
-    void CancelInstaller()
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool ShellExecuteEx(ref ShellExecuteInfo info);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, PreserveSig = false)]
+    static extern void SHParseDisplayName(string name, IntPtr context, out IntPtr item, uint attributes, IntPtr result);
+    [DllImport("shell32.dll", PreserveSig = false)]
+    static extern void SHOpenFolderAndSelectItems(IntPtr item, uint count, IntPtr children, uint flags);
+
+    static void RevealPackage(string path)
     {
-        if (installerHelper == null) return;
-        try { if (!installerHelper.HasExited) installerHelper.Kill(); }
-        catch (InvalidOperationException) { }
-        catch (System.ComponentModel.Win32Exception) { }
-        installerHelper = null;
+        IntPtr item;
+        SHParseDisplayName(path, IntPtr.Zero, out item, 0, IntPtr.Zero);
+        try { SHOpenFolderAndSelectItems(item, 0, IntPtr.Zero, 0); }
+        finally { Marshal.FreeCoTaskMem(item); }
+    }
+
+    bool LaunchPackage(string path)
+    {
+        // Suppress duplicate error dialogs only. Windows still owns all security prompts.
+        const int NoCloseProcess = 0x40, NoAsync = 0x100, NoErrorUI = 0x400;
+        var info = new ShellExecuteInfo {
+            size = Marshal.SizeOf(typeof(ShellExecuteInfo)), mask = NoCloseProcess | NoAsync | NoErrorUI,
+            owner = Handle, verb = "open", file = path, parameters = "/FOLDMAILUPDATE=1",
+            directory = Path.GetDirectoryName(path), show = 1
+        };
+        if (!ShellExecuteEx(ref info)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        if (info.process == IntPtr.Zero) return false;
+        CloseHandle(info.process);
+        return true;
+    }
+
+    void PackageReply(long key, string status, int code = 0)
+    {
+        if (closing || IsDisposed || browser == null || browser.CoreWebView2 == null ||
+            browser.CoreWebView2.Source != Home) return;
+        // Only fixed statuses and numeric codes go to the page. Never expose OS exceptions.
+        browser.CoreWebView2.PostWebMessageAsString("[" + key.ToString(CultureInfo.InvariantCulture)
+            + ",{\"status\":\"" + status + "\",\"code\":" + code.ToString(CultureInfo.InvariantCulture) + "},null]");
+    }
+
+    async Task HandlePackage(string line)
+    {
+        string[] parts = line.Split(':');
+        long key;
+        if (parts.Length != 4 || !Int64.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out key)) return;
+        if (checking || !loaded) { PackageReply(key, "cancelled"); return; }
+        checking = true;
+        try
+        {
+            string path = Encoding.UTF8.GetString(Convert.FromBase64String(parts[3]));
+            if (!Path.IsPathRooted(path) || !Regex.IsMatch(Path.GetFileName(path),
+                @"^Foldmail-[A-Za-z0-9._-]+-Windows-x64-Setup( \([0-9]+\))?\.exe$", RegexOptions.IgnoreCase))
+            {
+                PackageReply(key, "invalid");
+                return;
+            }
+            // Keep the verified file open without write/delete sharing through the shell call.
+            using (var file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (var hash = SHA256.Create())
+            {
+                byte[] digest = await Task.Run(() => hash.ComputeHash(file));
+                if (closing || IsDisposed) return;
+                if (!String.Equals(parts[2], BitConverter.ToString(digest).Replace("-", ""), StringComparison.OrdinalIgnoreCase))
+                {
+                    PackageReply(key, "invalid");
+                    return;
+                }
+                if (parts[0] == "#reveal")
+                {
+                    RevealPackage(path);
+                    PackageReply(key, "revealed");
+                    return;
+                }
+                if (!await CanClose()) { PackageReply(key, "cancelled"); return; }
+                if (closing || IsDisposed) return;
+                if (!LaunchPackage(path)) { PackageReply(key, "unavailable"); return; }
+            }
+            closing = true;
+            BeginInvoke((Action)Close);
+        }
+        catch (System.ComponentModel.Win32Exception ex)
+        {
+            PackageReply(key, ex.NativeErrorCode == 1223 ? "cancelled" : "unavailable", ex.NativeErrorCode);
+        }
+        catch (FileNotFoundException) { PackageReply(key, "invalid"); }
+        catch (DirectoryNotFoundException) { PackageReply(key, "invalid"); }
+        catch (Exception ex)
+        {
+            int code = (ex.HResult >> 16 & 0xffff) == 0x8007 ? ex.HResult & 0xffff : 0;
+            PackageReply(key, "unavailable", code);
+        }
+        finally { checking = false; }
     }
 
     void StartMail()
@@ -432,11 +461,8 @@ internal sealed class Foldmail : Form
                     if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
                     Activate();
                 }
-                else if (line.StartsWith("#install:"))
-                {
-                    string encoded = line.Substring(9);
-                    BeginInvoke(new Action(() => StartInstaller(encoded)));
-                }
+                else if (line.StartsWith("#install:") || line.StartsWith("#reveal:"))
+                    await HandlePackage(line);
                 else if (line.StartsWith("[") && browser != null && browser.CoreWebView2 != null
                          && browser.CoreWebView2.Source == Home)
                 {
@@ -470,20 +496,32 @@ internal sealed class Foldmail : Form
         checking = true;
         try
         {
+            if (!await CanClose() || closing || IsDisposed) return;
+            closing = true;
+            BeginInvoke((Action)Close);
+        }
+        finally { checking = false; }
+    }
+
+    async Task<bool> CanClose()
+    {
+        try
+        {
             string state = await browser.CoreWebView2.ExecuteScriptAsync(
                 "document.querySelector('#compose[open]') ? (document.querySelector('#cSend').disabled ? 2 : 1) : 0");
-            if (state == "2") { CancelInstaller(); MessageBox.Show(this, "邮件正在发送。请等发送结束后再退出。", "Foldmail"); return; }
-            if (state != "0" && MessageBox.Show(this, "退出会丢失尚未发送的邮件。确定退出吗？", "Foldmail",
-                MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) { CancelInstaller(); return; }
+            if (state == "2")
+            {
+                MessageBox.Show(this, "邮件正在发送。请等发送结束后再退出。", "Foldmail");
+                return false;
+            }
+            return state == "0" || MessageBox.Show(this, "退出会丢失尚未发送的邮件。确定退出吗？", "Foldmail",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
         }
         catch
         {
-            if (MessageBox.Show(this, "无法确认编辑状态。确定退出吗？", "Foldmail", MessageBoxButtons.YesNo)
-                != DialogResult.Yes) { CancelInstaller(); return; }
+            return MessageBox.Show(this, "无法确认编辑状态。确定退出吗？", "Foldmail",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
         }
-        finally { checking = false; }
-        closing = true;
-        BeginInvoke((Action)Close);
     }
 
     void Stop(object sender, FormClosedEventArgs args)

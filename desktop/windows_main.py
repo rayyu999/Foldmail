@@ -11,6 +11,7 @@ import threading
 import app
 import providers
 from desktop.service import DesktopService
+from desktop.update_service import VerifiedInstaller
 from desktop.windows_vault import WindowsVault
 
 MAX_PACKET = 512 * 1024
@@ -96,7 +97,7 @@ class Bridge:
         self.control = control
         self.config = root / "settings.env"
         self.service = DesktopService(launch, config=self.config, preferences=Preferences(root),
-                                      vault=WindowsVault(root / "Mailboxes"), install_update=self.install_update)
+                                      vault=WindowsVault(root / "Mailboxes"))
         self.service.receiving.bind(notify=self.notify, changed=self.inbox_changed,
                                     permission=lambda: self.control is not None and notifications_available(),
                                     settings_changed=self.receiving_settings_changed)
@@ -119,11 +120,6 @@ class Bridge:
     def receiving_settings_changed(self, settings):
         if not settings["notifications"] and self.control is not None:
             self.control("#notifications:off")
-
-    def install_update(self, path):
-        if self.control is None:
-            raise app.RequestError("无法打开系统安装器，请重试。")
-        self.control("#install:" + base64.b64encode(str(path).encode("utf-8")).decode("ascii"))
 
     def edit_config(self):
         try:
@@ -164,6 +160,13 @@ class Bridge:
                 finally:
                     if method in ("oauth", "transferLogin") and self.control is not None:
                         self.control("#activate")
+                if isinstance(result, VerifiedInstaller):
+                    if self.control is None:
+                        return [key, {"status": "unavailable"}, None]
+                    action = "install" if method == "installUpdate" else "reveal"
+                    encoded = base64.b64encode(str(result.path).encode("utf-8")).decode("ascii")
+                    self.control(f"#{action}:{key}:{result.sha256}:{encoded}")
+                    return None  # The host owns this request until Windows accepts or rejects it.
                 if method == "reloadConfiguration":
                     self.config_warning = ""
                 if method == "session" and self.config_warning:

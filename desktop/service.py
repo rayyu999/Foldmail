@@ -103,7 +103,7 @@ class DesktopImages:
 
 class DesktopService:
     def __init__(self, open_url, port=8765, vault=None, preferences=None, config=None, cancelled=None,
-                 platform=None, save_update=None, android_google=None, reader_device=None, install_update=None):
+                 platform=None, save_update=None, android_google=None, reader_device=None):
         self.open_url = open_url
         self.port = port
         self.login_lock = threading.Lock()
@@ -120,7 +120,7 @@ class DesktopService:
         self.transfer = Transfer(self, reader_device if self.android else None)
         self.config = config
         self.config_keys = set()
-        self.updates = UpdateService(platform, preferences, open_url, save_update, self.closed.is_set, install_update)
+        self.updates = UpdateService(platform, preferences, open_url, save_update, self.closed.is_set)
         self.receiving = Receiving(self)
 
     def login_cancelled(self):

@@ -12,15 +12,16 @@
     download: "下载失败：", releases: "无法打开发布页：", images: "无法保存图片设置：",
   };
   const STATUS = ["empty", "current", "available", "unavailable"];
-  // installUpdate 的四种回答；failed 是桥调用本身出错。
+  // Windows 启动安装进程后退出。只有取消、失败或定位文件时才返回设置页。
   const INSTALL = {
-    opened: windows
-      ? ["正在打开系统安装器", "Foldmail 将退出并启动安装向导；如有未发送的邮件会先询问。"]
-      : ["已打开系统安装器", "请按系统提示确认。取消后可再次安装。"],
+    opened: ["已打开系统安装器", "请按系统提示确认。取消后可再次安装。"],
+    cancelled: ["已取消安装", "安装包仍保存在下载目录。"],
+    revealed: ["已在资源管理器中选中安装包", "双击安装包即可打开向导。"],
+    revealFailed: ["无法定位安装包", "请在下载目录中查看已下载的安装包。"],
     ready: ["安装包已就绪", "系统安装器尚未打开，回到前台后可再次安装。"],
     invalid: ["安装包已失效", "请重新检查更新并下载。"],
-    unavailable: ["无法打开系统安装器", "请重试，或在浏览器中下载后手动安装。"],
-    failed: ["无法开始安装", "请重试，或在浏览器中下载后手动安装。"],
+    unavailable: ["无法打开系统安装器", windows ? "请重试，或定位安装包后双击打开。" : "请重试，或在浏览器中下载后手动安装。"],
+    failed: ["无法开始安装", windows ? "请重试，或定位安装包后双击打开。" : "请重试，或在浏览器中下载后手动安装。"],
   };
 
   // 状态留在模块里：关闭窗口不会取消进行中的操作，重新打开时接着显示。
@@ -128,7 +129,7 @@
       const ready = done.status === "saved" && (android ? done.installable === true : windows)
         ? { name: done.filename, version: result.version } : "";
       set({ busy: "", transfer: null, done, ready, install: null });
-      // Android 下载完成后直接交给系统安装器；Windows 由用户点击「立即安装」再退出应用。
+      // Windows 等待用户点击，启动安装进程后再退出。
       if (android && ready && dialog && dialog === origin && dialog.open && document.visibilityState === "visible") install();
     } catch (error) {
       set({ busy: "", transfer: null, error: problem("download", error) });
@@ -171,16 +172,22 @@
   }
 
   // 页面不提交路径、网址或版本，由原生端决定安装哪个包。
-  async function install() {
+  function install() { return packageAction(false); }
+
+  async function packageAction(reveal) {
     if (state.busy || !state.ready) return;
-    set({ busy: "install", error: null });
+    set({ busy: reveal ? "reveal" : "install", error: null, install: null });
     let outcome;
     try {
-      const result = await request("installUpdate", {});
-      if (!result || !["opened", "ready", "invalid", "unavailable"].includes(result.status)) throw new Error("安装结果无法识别，请重试。");
-      outcome = { status: result.status };
+      const result = await request(reveal ? "revealUpdate" : "installUpdate", {});
+      const allowed = windows ? [reveal ? "revealed" : "cancelled", "invalid", "unavailable"]
+        : ["opened", "ready", "invalid", "unavailable"];
+      if (!allowed.includes(result?.status)) throw new Error("安装结果无法识别，请重试。");
+      outcome = { status: reveal && result.status === "unavailable" ? "revealFailed" : result.status };
+      if (windows && result.status === "unavailable" && Number.isSafeInteger(result.code) && result.code > 0)
+        outcome.message = "Windows 错误码 " + result.code + "。";
     } catch (error) {
-      outcome = { status: "failed", message: (error && error.message) || "" };
+      outcome = { status: reveal ? "revealFailed" : "failed", message: (error && error.message) || "" };
     }
     set({ busy: "", install: outcome, ...(outcome.status === "invalid" ? { ready: "", done: null, result: null } : {}) });
   }
@@ -316,6 +323,8 @@
       return rows;
     }
     if (busy === "download") return [spinner("正在下载 " + result.version + "…")];
+    if (busy === "reveal") return [spinner("正在定位安装包…")];
+    if (busy === "install" && windows) return [spinner("正在请求 Windows 打开安装向导…")];
     if (state.install) {
       const [head, tip] = INSTALL[state.install.status];
       return [node("strong", "", head), node("span", "detail", state.install.message ? state.install.message + " " + tip : tip)];
@@ -324,7 +333,7 @@
       const saved = done.status === "saved";
       return [node("strong", "", saved ? "下载完成" : "已交给浏览器下载"),
         node("span", "detail", [done.filename, saved ? "已保存到 " + done.location +
-          (state.ready ? (windows ? "。点击「立即安装」启动安装程序，Foldmail 会自动退出。" : "。可立即安装。") : "。请手动安装。")
+          (state.ready ? (windows ? "。点击「立即安装」启动安装程序。启动成功后，Foldmail 会自动退出。" : "。可立即安装。") : "。请手动安装。")
           : "请在浏览器中完成下载。"].filter(Boolean).join(" · "))];
     }
     if (result) {
@@ -363,6 +372,7 @@
     }
     else if (busy === "download") add("正在下载…", null, "primary");
     else if (busy === "install") add("正在安装…", null, "primary");
+    else if (busy === "reveal") add("正在定位…", null, "primary");
     else if (error) {
       add("重试", retry, "primary");
       if (["releases", "download", "channel"].includes(error.scope)) add("检查更新", check, "secondary");
@@ -371,7 +381,8 @@
     else if (outcome) {
       if (outcome.status === "invalid") add("检查更新", check, "primary");
       else {
-        add(["opened", "ready"].includes(outcome.status) ? "立即安装" : "重试", install, "primary");
+        add(["unavailable", "failed"].includes(outcome.status) ? "重试" : "立即安装", install, "primary");
+        if (windows && ready) add("定位安装包", () => packageAction(true), "secondary");
         add("检查更新", check, "secondary");
       }
     }
