@@ -175,6 +175,21 @@ WEB_TEST = r"""
       if (!/Windows 错误码 [0-9]+/.test(settings.innerText)) throw Error('missing Windows error code');
       await click('重试');
       await waitFor(() => button('重试') && button('定位安装包'), 'second rejected launch');
+      await click('定位安装包');
+      await waitFor(() => settings.innerText.includes('已在资源管理器中选中安装包'), 'select package in Explorer');
+      const draft = document.querySelector('#compose');
+      const subject = draft.querySelector('#cSubject');
+      const send = draft.querySelector('#cSend');
+      subject.value = '保留草稿';
+      draft.showModal();
+      // The runner dismisses the sending warning, then declines to discard the draft.
+      for (const sending of [true, false]) {
+        send.disabled = sending;
+        const response = await window.foldmailRequest('installUpdate', {});
+        if (response.status !== 'cancelled' || !draft.open || subject.value !== '保留草稿')
+          throw Error('installer interrupted composing');
+      }
+      draft.close();
       await click('检查更新');
       await waitFor(() => settings.innerText.includes('发现新版本'), 'bridge after failed launch');
       await report('ok');
@@ -254,6 +269,20 @@ WEB_TEST = r"""
 """
 
 
+def dismiss_draft_prompt(owner, button):
+    # Only interact with a dialog owned by the isolated copy of Foldmail.
+    user32 = ctypes.windll.user32
+    find = user32.FindWindowW
+    find.restype = ctypes.c_void_p
+    dialog = ctypes.c_void_p(find('#32770', 'Foldmail'))
+    pid = ctypes.c_ulong()
+    if not dialog or not user32.GetWindowThreadProcessId(dialog, ctypes.byref(pid)) or pid.value != owner:
+        return False
+    user32.GetDlgItem.restype = ctypes.c_void_p
+    control = user32.GetDlgItem(dialog, button)
+    return bool(control and user32.PostMessageW(ctypes.c_void_p(control), 0x00F5, 0, 0))  # BM_CLICK
+
+
 def run_ui(folder, profile, phase, package=None):
     marker = profile / 'result'
     marker.unlink(missing_ok=True)
@@ -269,8 +298,11 @@ def run_ui(folder, profile, phase, package=None):
     env.pop('MICROSOFT_CLIENT_SECRET', None)
     window = subprocess.Popen([str(folder / APP)], env=env)
     try:
+        prompts = [1, 7] if phase == 'rejected' else []  # IDOK, IDNO
         deadline = time.monotonic() + 60
         while not marker.is_file() and window.poll() is None and time.monotonic() < deadline:
+            if prompts and dismiss_draft_prompt(window.pid, prompts[0]):
+                prompts.pop(0)
             time.sleep(0.25)
         if not marker.is_file():
             subprocess.run(['powershell', '-NoProfile', '-Command',
@@ -282,6 +314,7 @@ def run_ui(folder, profile, phase, package=None):
             assert window.wait(timeout=20) == 0, 'Foldmail stayed open after successful installer launch'
             return
         assert result == 'ok', result
+        assert not prompts, 'missing native draft protection prompt'
         subprocess.run(['powershell', '-NoProfile', '-Command',
                         f'if (!(Get-Process -Id {window.pid}).CloseMainWindow()) {{ exit 1 }}'], check=True)
         assert window.wait(timeout=15) == 0
