@@ -1,5 +1,6 @@
 """Exercise the Windows installer with an isolated user profile on a disposable CI runner."""
 import hashlib
+import ctypes
 import desktop_letter
 import os
 from pathlib import Path
@@ -88,6 +89,9 @@ from desktop import update_service, updates
 from unittest.mock import Mock
 test_file = "Foldmail-10.0.0-Windows-x64-Setup.exe"
 test_data = b"synthetic update"
+fixture = os.environ.get("FOLDMAIL_TEST_PACKAGE")
+if fixture:
+    test_data = Path(fixture).read_bytes()
 asset = updates.Asset(test_file, len(test_data),
     f"https://github.com/{updates.REPOSITORY}/releases/download/v10.0.0/{test_file}",
     hashlib.sha256(test_data).hexdigest())
@@ -113,6 +117,10 @@ def send(*args):
 updates._send = send
 request = DesktopService.request
 def observe(self, method, data):
+    if method == "downloadUpdate" and fixture:
+        # These are local fixtures, never executables fetched from the network.
+        path = Path(fixture)
+        self.updates.save = lambda *args: {"status": "saved", "filename": path.name, "location": str(path)}
     if method == "smokeBackground":
         import ctypes
         import time
@@ -151,6 +159,27 @@ WEB_TEST = r"""
   try {
     await waitFor(() => !F.snapshot().starting && F.settings().available, 'bridge startup');
     if (window.foldmailPlatform !== 'windows') throw Error('wrong platform');
+    if ('PHASE' === 'launch' || 'PHASE' === 'rejected') {
+      await waitFor(() => F.snapshot().welcome, 'installer welcome');
+      document.querySelector('#welcomeSettings').click();
+      const settings = document.querySelector('#updateSettings');
+      const button = label => [...settings.querySelectorAll('button')].find(b => b.textContent === label && !b.disabled);
+      const click = async label => { await waitFor(() => button(label), label); button(label).click(); };
+      await click('检查更新');
+      await click('下载更新');
+      await waitFor(() => button('立即安装'), 'verified package');
+      if ('PHASE' === 'launch') await report('launching');
+      await click('立即安装');
+      if ('PHASE' === 'launch') return;
+      await waitFor(() => button('重试') && button('定位安装包'), 'failed launch must keep the settings usable');
+      if (!/Windows 错误码 [0-9]+/.test(settings.innerText)) throw Error('missing Windows error code');
+      await click('重试');
+      await waitFor(() => button('重试') && button('定位安装包'), 'second rejected launch');
+      await click('检查更新');
+      await waitFor(() => settings.innerText.includes('发现新版本'), 'bridge after failed launch');
+      await report('ok');
+      return;
+    }
     if ('PHASE' === 'welcome') {
       await window.foldmailRequest('setReceiveSettings', {background: true, interval: 30, notifications: false});
     }
@@ -225,13 +254,15 @@ WEB_TEST = r"""
 """
 
 
-def run_ui(folder, profile, phase):
+def run_ui(folder, profile, phase, package=None):
     marker = profile / 'result'
     marker.unlink(missing_ok=True)
     index = folder / 'public' / 'smoke.js'
     index.write_text(desktop_letter.script() + WEB_TEST.replace("PHASE", phase), encoding='utf-8')
     env = {**os.environ, 'LOCALAPPDATA': str(profile), 'FOLDMAIL_TEST_MARKER': str(marker),
            'FOLDMAIL_TEST_PHASE': phase}
+    if package:
+        env['FOLDMAIL_TEST_PACKAGE'] = str(package)
     env.pop('GOOGLE_CLIENT_ID', None)
     env.pop('GOOGLE_CLIENT_SECRET', None)
     env.pop('MICROSOFT_CLIENT_ID', None)
@@ -246,6 +277,10 @@ def run_ui(folder, profile, phase):
                             f'Get-Process -Id {window.pid} -ErrorAction SilentlyContinue | Select-Object MainWindowTitle,Responding'])
             raise RuntimeError(f"Window failed during {phase}, exit={window.poll()}")
         result = marker.read_text(encoding='utf-8')
+        if phase == 'launch':
+            assert result == 'launching', result
+            assert window.wait(timeout=20) == 0, 'Foldmail stayed open after successful installer launch'
+            return
         assert result == 'ok', result
         subprocess.run(['powershell', '-NoProfile', '-Command',
                         f'if (!(Get-Process -Id {window.pid}).CloseMainWindow()) {{ exit 1 }}'], check=True)
@@ -255,6 +290,37 @@ def run_ui(folder, profile, phase):
         if window.poll() is None:
             subprocess.run(['taskkill', '/F', '/T', '/PID', str(window.pid)], check=False)
             window.wait(timeout=10)
+
+
+def verify_install_button(folder, installer, profile):
+    profile.mkdir()
+    downloads = profile / '下载 目录'
+    downloads.mkdir()
+    package = downloads / 'Foldmail-10.0.0-Windows-x64-Setup (1).exe'
+    package.write_bytes(b'not a Windows executable')
+    run_ui(folder, profile, 'rejected', package)
+    assert package.read_bytes() == b'not a Windows executable'
+    shutil.copyfile(installer, package)
+    user32 = ctypes.windll.user32
+    find = user32.FindWindowW
+    find.restype = ctypes.c_void_p
+    assert not find('TWizardForm', None)
+    run_ui(folder, profile, 'launch', package)
+    deadline = time.monotonic() + 25
+    while time.monotonic() < deadline:
+        handle = find('TWizardForm', None)
+        if handle and user32.IsWindowVisible(ctypes.c_void_p(handle)):
+            pid = ctypes.c_ulong()
+            user32.GetWindowThreadProcessId(ctypes.c_void_p(handle), ctypes.byref(pid))
+            title = ctypes.create_unicode_buffer(256)
+            user32.GetWindowTextW(ctypes.c_void_p(handle), title, len(title))
+            assert 'Foldmail' in title.value, title.value
+            # Stop just this test wizard, before it can start a second installation.
+            subprocess.run(['taskkill', '/F', '/PID', str(pid.value)], check=True)
+            print('Install button started the local Inno Setup wizard and Foldmail exited.', flush=True)
+            return
+        time.sleep(0.2)
+    raise AssertionError('The installation wizard did not appear')
 
 
 def verify_installer_closes_running_app(installer, installed, profile):
@@ -322,6 +388,7 @@ def main():
             run_ui(folder, profile, 'offline')
             record, = (profile / 'Foldmail/Mailboxes').glob('*.vault')
             assert all(value.encode() not in record.read_bytes() for value in ('fake-code-only', '离线邮件正文', 'test@qq.com'))
+            verify_install_button(folder, installer, base / 'InstallProfile')
             verify_installer_closes_running_app(installer, installed, base / 'UpgradeProfile')
         finally:
             subprocess.run([str(uninstaller), *silent], check=True, timeout=90)

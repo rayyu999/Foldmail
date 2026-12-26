@@ -130,6 +130,7 @@ function bridge(preset) {
       return state.updates.finish ? state.updates.download : { status: 'downloading', id, received: 3145728 };
     },
     cancelDownload: () => ({ status: 'cancelled' }),
+    revealUpdate: () => ({ status: 'revealed' }),
     installUpdate: () => {
       if (state.updates.installError) throw new Error(state.updates.installError);
       return { ...state.updates.install };
@@ -1599,10 +1600,28 @@ function bridge(preset) {
       assert.equal((await calls()).filter(c => c.method === 'downloadUpdate').length, 3);
       // Downloading alone never closes the app; the user chooses when to start the installer.
       assert.equal((await calls()).filter(c => c.method === 'installUpdate').length, 0);
+      const result = value => app.evaluate(reply => { window.__bridge.updates.install = reply; }, value);
+      await result({ status: 'unavailable', code: 5 });
       await action('立即安装').click();
-      await shown(app, /正在打开系统安装器/);
-      assert.match(await settings.innerText(), /Foldmail 将退出/);
-      assert.deepEqual((await calls()).filter(c => c.method === 'installUpdate').map(c => c.data), [{}]);
+      await shown(app, /Windows 错误码 5/);
+      assert.doesNotMatch(await settings.innerText(), /正在打开系统安装器|Foldmail 将退出/);
+      await action('定位安装包').click();
+      await shown(app, /已在资源管理器中选中安装包/);
+      assert.deepEqual((await calls()).filter(c => c.method === 'revealUpdate').map(c => c.data), [{}]);
+      await result({ status: 'cancelled' });
+      await action('立即安装').click();
+      await shown(app, /已取消安装/);
+      assert.doesNotMatch(await settings.innerText(), /错误码|安装失败/);
+      await result({ status: 'unavailable', code: 32 });
+      await action('立即安装').click();
+      await shown(app, /Windows 错误码 32/);
+      await result({ status: 'invalid' });
+      await action('重试').click();
+      await shown(app, /安装包已失效/);
+      assert.equal(await action('定位安装包').count(), 0);
+      assert.equal(await action('立即安装').count(), 0);
+      assert.deepEqual((await calls()).filter(c => c.method === 'installUpdate').map(c => c.data), [{}, {}, {}, {}]);
+      assert.equal((await calls()).filter(c => c.method === 'downloadUpdate').length, 3);
       assert.deepEqual([pageErrors, outside], [[], []]);
       await app.close();
     }
