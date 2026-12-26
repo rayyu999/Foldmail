@@ -126,6 +126,46 @@ class WindowsDownloadTests(unittest.TestCase):
         path.unlink()
         self.assertEqual(self.request("installUpdate", {}), {"status": "invalid"})
 
+    def test_package_replaced_by_directory_is_invalid(self):
+        path = self.save()
+        path.unlink()
+        path.mkdir()
+        self.assertEqual(self.request("revealUpdate", {}), {"status": "invalid"})
+        self.assertEqual(self.request("installUpdate", {}), {"status": "unavailable"})
+
+    def test_temporary_read_error_keeps_package_for_reverification(self):
+        path = self.save()
+        busy = PermissionError("sharing violation")
+        busy.winerror = 32
+        with patch.object(Path, "open", side_effect=busy):
+            for method in ("installUpdate", "revealUpdate"):
+                self.assertEqual(self.request(method, {}), {"status": "unavailable", "code": 32})
+        self.assertEqual(self.request("installUpdate", {}), update_service.VerifiedInstaller(path, self.asset.sha256))
+        with patch.object(Path, "stat", side_effect=PermissionError()):
+            self.assertEqual(self.request("revealUpdate", {}), {"status": "unavailable"})
+        path.write_bytes(b"abcdeg")
+        self.assertEqual(self.request("installUpdate", {}), {"status": "invalid"})
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows file sharing")
+    def test_retry_after_exclusive_windows_handle_is_closed(self):
+        import ctypes
+        from ctypes import wintypes
+
+        path = self.save()
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        create = kernel.CreateFileW
+        create.restype = wintypes.HANDLE
+        create.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                           wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+        handle = create(str(path), 0x80000000, 0, None, 3, 0, None)  # GENERIC_READ, no sharing, OPEN_EXISTING
+        if handle == wintypes.HANDLE(-1).value:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            self.assertEqual(self.request("installUpdate", {})["status"], "unavailable")
+        finally:
+            kernel.CloseHandle(wintypes.HANDLE(handle))
+        self.assertEqual(self.request("installUpdate", {}), update_service.VerifiedInstaller(path, self.asset.sha256))
+
     def test_channel_change_drops_saved_package(self):
         self.save()
         self.request("setUpdateChannel", {"channel": "preview"})
