@@ -16,6 +16,7 @@
   const INSTALL = {
     opened: ["已打开系统安装器", "请按系统提示确认。取消后可再次安装。"],
     cancelled: ["已取消安装", "安装包仍保存在下载目录。"],
+    draftUnknown: ["无法确认邮件编辑状态", "未启动安装。请检查正在编辑或发送的邮件，然后重试。"],
     revealed: ["已在资源管理器中选中安装包", "双击安装包即可打开向导。"],
     revealFailed: ["无法定位安装包", "请在下载目录中查看已下载的安装包。"],
     ready: ["安装包已就绪", "系统安装器尚未打开，回到前台后可再次安装。"],
@@ -180,8 +181,10 @@
     let outcome;
     try {
       const result = await request(reveal ? "revealUpdate" : "installUpdate", {});
-      const allowed = windows ? [reveal ? "revealed" : "cancelled", "invalid", "unavailable"]
-        : ["opened", "ready", "invalid", "unavailable"];
+      const allowed = ["invalid", "unavailable"];
+      if (!windows) allowed.push("opened", "ready");
+      else if (reveal) allowed.push("revealed");
+      else allowed.push("cancelled", "draftUnknown");
       if (!allowed.includes(result?.status)) throw new Error("安装结果无法识别，请重试。");
       outcome = { status: reveal && result.status === "unavailable" ? "revealFailed" : result.status };
       if (windows && result.status === "unavailable" && Number.isSafeInteger(result.code) && result.code > 0)
@@ -381,7 +384,7 @@
     else if (outcome) {
       if (outcome.status === "invalid") add("检查更新", check, "primary");
       else {
-        add(["unavailable", "failed"].includes(outcome.status) ? "重试" : "立即安装", install, "primary");
+        add(["unavailable", "failed", "draftUnknown"].includes(outcome.status) ? "重试" : "立即安装", install, "primary");
         if (windows && ready) add("定位安装包", () => packageAction(true), "secondary");
         add("检查更新", check, "secondary");
       }

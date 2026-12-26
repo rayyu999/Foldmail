@@ -192,12 +192,18 @@ WEB_TEST = r"""
         if (response.status !== 'cancelled' || !draft.open || subject.value !== '保留草稿')
           throw Error('installer interrupted composing');
       }
-      // The page can be between renders. Missing controls must never mean "no draft".
-      draft.id = 'unavailable-compose';
-      const unknown = await window.foldmailRequest('installUpdate', {});
-      draft.id = 'compose';
-      if (unknown.status !== 'draftUnknown' || !draft.open || subject.value !== '保留草稿')
-        throw Error('unknown draft state allowed installation');
+      // Even after consenting to exit, a failed launch must leave the editor intact.
+      const failed = await window.foldmailRequest('installUpdate', {});
+      if (failed.status !== 'unavailable' || !draft.open || subject.value !== '保留草稿')
+        throw Error('failed launch discarded the draft');
+      for (const control of [draft, send]) {
+        const id = control.id;
+        control.id = 'unavailable-' + id;
+        const unknown = await window.foldmailRequest('installUpdate', {});
+        control.id = id;
+        if (unknown.status !== 'draftUnknown' || !draft.open || subject.value !== '保留草稿')
+          throw Error('unknown draft state allowed installation without ' + id);
+      }
       draft.close();
       await click('检查更新');
       await waitFor(() => settings.innerText.includes('发现新版本'), 'bridge after failed launch');
@@ -313,8 +319,8 @@ def run_ui(folder, profile, phase, package=None):
     env.pop('MICROSOFT_CLIENT_SECRET', None)
     window = subprocess.Popen([str(folder / APP)], env=env)
     try:
-        # The single OK button can have IDOK (1) or IDCANCEL (2). Only IDNO (7) may decline discard.
-        prompts = [(1, 2), (7,)] if phase == 'rejected' else []
+        # Single OK can be IDOK (1) or IDCANCEL (2). Decline discard (7), then consent (6) on retry.
+        prompts = [(1, 2), (7,), (6,)] if phase == 'rejected' else []
         deadline = time.monotonic() + 60
         while not marker.is_file() and window.poll() is None and time.monotonic() < deadline:
             if prompts and dismiss_draft_prompt(window.pid, prompts[0]):

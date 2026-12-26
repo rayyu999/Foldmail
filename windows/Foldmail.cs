@@ -286,7 +286,10 @@ internal sealed class Foldmail : Form
                     PackageReply(key, "revealed");
                     return;
                 }
-                if (!await CanClose()) { PackageReply(key, "cancelled"); return; }
+                var draft = await ReadDraftState();
+                if (closing || IsDisposed) return;
+                if (draft == DraftState.Unknown) { PackageReply(key, "draftUnknown"); return; }
+                if (!CanClose(draft)) { PackageReply(key, "cancelled"); return; }
                 if (closing || IsDisposed) return;
                 if (!LaunchPackage(path)) { PackageReply(key, "unavailable"); return; }
             }
@@ -496,32 +499,44 @@ internal sealed class Foldmail : Form
         checking = true;
         try
         {
-            if (!await CanClose() || closing || IsDisposed) return;
+            var draft = await ReadDraftState();
+            if (closing || IsDisposed || !CanClose(draft)) return;
             closing = true;
             BeginInvoke((Action)Close);
         }
         finally { checking = false; }
     }
 
-    async Task<bool> CanClose()
+    enum DraftState { Unknown, Closed, Editing, Sending }
+
+    async Task<DraftState> ReadDraftState()
     {
         try
         {
             string state = await browser.CoreWebView2.ExecuteScriptAsync(
-                "document.querySelector('#compose[open]') ? (document.querySelector('#cSend').disabled ? 2 : 1) : 0");
-            if (state == "2")
-            {
-                MessageBox.Show(this, "邮件正在发送。请等发送结束后再退出。", "Foldmail");
-                return false;
-            }
-            return state == "0" || MessageBox.Show(this, "退出会丢失尚未发送的邮件。确定退出吗？", "Foldmail",
-                MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+                "(() => { const draft = document.querySelector('dialog#compose');" +
+                " const send = draft?.querySelector('button#cSend');" +
+                " return !send ? null : send.disabled ? 2 : draft.open ? 1 : 0; })()");
+            if (state == "0") return DraftState.Closed;
+            if (state == "1") return DraftState.Editing;
+            if (state == "2") return DraftState.Sending;
         }
-        catch
+        catch (Exception) { /* The view may no longer be available. */ }
+        return DraftState.Unknown;
+    }
+
+    bool CanClose(DraftState draft)
+    {
+        if (draft == DraftState.Closed) return true;
+        if (draft == DraftState.Sending)
         {
-            return MessageBox.Show(this, "无法确认编辑状态。确定退出吗？", "Foldmail",
-                MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+            MessageBox.Show(this, "邮件正在发送。请等发送结束后再退出。", "Foldmail");
+            return false;
         }
+        // Only an ordinary close can reach this prompt with an unknown draft state.
+        string question = draft == DraftState.Editing ? "退出会丢失尚未发送的邮件。确定退出吗？" : "无法确认编辑状态。确定退出吗？";
+        return MessageBox.Show(this, question, "Foldmail",
+            MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
     }
 
     void Stop(object sender, FormClosedEventArgs args)
