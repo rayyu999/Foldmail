@@ -3,6 +3,7 @@ from dataclasses import dataclass
 import hashlib
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
@@ -201,18 +202,22 @@ class UpdateService:
         saved = self.saved
         path = saved["path"]
         try:
-            if not path.is_file() or path.stat().st_size != saved["size"]:
-                raise OSError
-            digest = hashlib.sha256()
-            with path.open("rb") as stream:
-                while chunk := stream.read(1024 * 1024):
-                    digest.update(chunk)
-            if digest.hexdigest() != saved["sha256"]:
-                raise OSError
-        except OSError:
-            self.saved = None
-            return {"status": "invalid"}
-        return VerifiedInstaller(path, saved["sha256"])
+            # is_file() can hide access errors. Only forget a missing or mismatched package.
+            info = path.stat(follow_symlinks=False)
+            if stat.S_ISREG(info.st_mode) and info.st_size == saved["size"]:
+                with path.open("rb") as stream:
+                    digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                if digest == saved["sha256"]:
+                    return VerifiedInstaller(path, digest)
+        except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
+            pass
+        except OSError as exc:
+            result = {"status": "unavailable"}
+            if getattr(exc, "winerror", None):
+                result["code"] = exc.winerror
+            return result
+        self.saved = None
+        return {"status": "invalid"}
 
     def request(self, method, data):
         if method == "updateSettings":

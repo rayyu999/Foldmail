@@ -278,7 +278,7 @@ WEB_TEST = r"""
 """
 
 
-def dismiss_draft_prompt(owner, button):
+def dismiss_draft_prompt(owner, buttons):
     # Only interact with a dialog owned by the isolated copy of Foldmail.
     user32 = ctypes.windll.user32
     find = user32.FindWindowW
@@ -288,8 +288,12 @@ def dismiss_draft_prompt(owner, button):
     if not dialog or not user32.GetWindowThreadProcessId(dialog, ctypes.byref(pid)) or pid.value != owner:
         return False
     user32.GetDlgItem.restype = ctypes.c_void_p
-    control = user32.GetDlgItem(dialog, button)
-    return bool(control and user32.PostMessageW(ctypes.c_void_p(control), 0x00F5, 0, 0))  # BM_CLICK
+    for button in buttons:
+        control = user32.GetDlgItem(dialog, button)
+        if control and user32.PostMessageW(ctypes.c_void_p(control), 0x00F5, 0, 0):  # BM_CLICK
+            print('Dismissed draft prompt with button:', button, flush=True)
+            return True
+    return False
 
 
 def run_ui(folder, profile, phase, package=None):
@@ -309,23 +313,16 @@ def run_ui(folder, profile, phase, package=None):
     env.pop('MICROSOFT_CLIENT_SECRET', None)
     window = subprocess.Popen([str(folder / APP)], env=env)
     try:
-        prompts = [1, 7] if phase == 'rejected' else []  # IDOK, IDNO
+        # The single OK button can have IDOK (1) or IDCANCEL (2). Only IDNO (7) may decline discard.
+        prompts = [(1, 2), (7,)] if phase == 'rejected' else []
         deadline = time.monotonic() + 60
         while not marker.is_file() and window.poll() is None and time.monotonic() < deadline:
             if prompts and dismiss_draft_prompt(window.pid, prompts[0]):
-                print('Dismissed draft prompt:', prompts[0], flush=True)
                 prompts.pop(0)
             time.sleep(0.25)
         if not marker.is_file():
             if actions.is_file():
                 print('Package requests:', actions.read_text(encoding='utf-8').splitlines(), flush=True)
-            user32 = ctypes.windll.user32
-            user32.FindWindowW.restype = user32.GetDlgItem.restype = ctypes.c_void_p
-            dialog = ctypes.c_void_p(user32.FindWindowW('#32770', 'Foldmail'))
-            pid = ctypes.c_ulong()
-            if dialog and user32.GetWindowThreadProcessId(dialog, ctypes.byref(pid)):
-                print('Dialog owner and buttons:', pid.value,
-                      [i for i in (1, 2, 6, 7) if user32.GetDlgItem(dialog, i)], flush=True)
             subprocess.run(['powershell', '-NoProfile', '-Command',
                             f'Get-Process -Id {window.pid} -ErrorAction SilentlyContinue | Select-Object MainWindowTitle,Responding'])
             raise RuntimeError(f"Window failed during {phase}, exit={window.poll()}, prompts={prompts}")
