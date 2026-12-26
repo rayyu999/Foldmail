@@ -23,9 +23,7 @@ class WindowsDownloadTests(unittest.TestCase):
         self.closed = threading.Event()
         self.opened = []
         self.jobs = []
-        self.install = Mock()
-        self.service = update_service.UpdateService("windows", None, self.opened.append, None, self.closed.is_set,
-                                                    self.install)
+        self.service = update_service.UpdateService("windows", None, self.opened.append, None, self.closed.is_set)
         self.request = self.service.request
         self.name = "Foldmail-1.0.0-Windows-x64-Setup.exe"
         url = f"https://github.com/{REPOSITORY}/releases/download/v1.0.0/{self.name}"
@@ -102,18 +100,19 @@ class WindowsDownloadTests(unittest.TestCase):
         self.assertEqual(state["status"], "saved")
         return Path(state["location"])
 
-    def test_install_opens_only_previously_saved_package(self):
-        self.assertEqual(self.request("installUpdate", {}), {"status": "unavailable"})
+    def test_verify_again_on_each_install_or_reveal_without_claiming_success(self):
+        for method in ("installUpdate", "revealUpdate"):
+            self.assertEqual(self.request(method, {}), {"status": "unavailable"})
         path = self.save()
-        for data in ({"path": str(path)}, {"version": "1.0.0"}):
-            with self.assertRaises(app.RequestError):
-                self.request("installUpdate", data)
-        self.assertEqual(self.request("installUpdate", {}), {"status": "opened"})
-        self.install.assert_called_once_with(path)
-        # The verified package stays reusable if the installer fails to start.
-        self.install.side_effect = OSError("private path")
-        self.assertEqual(self.request("installUpdate", {}), {"status": "unavailable"})
-        self.install.side_effect = app.RequestError("private path")
+        for method in ("installUpdate", "revealUpdate", "installUpdate"):
+            for data in ({"path": str(path)}, {"version": "1.0.0"}, {"sha256": self.asset.sha256}):
+                with self.assertRaises(app.RequestError):
+                    self.request(method, data)
+            verified = self.request(method, {})
+            self.assertEqual(verified.path, path)
+            self.assertEqual(verified.sha256, self.asset.sha256)
+        path.write_bytes(b"abcdef" + b"g")
+        self.assertEqual(self.request("revealUpdate", {}), {"status": "invalid"})
         self.assertEqual(self.request("installUpdate", {}), {"status": "unavailable"})
 
     def test_tampered_or_missing_package_is_invalid_and_forgotten(self):
@@ -126,13 +125,12 @@ class WindowsDownloadTests(unittest.TestCase):
         path = self.save()
         path.unlink()
         self.assertEqual(self.request("installUpdate", {}), {"status": "invalid"})
-        self.install.assert_not_called()
 
     def test_channel_change_drops_saved_package(self):
         self.save()
         self.request("setUpdateChannel", {"channel": "preview"})
         self.assertEqual(self.request("installUpdate", {}), {"status": "unavailable"})
-        self.install.assert_not_called()
+        self.assertEqual(self.request("revealUpdate", {}), {"status": "unavailable"})
 
     def test_no_progress_times_out_even_while_read_is_blocked(self):
         with patch.object(update_service.time, "monotonic", return_value=10) as clock:

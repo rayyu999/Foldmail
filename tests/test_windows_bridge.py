@@ -1,5 +1,6 @@
 """Bridge tests use a disposable Windows profile and no remote mail services."""
 import base64
+import hashlib
 from io import BytesIO
 import json
 from pathlib import Path
@@ -147,13 +148,25 @@ class WindowsBridgeTests(unittest.TestCase):
             self.assertNotIn("private-token", str(result))
         self.assertTrue(self.call("unknownMethod")[2])
 
-    def test_install_control_line_encodes_only_the_package_path(self):
-        path = Path(r"C:\下载 目录\Foldmail-1.0.0-Windows-x64-Setup.exe")
-        self.bridge.install_update(path)
-        self.assertEqual(self.events, ["#install:" + base64.b64encode(str(path).encode("utf-8")).decode("ascii")])
+    def test_only_host_can_confirm_install_or_reveal_for_the_original_request(self):
+        self.root.mkdir(parents=True, exist_ok=True)
+        path = self.root / "Foldmail-1.0.0-Windows-x64-Setup (1).exe"
+        path.write_bytes(b"fixture")
+        digest = hashlib.sha256(b"fixture").hexdigest()
+        self.bridge.service.updates.saved = dict(path=path, size=7, sha256=digest)
+        encoded = base64.b64encode(str(path).encode("utf-8")).decode("ascii")
+        for key, method, action in [(2**32, "installUpdate", "install"), (7, "revealUpdate", "reveal")]:
+            self.assertIsNone(self.call(method, ident=key), "worker must not report premature success")
+            self.assertEqual(self.events.pop(), f"#{action}:{key}:{digest}:{encoded}")
+            self.assertTrue(self.call(method, {"path": str(path)})[2])
+        self.assertEqual(self.events, [])
         self.bridge.control = None
-        with self.assertRaises(self.impl.app.RequestError):
-            self.bridge.install_update(path)
+        self.assertEqual(self.call("installUpdate"), [1, {"status": "unavailable"}, None])
+        self.bridge.control = self.events.append
+        path.write_bytes(b"changed")
+        self.assertEqual(self.call("revealUpdate"), [1, {"status": "invalid"}, None])
+        self.assertEqual(self.call("installUpdate"), [1, {"status": "unavailable"}, None])
+        self.assertEqual(self.events, [])
 
     def test_pipe_returns_utf8_and_cancels_blocked_login_before_shutdown(self):
         import queue
