@@ -1615,12 +1615,16 @@ function bridge(preset) {
       await result({ status: 'unavailable', code: 32 });
       await action('立即安装').click();
       await shown(app, /Windows 错误码 32/);
+      await result({ status: 'draftUnknown' });
+      await action('重试').click();
+      await shown(app, /无法确认邮件编辑状态/);
+      assert.equal(await action('定位安装包').count(), 1);
       await result({ status: 'invalid' });
       await action('重试').click();
       await shown(app, /安装包已失效/);
       assert.equal(await action('定位安装包').count(), 0);
       assert.equal(await action('立即安装').count(), 0);
-      assert.deepEqual((await calls()).filter(c => c.method === 'installUpdate').map(c => c.data), [{}, {}, {}, {}]);
+      assert.deepEqual((await calls()).filter(c => c.method === 'installUpdate').map(c => c.data), [{}, {}, {}, {}, {}]);
       assert.equal((await calls()).filter(c => c.method === 'downloadUpdate').length, 3);
       assert.deepEqual([pageErrors, outside], [[], []]);
       await app.close();

@@ -117,6 +117,9 @@ def send(*args):
 updates._send = send
 request = DesktopService.request
 def observe(self, method, data):
+    if fixture and method in ("checkUpdates", "downloadUpdate", "revealUpdate", "installUpdate"):
+        with marker.with_suffix(".actions").open("a", encoding="utf-8") as trace:
+            print(method, file=trace)
     if method == "downloadUpdate" and fixture:
         # These are local fixtures, never executables fetched from the network.
         path = Path(fixture)
@@ -189,6 +192,12 @@ WEB_TEST = r"""
         if (response.status !== 'cancelled' || !draft.open || subject.value !== '保留草稿')
           throw Error('installer interrupted composing');
       }
+      // The page can be between renders. Missing controls must never mean "no draft".
+      draft.id = 'unavailable-compose';
+      const unknown = await window.foldmailRequest('installUpdate', {});
+      draft.id = 'compose';
+      if (unknown.status !== 'draftUnknown' || !draft.open || subject.value !== '保留草稿')
+        throw Error('unknown draft state allowed installation');
       draft.close();
       await click('检查更新');
       await waitFor(() => settings.innerText.includes('发现新版本'), 'bridge after failed launch');
@@ -286,6 +295,8 @@ def dismiss_draft_prompt(owner, button):
 def run_ui(folder, profile, phase, package=None):
     marker = profile / 'result'
     marker.unlink(missing_ok=True)
+    actions = marker.with_suffix('.actions')
+    actions.unlink(missing_ok=True)
     index = folder / 'public' / 'smoke.js'
     index.write_text(desktop_letter.script() + WEB_TEST.replace("PHASE", phase), encoding='utf-8')
     env = {**os.environ, 'LOCALAPPDATA': str(profile), 'FOLDMAIL_TEST_MARKER': str(marker),
@@ -302,12 +313,22 @@ def run_ui(folder, profile, phase, package=None):
         deadline = time.monotonic() + 60
         while not marker.is_file() and window.poll() is None and time.monotonic() < deadline:
             if prompts and dismiss_draft_prompt(window.pid, prompts[0]):
+                print('Dismissed draft prompt:', prompts[0], flush=True)
                 prompts.pop(0)
             time.sleep(0.25)
         if not marker.is_file():
+            if actions.is_file():
+                print('Package requests:', actions.read_text(encoding='utf-8').splitlines(), flush=True)
+            user32 = ctypes.windll.user32
+            user32.FindWindowW.restype = user32.GetDlgItem.restype = ctypes.c_void_p
+            dialog = ctypes.c_void_p(user32.FindWindowW('#32770', 'Foldmail'))
+            pid = ctypes.c_ulong()
+            if dialog and user32.GetWindowThreadProcessId(dialog, ctypes.byref(pid)):
+                print('Dialog owner and buttons:', pid.value,
+                      [i for i in (1, 2, 6, 7) if user32.GetDlgItem(dialog, i)], flush=True)
             subprocess.run(['powershell', '-NoProfile', '-Command',
                             f'Get-Process -Id {window.pid} -ErrorAction SilentlyContinue | Select-Object MainWindowTitle,Responding'])
-            raise RuntimeError(f"Window failed during {phase}, exit={window.poll()}")
+            raise RuntimeError(f"Window failed during {phase}, exit={window.poll()}, prompts={prompts}")
         result = marker.read_text(encoding='utf-8')
         if phase == 'launch':
             assert result == 'launching', result
