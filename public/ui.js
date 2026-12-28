@@ -41,6 +41,7 @@
   const state = {
     demo: null,        // 最近一次快照的模式，用来发现示例与真实之间的切换
     view: 'inbox',     // 侧栏当前视图
+    categoriesOpen: false, // 侧栏“自动分类”是否展开，默认收起
     accountId: null,   // 账号筛选
     q: '',             // 搜索词（小写）
     selected: null,    // 选中邮件的键
@@ -295,7 +296,21 @@
     }));
 
     if (categoryApi) {
-      $('categories').replaceChildren(...categoryApi.list.map((c) => {
+      const toggle = $('categoriesToggle');
+      const list = $('categories');
+      const meta = $('categoriesMeta');
+      const activeCat = categoryView(state.view);
+      const open = !!state.categoriesOpen;
+      if (toggle) {
+        toggle.setAttribute('aria-expanded', String(open));
+        toggle.classList.toggle('is-active', !open && !!activeCat);
+      }
+      if (meta) {
+        meta.hidden = open || !activeCat;
+        meta.textContent = !open && activeCat ? activeCat.label : '';
+      }
+      list.hidden = !open;
+      list.replaceChildren(...categoryApi.list.map((c) => {
         const count = unreadCount(snap, state.accountId, c.id);
         return h('li', null, h('button', {
           class: 'nav-row', type: 'button', 'data-view': c.id, 'data-f': 'cat:' + c.id,
@@ -747,6 +762,14 @@
     if (!btn) return;
     selectView(btn.getAttribute('data-view'));
   });
+
+  const categoriesToggle = $('categoriesToggle');
+  if (categoriesToggle) {
+    categoriesToggle.addEventListener('click', () => {
+      state.categoriesOpen = !state.categoriesOpen;
+      render();
+    });
+  }
 
   $('categories').addEventListener('click', (e) => {
     const btn = e.target.closest('[data-view]');

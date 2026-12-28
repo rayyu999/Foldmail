@@ -132,6 +132,56 @@ ul { list-style: none; }
   letter-spacing: 0.04em;
 }
 
+.group-title-toggle {
+  height: auto;
+  padding: 0;
+}
+
+.group-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 28px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.group-toggle:hover { background: var(--hover); color: var(--text-2); }
+.group-toggle.is-active { color: #174fae; }
+
+.group-toggle-label { flex: 1; min-width: 0; }
+
+.group-toggle-meta {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #dfe9fc;
+  color: #174fae;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0;
+  line-height: 16px;
+}
+
+.group-toggle svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--text-3);
+  transition: transform 0.16s ease;
+}
+
+.group-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
+.group-toggle:hover svg { color: var(--text-2); }
+.group-toggle.is-active svg { color: var(--accent); }
+
 .link-btn {
   padding: 2px 5px;
   border: 0;
@@ -982,6 +1032,7 @@ ul { list-style: none; }
 
 @media (prefers-reduced-motion: reduce) {
   .side { transition: none; }
+  .group-toggle svg { transition: none; }
   .icon-btn.is-busy svg, .empty svg.spin { animation: none; }
 }
 
@@ -1023,7 +1074,7 @@ ul { list-style: none; }
 /* Android provides the system bar, display cutout and soft-keyboard insets. */
 .is-android { --font: Roboto, "Noto Sans CJK SC", sans-serif; }
 .is-android body { overscroll-behavior: none; -webkit-tap-highlight-color: transparent; }
-.is-android :is(.icon-btn, .back-btn, .tool-btn, .nav-row, .btn, .fm-head .fm-round) { min-height: 44px; }
+.is-android :is(.icon-btn, .back-btn, .tool-btn, .nav-row, .group-toggle, .btn, .fm-head .fm-round) { min-height: 44px; }
 .is-android :is(.icon-btn, .tool-btn, .fm-head .fm-round) { min-width: 44px; }
 .is-android .welcome { padding: 28px 20px; }
 .is-android .welcome-mark { width: 52px; height: 52px; margin-bottom: 10px; }

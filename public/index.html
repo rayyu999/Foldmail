@@ -46,9 +46,15 @@
         <ul class="nav" id="folders"></ul>
       </nav>
 
-      <nav class="group" aria-label="自动分类">
-        <h2 class="group-title">自动分类</h2>
-        <ul class="nav" id="categories"></ul>
+      <nav class="group" id="categoriesGroup" aria-label="自动分类">
+        <h2 class="group-title group-title-toggle">
+          <button class="group-toggle" id="categoriesToggle" type="button" aria-expanded="false" aria-controls="categories">
+            <span class="group-toggle-label">自动分类</span>
+            <span class="group-toggle-meta" id="categoriesMeta" hidden></span>
+            <i data-lucide="chevron-right" class="group-chevron" aria-hidden="true"></i>
+          </button>
+        </h2>
+        <ul class="nav" id="categories" hidden></ul>
       </nav>
 
       <nav class="group" aria-label="账号">

@@ -220,6 +220,12 @@ function bridge(preset) {
     await page.locator('#cSend').click();
     await page.locator('#compose').waitFor({ state: 'hidden' });
     await page.locator('#search').fill('');
+    assert.equal(await page.locator('#categoriesToggle').getAttribute('aria-expanded'), 'false');
+    assert.ok(await page.locator('#categories').isHidden());
+    assert.ok(await page.locator('#categoriesMeta').isHidden());
+    await page.locator('#categoriesToggle').click();
+    assert.equal(await page.locator('#categoriesToggle').getAttribute('aria-expanded'), 'true');
+    assert.ok(await page.locator('#categories').isVisible());
     assert.deepEqual(await page.locator('#categories .nav-label').allInnerTexts(), ['通知', '资讯', '账单', '社交', '推广']);
     assert.equal(await page.locator('#categories [data-view="social"] .nav-count').innerText(), '1');
     await page.locator('#categories [data-view="news"]').click();
@@ -231,6 +237,13 @@ function bridge(preset) {
     assert.match(await page.locator('#rows').innerText(), /提到了你/);
     assert.equal(await page.locator('#rows .cat-badge.cat-social').innerText(), '社交');
     assert.equal(await page.locator('.meta-from .cat-badge').innerText(), '社交');
+    await page.locator('#categoriesToggle').click();
+    assert.equal(await page.locator('#categoriesToggle').getAttribute('aria-expanded'), 'false');
+    assert.ok(await page.locator('#categories').isHidden());
+    assert.equal(await page.locator('#categoriesMeta').innerText(), '社交');
+    await page.locator('#categoriesToggle').click();
+    assert.ok(await page.locator('#categories').isVisible());
+    assert.ok(await page.locator('#categoriesMeta').isHidden());
     await page.locator('#categories [data-view="promo"]').click();
     assert.equal(await rows.count(), 0);
     assert.match(await page.locator('#rows').innerText(), /「推广」里还没有邮件/);
@@ -571,6 +584,7 @@ function bridge(preset) {
       const { page: app, pageErrors, calls } = await openDesktop({ accounts, autoReceive: false });
       const inbox = () => app.evaluate(() => window.foldmailMenu('inbox'));
       await app.locator('#accounts [data-account="first"]').click();
+      await app.locator('#categoriesToggle').click();
       await app.locator('#categories [data-view="social"]').click();
       await app.locator('#search').fill('无匹配结果');
       await app.locator('#composeBtn').click();
