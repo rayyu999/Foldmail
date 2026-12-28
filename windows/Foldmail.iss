@@ -1,5 +1,5 @@
 ﻿#ifndef AppDisplayVersion
-  #define AppDisplayVersion "0.3.6-beta.5"
+  #define AppDisplayVersion "0.3.6-beta.6"
 #endif
 
 [Setup]
