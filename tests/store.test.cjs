@@ -229,6 +229,7 @@ test("automatic categories cover notifications, bills, promotions and English ma
   assert.equal(kind({ subject: "Product Weekly Digest", body: "Top stories this week" }), "news");
   assert.equal(kind({ subject: "普通问候", body: "最近怎么样？" }), null);
   assert.equal(kind({ subject: "您的订单已发货", folder: "sent" }), null);
+  assert.equal(kind({ subject: "限时优惠：全场满 200 减 30", folder: "spam" }), null);
 });
 
 test("native background completion merges local cache without another network request or losing local flags", async () => {
@@ -289,4 +290,54 @@ test("a cache invalidation during a foreground request is consumed after the res
   await foreground;
   assert.equal(reads, 2);
   assert.equal(box.snapshot().messages[0].id, "latest");
+});
+
+test("per-account sent and spam folders load on demand, paginate, isolate errors, and survive inbox refresh", async () => {
+  const calls = [];
+  let failSpamOnce = true;
+  const box = desktopClient(async (method, data) => {
+    calls.push({ method, data });
+    if (method === "session") return { accounts: [{ ...a }], autoReceive: false };
+    if (method === "cached") return { messages: [mail], lastSync: "2026-12-28T08:00:00Z", folderHasMore: { inbox: false, sent: false, spam: false } };
+    if (method === "inbox" && data.folder === "spam") {
+      if (failSpamOnce) {
+        failSpamOnce = false;
+        throw new Error("垃圾邮件拉取失败");
+      }
+      if (data.more) {
+        return { folder: "spam", messages: [{ ...mail, id: "remote-spam:2", folder: "spam", subject: "旧垃圾" }], hasMore: false, partial: true };
+      }
+      return { folder: "spam", messages: [{ ...mail, id: "remote-spam:1", folder: "spam", subject: "新垃圾" }], hasMore: true, partial: false };
+    }
+    if (method === "inbox" && data.folder === "sent") {
+      return { folder: "sent", messages: [{ ...mail, id: "remote-sent:1", folder: "sent", subject: "服务端已发" }], hasMore: false, partial: false };
+    }
+    if (method === "inbox") {
+      return { messages: [{ ...mail, id: "m2", subject: "新收件" }], hasMore: false, partial: false };
+    }
+    if (method === "patch") return {};
+    assert.fail(method);
+  });
+  await box.init();
+  await box.ensureFolder(a.id, "spam");
+  assert.equal(box.snapshot().errors[a.id], undefined);
+  assert.match(box.snapshot().folderErrors[a.id + "\nspam"], /垃圾邮件拉取失败/);
+  await box.retry(a.id, "spam");
+  assert.equal(box.snapshot().folderErrors[a.id + "\nspam"], undefined);
+  assert.deepEqual(Array.from(box.snapshot().moreFolders.spam), [a.id]);
+  // Already synced this session -> ensureFolder does not re-fetch.
+  const countBefore = calls.length;
+  await box.ensureFolder(a.id, "spam");
+  assert.equal(calls.length, countBefore);
+  // Load second page of spam and first page of sent.
+  await box.loadMore(a.id, "spam");
+  await box.ensureFolder(a.id, "sent");
+  assert.deepEqual(Array.from(box.snapshot().moreFolders.spam), []);
+  // Full inbox refresh must not wipe loaded spam or remote sent messages.
+  await box.refresh(a.id);
+  const ids = Array.from(box.snapshot().messages, m => m.id).sort();
+  assert.deepEqual(ids, ["m2", "remote-sent:1", "remote-spam:1", "remote-spam:2"]);
+  // Local archive patch is ignored for spam.
+  box.patch(a.id, "remote-spam:1", { folder: "archive" });
+  assert.equal(box.snapshot().messages.find(m => m.id === "remote-spam:1").folder, "spam");
 });

@@ -92,8 +92,29 @@ function bridge(preset) {
       state.rich.autoImages = autoImages === true;
       return { autoImages: state.rich.autoImages };
     },
-    inbox: ({ accountId, more }) => {
+    inbox: ({ accountId, more, folder }) => {
       const account = find(accountId);
+      if (folder === 'sent' || folder === 'spam') {
+        if (state.session.folders?.[folder]) return state.session.folders[folder];
+        return {
+          folder,
+          messages: [{
+            id: 'remote-' + folder + '-' + account.id,
+            accountId: account.id,
+            fromName: folder === 'sent' ? '我' : '垃圾发件人',
+            fromEmail: folder === 'sent' ? account.email : 'spam@example.org',
+            to: folder === 'sent' ? 'friend@example.org' : account.email,
+            date: new Date().toISOString(),
+            subject: folder === 'sent' ? '服务端已发送邮件' : '服务端垃圾邮件',
+            body: folder === 'sent' ? '已发送正文' : '垃圾邮件正文',
+            folder,
+            unread: folder === 'spam',
+            starred: false,
+          }],
+          hasMore: false,
+          partial: false,
+        };
+      }
       if (state.session.pages) {
         if (more && state.session.failOnce) {
           state.session.failOnce = false;
@@ -252,6 +273,28 @@ function bridge(preset) {
     assert.match(await page.locator('#rows').innerText(), /转发：下周的产品评审，时间确认一下/);
     assert.match(await page.locator('#mail').innerText(), /收到。周二见！/);
     await page.locator('[data-view="inbox"]').click();
+    // Per-account expandable folders: Sent and Spam per account.
+    assert.equal(await page.locator('[data-acc-toggle="d1"]').getAttribute('aria-expanded'), 'false');
+    assert.ok(await page.locator('#acc-folders-d1').isHidden());
+    await page.locator('[data-acc-toggle="d1"]').click();
+    assert.equal(await page.locator('[data-acc-toggle="d1"]').getAttribute('aria-expanded'), 'true');
+    assert.ok(await page.locator('#acc-folders-d1').isVisible());
+    assert.equal(await page.locator('#accounts li').count(), 3);
+    await page.locator('#acc-folders-d1 [data-account-folder="spam"]').click();
+    assert.equal(await page.locator('#viewTitle').innerText(), '垃圾邮件');
+    assert.equal(await rows.count(), 1);
+    assert.match(await page.locator('#rows').innerText(), /幸运抽奖中心/);
+    assert.ok(await page.locator('#mail .spam-banner').isVisible());
+    assert.ok(await page.locator('#tArchive').isHidden());
+    assert.equal(await page.locator('#rows .cat-badge').count(), 0);
+    await page.locator('#acc-folders-d1 [data-account-folder="sent"]').click();
+    assert.equal(await page.locator('#viewTitle').innerText(), '已发送');
+    assert.match(await page.locator('#rows').innerText(), /收件人：kexin@post\.example/);
+    await page.locator('#acc-folders-d1 [data-account-folder="spam"]').click();
+    await page.locator('#chip').click();
+    assert.equal(await page.locator('#viewTitle').innerText(), '收件箱');
+    await page.locator('[data-acc-toggle="d1"]').click();
+    assert.ok(await page.locator('#acc-folders-d1').isHidden());
     const count = await rows.count();
     await page.locator('#tArchive').click();
     assert.equal(await rows.count(), count - 1);
@@ -607,6 +650,18 @@ function bridge(preset) {
       await app.evaluate(() => window.dispatchEvent(new Event('foldmailInboxChanged')));
       assert.equal(await app.locator('#mail .mail-body').count(), 0);
       await app.locator('#rows .row-main').first().click();
+      // Per-account on-demand Sent and Spam sync via native bridge.
+      await app.locator('[data-acc-toggle="first"]').click();
+      await app.locator('#acc-folders-first [data-account-folder="spam"]').click();
+      await app.locator('#rows').getByText('服务端垃圾邮件').waitFor({ state: 'visible' });
+      assert.ok(await app.locator('#mail .spam-banner').isVisible());
+      assert.ok((await calls()).some(c => c.method === 'inbox' && c.data?.accountId === 'first' && c.data?.folder === 'spam'));
+      await app.locator('#acc-folders-first [data-account-folder="sent"]').click();
+      await app.locator('#rows').getByText('服务端已发送邮件').waitFor({ state: 'visible' });
+      assert.ok((await calls()).some(c => c.method === 'inbox' && c.data?.accountId === 'first' && c.data?.folder === 'sent'));
+      const beforeRefresh = (await calls()).filter(c => c.method === 'inbox' && c.data?.folder === 'sent').length;
+      await app.locator('#refreshBtn').click();
+      await app.waitForFunction((n) => window.__bridge.calls.filter(c => c.method === 'inbox' && c.data?.folder === 'sent').length > n, beforeRefresh);
       assert.ok(await app.locator('#mail').isVisible());
       assert.deepEqual(pageErrors, []);
       await app.close();

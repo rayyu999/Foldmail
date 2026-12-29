@@ -34,6 +34,7 @@ OAUTH_PROVIDERS = ("gmail", "outlook")
 OAUTH_CONFIG_LOCK = threading.Lock()
 PASSWORD_PROVIDERS = ("qq", "163", "icloud")
 ALL_PROVIDERS = OAUTH_PROVIDERS + PASSWORD_PROVIDERS
+REMOTE_FOLDERS = ("inbox", "sent", "spam")
 
 GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -287,7 +288,7 @@ def _pick_body(plain_parts, html_parts):
 
 
 def _message_record(account_id, msg_id, from_name, from_email, to, subject,
-                    body, dt, unread, starred, blocks=None):
+                    body, dt, unread, starred, blocks=None, folder="inbox"):
     return {
         "id": str(msg_id),
         "accountId": str(account_id),
@@ -300,7 +301,7 @@ def _message_record(account_id, msg_id, from_name, from_email, to, subject,
         "date": _iso_utc(dt),
         "unread": bool(unread),
         "starred": bool(starred),
-        "folder": "inbox",
+        "folder": folder,
     }
 
 
@@ -316,7 +317,7 @@ def _account_id(account):
     return "" if value is None or value == "" else str(value)
 
 
-def _valid_cached_record(item, account_id):
+def _valid_cached_record(item, account_id, folder="inbox"):
     if not isinstance(item, dict) or item.keys() - {"bodyBlocks"} != _PUBLIC_FIELD_SET:
         return False
     if "bodyBlocks" in item and not valid_blocks(item["bodyBlocks"]):
@@ -329,7 +330,7 @@ def _valid_cached_record(item, account_id):
             return False
     if not isinstance(item.get("unread"), bool) or not isinstance(item.get("starred"), bool):
         return False
-    if not account_id or item["accountId"] != account_id or item["folder"] != "inbox":
+    if not account_id or item["accountId"] != account_id or item["folder"] != folder:
         return False
     if not item["id"]:
         return False
@@ -341,12 +342,12 @@ def _valid_cached_record(item, account_id):
     return True
 
 
-def _cached_records(cached, account_id):
+def _cached_records(cached, account_id, folder="inbox"):
     records = {}
     if not isinstance(cached, (list, tuple)) or not account_id:
         return records
     for item in cached:
-        if not _valid_cached_record(item, account_id):
+        if not _valid_cached_record(item, account_id, folder):
             continue
         if item["id"] not in records:
             records[item["id"]] = item
@@ -990,7 +991,7 @@ def _content_id(value):
     return value.strip().strip("<>").casefold() if isinstance(value, str) else ""
 
 
-def _parse_raw_message(raw, msg_id, account_id, flags, sources=None):
+def _parse_raw_message(raw, msg_id, account_id, flags, sources=None, folder="inbox"):
     msg = None
     for pol in (policy.default, policy.compat32):
         try:
@@ -1001,7 +1002,7 @@ def _parse_raw_message(raw, msg_id, account_id, flags, sources=None):
     if msg is None:
         now = datetime.now(timezone.utc)
         return _message_record(
-            account_id, msg_id, "", "", "", "", "", now, True, False
+            account_id, msg_id, "", "", "", "", "", now, True, False, folder=folder
         )
     subject = _header_text(msg, "Subject")
     from_name, from_email = _parse_from_value(_header_text(msg, "From"))
@@ -1049,12 +1050,122 @@ def _parse_raw_message(raw, msg_id, account_id, flags, sources=None):
     starred = b"\\flagged" in flags
     return _message_record(
         account_id, msg_id, from_name, from_email, to_text, subject, body,
-        dt, unread, starred, blocks,
+        dt, unread, starred, blocks, folder=folder,
     )
 
 
 _IMAP_FLAGS_RE = re.compile(rb"FLAGS \(([^)]*)\)", re.I)
 _UIDVALIDITY_RE = re.compile(r"UIDVALIDITY\s+(\d+)", re.I)
+_IMAP_LIST_RE = re.compile(r'^\(([^)]*)\)\s+(?:"((?:\\.|[^"\\])*)"|NIL)\s+(.*)$', re.I)
+_IMAP_SIMPLE_ATOM_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+_IMAP_SPECIAL_USE = {"sent": "\\sent", "spam": "\\junk"}
+_IMAP_FOLDER_NAMES = {
+    "sent": ("sent", "sent messages", "sent items", "sent mail", "[gmail]/sent mail", "已发送", "已发邮件"),
+    "spam": ("junk", "spam", "junk e-mail", "junk email", "bulk mail", "[gmail]/spam", "垃圾邮件", "垃圾箱"),
+}
+
+
+def _decode_imap_utf7(value):
+    if not isinstance(value, str) or "&" not in value:
+        return value if isinstance(value, str) else ""
+    out = []
+    i = 0
+    length = len(value)
+    while i < length:
+        if value[i] != "&":
+            out.append(value[i])
+            i += 1
+            continue
+        end = value.find("-", i + 1)
+        if end < 0:
+            out.append(value[i:])
+            break
+        if end == i + 1:
+            out.append("&")
+        else:
+            chunk = value[i + 1:end].replace(",", "/")
+            chunk += "=" * (-len(chunk) % 4)
+            try:
+                out.append(base64.b64decode(chunk, validate=True).decode("utf-16-be"))
+            except Exception:
+                out.append(value[i:end + 1])
+        i = end + 1
+    return "".join(out)
+
+
+def _imap_quote_mailbox(name):
+    if not isinstance(name, str) or not name or len(name) > 512 or any(ch in name for ch in ("\r", "\n", "\x00")):
+        return None
+    if _IMAP_SIMPLE_ATOM_RE.fullmatch(name):
+        return name
+    return '"' + name.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _parse_imap_list_entry(item):
+    literal = None
+    if isinstance(item, tuple) and len(item) >= 2 and isinstance(item[0], (bytes, bytearray)) and isinstance(item[1], (bytes, bytearray)):
+        head = bytes(item[0]).decode("latin-1", "ignore")
+        literal = bytes(item[1]).decode("latin-1", "ignore")
+    elif isinstance(item, (bytes, bytearray)):
+        head = bytes(item).decode("latin-1", "ignore")
+    else:
+        return None
+    match = _IMAP_LIST_RE.match(head.strip())
+    if not match:
+        return None
+    flags = {token.lower() for token in match.group(1).split()}
+    if "\\noselect" in flags or "\\nonexistent" in flags:
+        return None
+    delimiter = match.group(2)
+    if delimiter is not None:
+        delimiter = re.sub(r"\\(.)", r"\1", delimiter)
+    if literal is not None:
+        raw_name = literal
+    else:
+        token = match.group(3).strip()
+        if len(token) >= 2 and token[0] == '"' and token[-1] == '"':
+            raw_name = re.sub(r"\\(.)", r"\1", token[1:-1])
+        else:
+            raw_name = token
+    quoted = _imap_quote_mailbox(raw_name)
+    if not quoted:
+        return None
+    return flags, delimiter, raw_name, quoted
+
+
+def _imap_resolve_folder(imap, folder):
+    if folder == "inbox":
+        return "INBOX"
+    special = _IMAP_SPECIAL_USE.get(folder)
+    names = _IMAP_FOLDER_NAMES.get(folder)
+    if not special or not names:
+        raise ProviderError("不支持的邮件文件夹")
+    try:
+        typ, listing = imap.list()
+    except Exception:
+        return None
+    if typ != "OK" or not isinstance(listing, (list, tuple)):
+        return None
+    fallback = None
+    for item in listing:
+        parsed = _parse_imap_list_entry(item)
+        if not parsed:
+            continue
+        flags, delimiter, raw_name, quoted = parsed
+        if raw_name.upper() == "INBOX":
+            continue
+        if special in flags:
+            return quoted
+        decoded = _decode_imap_utf7(raw_name).strip().casefold()
+        candidates = [decoded]
+        if delimiter and delimiter in decoded:
+            candidates.append(decoded.rsplit(delimiter, 1)[-1].strip())
+        for rank, expected in enumerate(names):
+            if expected in candidates:
+                if fallback is None or rank < fallback[0]:
+                    fallback = (rank, quoted)
+                break
+    return fallback[1] if fallback is not None else None
 
 
 def _uidvalidity_from(raw):
@@ -1073,7 +1184,7 @@ def _uidvalidity_from(raw):
     return digits
 
 
-def _imap_uidvalidity(imap):
+def _imap_uidvalidity(imap, mailbox="INBOX"):
     try:
         typ, data = imap.response("UIDVALIDITY")
     except Exception:
@@ -1083,7 +1194,7 @@ def _imap_uidvalidity(imap):
         if value is not None:
             return value
     try:
-        typ, data = imap.status("INBOX", "(UIDVALIDITY)")
+        typ, data = imap.status(mailbox, "(UIDVALIDITY)")
     except Exception:
         return None
     if typ != "OK" or not data:
@@ -1162,17 +1273,21 @@ def _imap_page(imap, selected, validity, limit, cursor):
     return uids[-limit:], next_cursor
 
 
-def _fetch_imap(account, limit, provider, cached=None, cursor=None):
+def _fetch_imap(account, limit, provider, cached=None, cursor=None, folder="inbox"):
     email, password = _password_credentials(account)
     account_id = _account_id(account)
     imap = _imap_login(provider, email, password)
     try:
-        typ, selected = imap.select("INBOX", readonly=True)
+        mailbox = _imap_resolve_folder(imap, folder)
+        if mailbox is None:
+            return InboxPage([], None, source=f"imap:{folder}:none")
+        typ, selected = imap.select(mailbox, readonly=True)
         if typ != "OK":
-            raise ProviderError("无法打开收件箱")
-        uidvalidity = _imap_uidvalidity(imap)
+            label = {"inbox": "收件箱", "sent": "已发送", "spam": "垃圾邮件"}.get(folder, "邮件夹")
+            raise ProviderError(f"无法打开{label}")
+        uidvalidity = _imap_uidvalidity(imap, mailbox)
         uids, next_cursor = _imap_page(imap, selected, uidvalidity, limit, cursor)
-        cached_map = _cached_records(cached, account_id) if uidvalidity else {}
+        cached_map = _cached_records(cached, account_id, folder) if uidvalidity else {}
         entries = []
         for uid in reversed(uids):
             uid_text = uid.decode("ascii", "replace")
@@ -1188,7 +1303,7 @@ def _fetch_imap(account, limit, provider, cached=None, cursor=None):
             else:
                 raw, flags = _imap_fetch_one(imap, uid, with_body=True)
                 sources = account.get("_reader_sources")
-                record = _parse_raw_message(raw, msg_id, account_id, flags, sources)
+                record = _parse_raw_message(raw, msg_id, account_id, flags, sources, folder=folder)
                 if sources is not None and len(raw) >= MAX_FETCH_BYTES and msg_id in sources:
                     sources[msg_id]["partial"] = True
             dt = _parse_iso_datetime(record["date"]) or datetime.now(timezone.utc)
@@ -1198,7 +1313,8 @@ def _fetch_imap(account, limit, provider, cached=None, cursor=None):
                 uid_num = 0
             entries.append((dt, uid_num, record))
         entries.sort(key=lambda item: (item[0], item[1]), reverse=True)
-        return InboxPage((item[2] for item in entries), next_cursor, source="imap:" + (uidvalidity or ""))
+        source = "imap:" + (uidvalidity or "") if folder == "inbox" else f"imap:{folder}:{uidvalidity or ''}"
+        return InboxPage((item[2] for item in entries), next_cursor, source=source)
     except ProviderError:
         raise
     except (imaplib.IMAP4.error, ssl.SSLError, OSError):
@@ -1302,7 +1418,7 @@ def _gmail_received(data):
         return None
 
 
-def _parse_gmail_message(data, account_id, fallback_id, sources=None):
+def _parse_gmail_message(data, account_id, fallback_id, sources=None, folder="inbox"):
     payload = data.get("payload") if isinstance(data.get("payload"), dict) else {}
     headers = _gmail_headers(payload)
     from_name, from_email = _parse_from_value(_gmail_header(headers, "from"))
@@ -1322,7 +1438,7 @@ def _parse_gmail_message(data, account_id, fallback_id, sources=None):
     msg_id = data.get("id") if isinstance(data.get("id"), str) and data.get("id") else fallback_id
     record = _message_record(
         account_id, msg_id, from_name, from_email, to_text, subject, body,
-        dt, unread, starred, blocks,
+        dt, unread, starred, blocks, folder=folder,
     )
     if source is not None:
         source["html"] = "\n<br>\n".join(html_parts)
@@ -1413,27 +1529,33 @@ class _GmailReader:
             time.sleep(0.25)
 
 
-def _fetch_gmail(account, limit, cached=None, cursor=None):
+_GMAIL_LABELS = {"inbox": "INBOX", "sent": "SENT", "spam": "SPAM"}
+
+
+def _fetch_gmail(account, limit, cached=None, cursor=None, folder="inbox"):
     reader = _GmailReader() if account.get("google_auth") == "android" else None
     try:
-        return _gmail_page(account, limit, cached, cursor, reader)
+        return _gmail_page(account, limit, cached, cursor, reader, folder=folder)
     finally:
         if reader is not None:
             reader.close()
 
 
-def _gmail_page(account, limit, cached, cursor, reader):
+def _gmail_page(account, limit, cached, cursor, reader, folder="inbox"):
     account_id = _account_id(account)
-    params = {"labelIds": "INBOX", "maxResults": str(limit)}
+    params = {"labelIds": _GMAIL_LABELS[folder], "maxResults": str(limit)}
+    if folder == "spam":
+        params["includeSpamTrash"] = "true"
     if cursor:
         params["pageToken"] = cursor
     listing = _api(account, "GET", GMAIL_API_BASE + "/messages?" + urlencode(params), reader=reader)
     next_cursor = _continuation(listing.get("nextPageToken"), cursor)
+    source = "gmail" if folder == "inbox" else f"gmail:{folder}"
     raw_items = listing.get("messages")
     if raw_items is None:
         estimate = listing.get("resultSizeEstimate")
         if isinstance(estimate, int) and not isinstance(estimate, bool) and estimate == 0:
-            return InboxPage([], next_cursor, source="gmail")
+            return InboxPage([], next_cursor, source=source)
         raise ProviderError("邮件服务返回了无法解析的数据")
     if not isinstance(raw_items, list):
         raise ProviderError("邮件服务返回了无法解析的数据")
@@ -1443,7 +1565,7 @@ def _gmail_page(account, limit, cached, cursor, reader):
             raise ProviderError("邮件服务返回了无法解析的数据")
         ids.append(item["id"])
     ids = ids[:limit]
-    cached_map = _cached_records(cached, account_id)
+    cached_map = _cached_records(cached, account_id, folder)
     entries = []
     received = {}
     failures = []
@@ -1475,7 +1597,7 @@ def _gmail_page(account, limit, cached, cursor, reader):
             record = _reuse_cached_record(cached_record, "UNREAD" in labels, "STARRED" in labels)
             dt = _parse_iso_datetime(record["date"]) or datetime.now(timezone.utc)
         else:
-            record, dt = _parse_gmail_message(data, account_id, mid, account.get("_reader_sources"))
+            record, dt = _parse_gmail_message(data, account_id, mid, account.get("_reader_sources"), folder=folder)
         entries.append((dt, record))
     if failures and not entries:
         raise _GmailInterrupted(failures[0])
@@ -1485,9 +1607,9 @@ def _gmail_page(account, limit, cached, cursor, reader):
         raise ProviderError("Gmail 本页邮件详情均超过 2 MiB，已保留本机邮件。")
     entries.sort(key=lambda item: item[0], reverse=True)
     if failures:
-        return InboxPage((item[1] for item in entries), cursor, source="gmail", received=received,
+        return InboxPage((item[1] for item in entries), cursor, source=source, received=received,
                          warning=f"已收取部分邮件。{failures[0]}")
-    return InboxPage((item[1] for item in entries), next_cursor, source="gmail", received=received)
+    return InboxPage((item[1] for item in entries), next_cursor, source=source, received=received)
 
 
 # ---------------------------------------------------------------------------
@@ -1505,7 +1627,7 @@ def _graph_recipient_display(recipient):
     return _format_address_list([(name, addr)])
 
 
-def _parse_graph_message(item, account_id, sources=None):
+def _parse_graph_message(item, account_id, sources=None, folder="inbox"):
     msg_id = item.get("id")
     if not isinstance(msg_id, str) or not msg_id:
         return None, None
@@ -1538,13 +1660,13 @@ def _parse_graph_message(item, account_id, sources=None):
             body = _clean_plain_text(item["bodyPreview"])[:MAX_BODY_CHARS]
     else:
         body, blocks = _clean_plain_text(content)[:MAX_BODY_CHARS], []
-    dt = _parse_iso_datetime(item.get("receivedDateTime")) or datetime.now(timezone.utc)
+    dt = _parse_iso_datetime(item.get("receivedDateTime") or item.get("sentDateTime")) or datetime.now(timezone.utc)
     unread = not bool(item.get("isRead", False))
     flag = item.get("flag") if isinstance(item.get("flag"), dict) else {}
     starred = str(flag.get("flagStatus", "")).strip().lower() == "flagged"
     record = _message_record(
         account_id, msg_id, from_name, from_email, to_text, subject, body,
-        dt, unread, starred, blocks,
+        dt, unread, starred, blocks, folder=folder,
     )
     return record, dt
 
@@ -1557,14 +1679,19 @@ def _graph_page_url(url):
 
 
 _GRAPH_INBOX = GRAPH_BASE + "/me/mailFolders/inbox/messages"
-_GRAPH_FIELDS = "id,subject,from,toRecipients,receivedDateTime,body,bodyPreview,isRead,flag"
+_GRAPH_FOLDERS = {
+    "inbox": _GRAPH_INBOX,
+    "sent": GRAPH_BASE + "/me/mailFolders/sentitems/messages",
+    "spam": GRAPH_BASE + "/me/mailFolders/junkemail/messages",
+}
+_GRAPH_FIELDS = "id,subject,from,toRecipients,receivedDateTime,sentDateTime,body,bodyPreview,isRead,flag"
 
 
-def _graph_query(limit, boundary=None):
+def _graph_query(limit, boundary=None, folder="inbox"):
     params = {"$top": limit, "$orderby": "receivedDateTime desc", "$select": _GRAPH_FIELDS}
     if boundary:
         params["$filter"] = "receivedDateTime le " + boundary
-    return _GRAPH_INBOX + "?" + urlencode(params, safe="$,", quote_via=quote)
+    return _GRAPH_FOLDERS[folder] + "?" + urlencode(params, safe="$,", quote_via=quote)
 
 
 def _graph_resize(url, limit, preview=False):
@@ -1594,9 +1721,9 @@ def _graph_read_page(account, url, limit):
             url = _graph_resize(url, limit, preview)
 
 
-def _fetch_graph(account, limit, cursor=None):
+def _fetch_graph(account, limit, cursor=None, folder="inbox"):
     account_id = _account_id(account)
-    url = _graph_page_url(cursor) if cursor else _graph_query(limit)
+    url = _graph_page_url(cursor) if cursor else _graph_query(limit, folder=folder)
     data, preview = _graph_read_page(account, url, limit)
     next_cursor = _continuation(data.get("@odata.nextLink"), cursor)
     if next_cursor:
@@ -1609,7 +1736,7 @@ def _fetch_graph(account, limit, cursor=None):
     for item in value:
         if not isinstance(item, dict):
             raise ProviderError("邮件服务返回了无法解析的数据")
-        record, dt = _parse_graph_message(item, account_id, account.get("_reader_sources"))
+        record, dt = _parse_graph_message(item, account_id, account.get("_reader_sources"), folder=folder)
         if record is None:
             raise ProviderError("邮件服务返回了无法解析的数据")
         entries.append((dt, record))
@@ -1621,11 +1748,12 @@ def _fetch_graph(account, limit, cursor=None):
         oldest = value[-1].get("receivedDateTime")
         if (isinstance(oldest, str) and oldest != value[0].get("receivedDateTime")
                 and _parse_iso_datetime(oldest) and "$skip" in dict(parse_qsl(urlsplit(next_cursor).query))):
-            next_cursor = _graph_query(limit, oldest)
+            next_cursor = _graph_query(limit, oldest, folder=folder)
         elif preview:
             # A single enormous message must not force preview-only history.
             next_cursor = _graph_resize(next_cursor, limit)
-    return InboxPage((item[1] for item in entries), next_cursor, source="outlook")
+    source = "outlook" if folder == "inbox" else f"outlook:{folder}"
+    return InboxPage((item[1] for item in entries), next_cursor, source=source)
 
 
 # ---------------------------------------------------------------------------
@@ -1647,15 +1775,26 @@ def _validate_limit(limit):
     return min(limit, 100)
 
 
-def fetch_inbox(account, limit=30, cached=None, *, cursor=None):
+def _validate_folder(folder):
+    if folder not in REMOTE_FOLDERS:
+        raise ProviderError("不支持的邮件文件夹")
+    return folder
+
+
+def fetch_folder(account, folder, limit=30, cached=None, *, cursor=None):
     provider = _account_provider(account)
+    folder = _validate_folder(folder)
     limit = _validate_limit(limit)
     _continuation(cursor, None)
     if provider == "gmail" and "password" not in account:
-        return _fetch_gmail(account, limit, cached, cursor)
+        return _fetch_gmail(account, limit, cached, cursor, folder=folder)
     if provider == "outlook":
-        return _fetch_graph(account, limit, cursor)
-    return _fetch_imap(account, limit, provider, cached, cursor)
+        return _fetch_graph(account, limit, cursor, folder=folder)
+    return _fetch_imap(account, limit, provider, cached, cursor, folder=folder)
+
+
+def fetch_inbox(account, limit=30, cached=None, *, cursor=None):
+    return fetch_folder(account, "inbox", limit=limit, cached=cached, cursor=cursor)
 
 
 def gmail_attachment(account, mid, attachment):
@@ -1674,9 +1813,10 @@ def graph_inline(account, mid):
             and isinstance(part.get("contentBytes"), str)}
 
 
-def fetch_reader_source(account, mid):
+def fetch_reader_source(account, mid, folder="inbox"):
     """Upgrade just the selected message. Do not advance the inbox or change read flags."""
     provider = _account_provider(account)
+    folder = _validate_folder(folder)
     sources = {}
     if "password" in account:
         match = re.fullmatch(r"([0-9]{1,10}):([0-9]{1,10})", mid)
@@ -1684,22 +1824,23 @@ def fetch_reader_source(account, mid):
             return None
         imap = _imap_login(provider, *_password_credentials(account))
         try:
-            if imap.select("INBOX", readonly=True)[0] != "OK" or _imap_uidvalidity(imap) != match[1]:
+            mailbox = _imap_resolve_folder(imap, folder)
+            if not mailbox or imap.select(mailbox, readonly=True)[0] != "OK" or _imap_uidvalidity(imap, mailbox) != match[1]:
                 return None
             raw, flags = _imap_fetch_one(imap, match[2].encode("ascii"), limit=5 * 1024 * 1024)
-            _parse_raw_message(raw, mid, account["id"], flags, sources)
+            _parse_raw_message(raw, mid, account["id"], flags, sources, folder=folder)
         finally:
             _imap_close(imap)
     elif provider == "gmail":
         url = GMAIL_API_BASE + "/messages/" + quote(mid, safe="") + "?format=full"
         data = _api(account, "GET", url, max_bytes=MAX_MESSAGE_HTTP_BYTES)
         _validate_gmail_message(data, mid, True)
-        _parse_gmail_message(data, account["id"], mid, sources)
+        _parse_gmail_message(data, account["id"], mid, sources, folder=folder)
     elif provider == "outlook":
         url = GRAPH_BASE + "/me/messages/" + quote(mid, safe="") + "?$select=id,body"
         data = _api(account, "GET", url, headers={"Prefer": 'outlook.body-content-type="html"'})
         if data.get("id") == mid:
-            _parse_graph_message(data, account["id"], sources)
+            _parse_graph_message(data, account["id"], sources, folder=folder)
     return sources.get(mid)
 
 

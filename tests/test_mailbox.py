@@ -295,3 +295,75 @@ class MailboxTest(unittest.TestCase):
         self.request("patch", {"accountId": first, "id": "one", "fields": {"starred": True}})
         self.start()
         self.assertFalse(self.request("cached", {"accountId": other})["messages"][0]["starred"])
+
+    def test_sent_and_spam_folders_sync_persist_dedupe_and_block_spam_auto_images(self):
+        key = self.connect()
+        # Same provider ID "m1" in inbox AND sent must never collide.
+        self.refresh(key, ("m1",))
+        with patch.object(providers, "send_mail"):
+            local_sent = self.request("send", {
+                "accountId": key, "to": "bob@example.org", "subject": "周报", "body": "正文"
+            })["message"]
+        self.request("patch", {"accountId": key, "id": local_sent["id"], "fields": {"starred": True}})
+
+        sent_page1 = providers.InboxPage([
+            {"id": "m1", "fromName": "我", "fromEmail": "a@qq.com", "to": "Bob <bob@example.org>",
+             "subject": "周报", "body": "正文", "date": local_sent["date"], "unread": False, "starred": False, "folder": "sent"},
+        ], "sent-cursor-2", source="imap:sent:9")
+        sent_page2 = providers.InboxPage([
+            {"id": "m2", "fromName": "我", "fromEmail": "a@qq.com", "to": "carol@example.org",
+             "subject": "旧发件", "body": "历史", "date": "2026-12-01T08:00:00Z", "unread": False, "starred": False, "folder": "sent"},
+        ], None, source="imap:sent:9")
+
+        spam_html = '<p>可疑广告 <a href="https://spam.example/go">点这里</a><img src="https://tracker.example/p.png" alt="追踪"></p>'
+        def fetch_spam(profile, folder, **kwargs):
+            self.assertEqual(folder, "spam")
+            if "_reader_sources" in profile:
+                profile["_reader_sources"]["s1"] = {"html": spam_html, "inline": {}}
+            return providers.InboxPage([
+                {"id": "s1", "fromName": "未知", "fromEmail": "x@spam.example", "to": "a@qq.com",
+                 "subject": "中奖通知", "body": "可疑广告", "date": "2026-12-20T10:00:00Z", "unread": True, "starred": False, "folder": "spam"},
+            ], None, source="imap:spam:10")
+
+        notified = []
+        self.service.receiving.bind(notify=notified.append)
+        with patch.object(providers, "fetch_folder", side_effect=[sent_page1, sent_page2]):
+            first_sent = self.request("inbox", {"accountId": key, "folder": "sent"})
+            self.assertTrue(first_sent["hasMore"])
+            self.assertEqual(first_sent["removed"], [local_sent["id"]])
+            self.assertEqual(first_sent["messages"][0]["id"], "remote-sent:m1")
+            self.assertTrue(first_sent["messages"][0]["starred"])
+            second_sent = self.request("inbox", {"accountId": key, "folder": "sent", "more": True})
+            self.assertFalse(second_sent["hasMore"])
+            self.assertEqual(second_sent["messages"][0]["id"], "remote-sent:m2")
+
+        with patch.object(providers, "fetch_folder", side_effect=fetch_spam):
+            spam_res = self.request("inbox", {"accountId": key, "folder": "spam"})
+        self.assertEqual(spam_res["folder"], "spam")
+        self.assertEqual(spam_res["messages"][0]["id"], "remote-spam:s1")
+        self.assertEqual(notified, [])
+
+        # Spam cannot be locally archived, but star/unread flags persist across restart.
+        with self.assertRaises(app.RequestError):
+            self.request("patch", {"accountId": key, "id": "remote-spam:s1", "fields": {"folder": "archive"}})
+        self.request("patch", {"accountId": key, "id": "remote-spam:s1", "fields": {"starred": True}})
+
+        # Restart and confirm inbox, remote sent (2), and spam (1) all restore cleanly without colliding.
+        self.start()
+        cached = self.request("cached", {"accountId": key})
+        by_id = {m["id"]: m for m in cached["messages"]}
+        self.assertEqual(set(by_id), {"m1", "remote-sent:m1", "remote-sent:m2", "remote-spam:s1"})
+        self.assertEqual(by_id["m1"]["folder"], "inbox")
+        self.assertEqual(by_id["remote-sent:m1"]["folder"], "sent")
+        self.assertTrue(by_id["remote-sent:m1"]["starred"])
+        self.assertTrue(by_id["remote-spam:s1"]["starred"])
+
+        # Spam reader ALWAYS disables autoImages even when global autoImages is enabled.
+        self.service.reader.device.setAutoImages(True)
+        opened = self.request("mailContent", {"accountId": key, "id": "remote-spam:s1"})
+        self.assertTrue(opened["rich"])
+        self.assertFalse(opened["autoImages"])
+        auto_img = self.request("mailImage", {
+            "accountId": key, "id": "remote-spam:s1", "view": opened["view"], "ref": 0, "manual": False
+        })
+        self.assertEqual(auto_img, {"dataUrl": ""})

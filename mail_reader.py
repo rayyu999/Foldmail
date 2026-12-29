@@ -26,7 +26,7 @@ class Reader:
 
     def valid(self, view):
         return (view is self.active and not self.session.closed.is_set()
-                and self.session.accounts.get(view.box.id) is view.box and view.mid in view.box.remote)
+                and self.session.accounts.get(view.box.id) is view.box and view.box.has_remote(view.mid))
 
     def close(self, token=None):
         with self.session.lock:
@@ -39,9 +39,11 @@ class Reader:
         with self.session.lock:
             self.active = None
             box = self.session.accounts.get(key)
-            if not box or mid not in box.remote:
+            found = box.find_remote(mid) if box else None
+            if not found:
                 return {"rich": False}
-            view = self.active = View(box, mid)
+            folder, raw_id, _ = found
+            view = self.active = View(box, mid, folder=folder, raw_id=raw_id)
             source = box.reader_sources.get(mid)
         if source is None or source.get("partial") or source.get("htmlAttachment"):
             try:
@@ -49,10 +51,14 @@ class Reader:
                     with self.session.lock:
                         if not self.valid(view):
                             return {"rich": False}
-                    updated = (providers.fetch_reader_source(profile, mid)
-                               if source is None or source.get("partial") else source)
+                    if source is None or source.get("partial"):
+                        updated = (providers.fetch_reader_source(profile, raw_id)
+                                   if folder == "inbox"
+                                   else providers.fetch_reader_source(profile, raw_id, folder=folder))
+                    else:
+                        updated = source
                     if updated and updated.get("htmlAttachment"):
-                        raw = providers.gmail_attachment(profile, mid, updated["htmlAttachment"])
+                        raw = providers.gmail_attachment(profile, raw_id, updated["htmlAttachment"])
                         if raw:
                             updated = dict(updated, html=providers._decode_bytes(raw, updated.get("charset")))
                             del updated["htmlAttachment"]
@@ -78,7 +84,8 @@ class Reader:
         with self.session.lock:
             if not self.valid(view):
                 return {"rich": False}
-            return dict(rich=True, view=view.token, autoImages=self.device.autoImages(), nodes=nodes, css=css)
+            auto_images = False if folder == "spam" else self.device.autoImages()
+            return dict(rich=True, view=view.token, autoImages=auto_images, nodes=nodes, css=css)
 
     def allows_link(self, data):
         with self.session.lock:
@@ -96,11 +103,11 @@ class Reader:
                     return b""
             if profile["provider"] == "outlook":
                 if view.graph is None:
-                    view.graph = providers.graph_inline(profile, view.mid)
+                    view.graph = providers.graph_inline(profile, view.raw_id)
                 return providers._b64url_decode(view.graph.get(cid))
             attachment = view.source.get("attachments", {}).get(cid)
             if profile["provider"] == "gmail" and "password" not in profile and attachment:
-                return providers.gmail_attachment(profile, view.mid, attachment)
+                return providers.gmail_attachment(profile, view.raw_id, attachment)
         return b""
 
     def image(self, data):
@@ -118,8 +125,9 @@ class Reader:
 
         def allowed():
             with self.session.lock:
+                allow_auto = view.folder != "spam" and self.device.autoImages()
                 return self.valid(view) and (not remote or
-                                             (self.device.readerVisible() and (manual or self.device.autoImages())))
+                                             (self.device.readerVisible() and (manual or allow_auto)))
 
         if not allowed():
             return empty
@@ -140,9 +148,11 @@ class Reader:
 
 
 class View:
-    def __init__(self, box, mid):
+    def __init__(self, box, mid, *, folder="inbox", raw_id=None):
         self.box = box
         self.mid = mid
+        self.folder = folder
+        self.raw_id = raw_id or mid
         self.token = secrets.token_urlsafe(24)
         self.links = set()
         self.refs = []

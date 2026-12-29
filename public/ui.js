@@ -22,6 +22,12 @@
     { id: 'sent', label: '已发送', icon: 'send' },
     { id: 'archive', label: '归档', icon: 'archive' }
   ];
+  const SPAM_VIEW = { id: 'spam', label: '垃圾邮件', icon: 'shield-alert' };
+  const ACCOUNT_FOLDERS = [
+    { id: 'inbox', label: '收件箱', icon: 'inbox' },
+    { id: 'sent', label: '已发送', icon: 'send' },
+    SPAM_VIEW
+  ];
   const PROVIDERS = { gmail: 'Gmail', outlook: 'Outlook', qq: 'QQ 邮箱', 163: '网易 163 邮箱', icloud: 'iCloud 邮箱' };
   const TINTS = ['#5b8def', '#e2725b', '#3faa78', '#a977d9', '#dd9a2f', '#2fa3b5', '#d9609a'];
   const EMAIL = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
@@ -31,6 +37,7 @@
   }
 
   function viewInfo(id) {
+    if (id === 'spam') return SPAM_VIEW;
     return VIEWS.find((v) => v.id === id) || categoryView(id);
   }
 
@@ -42,6 +49,7 @@
     demo: null,        // 最近一次快照的模式，用来发现示例与真实之间的切换
     view: 'inbox',     // 侧栏当前视图
     categoriesOpen: false, // 侧栏“自动分类”是否展开，默认收起
+    expandedAccounts: new Set(), // 侧栏已展开显示文件夹的账号 ID
     accountId: null,   // 账号筛选
     q: '',             // 搜索词（小写）
     selected: null,    // 选中邮件的键
@@ -176,8 +184,24 @@
     if (state.view === 'unread') return m.folder === 'inbox' && (m.unread || keyOf(m) === state.keep);
     if (state.view === 'starred') return !!m.starred;
     if (state.view === 'sent') return m.folder === 'sent';
+    if (state.view === 'spam') return m.folder === 'spam';
     if (state.view === 'archive') return m.folder === 'archive';
     return m.folder === 'inbox';
+  }
+
+  function activeRemoteFolder() {
+    return state.view === 'sent' || state.view === 'spam' ? state.view : 'inbox';
+  }
+
+  function folderCount(snap, accountId, folder) {
+    return snap.messages.reduce((n, m) => n + (m.accountId === accountId && m.folder === folder ? 1 : 0), 0);
+  }
+
+  function folderBusy(snap, folder) {
+    const active = snap.loadingFolders || [];
+    if (!active.length) return false;
+    if (state.accountId) return active.includes(state.accountId + '\n' + folder);
+    return active.some((k) => k.endsWith('\n' + folder));
   }
 
   function matches(m, q) {
@@ -243,6 +267,7 @@
       state.demo = snap.demo;
       state.view = 'inbox';
       state.accountId = null;
+      state.expandedAccounts.clear();
       state.q = '';
       state.selected = null;
       state.opened = null;
@@ -259,7 +284,13 @@
     for (const m of snap.messages) byKey.set(keyOf(m), m);
     accountById = new Map();
     for (const a of snap.accounts) accountById.set(a.id, a);
-    if (state.accountId && !accountById.has(state.accountId)) state.accountId = null;
+    if (state.accountId && !accountById.has(state.accountId)) {
+      state.accountId = null;
+      if (state.view === 'spam') state.view = 'inbox';
+    }
+    for (const id of [...state.expandedAccounts]) {
+      if (!accountById.has(id)) state.expandedAccounts.delete(id);
+    }
 
     shown = snap.messages.filter((m) => visible(m) && (!state.q || matches(m, state.q)));
     if (!shown.some((m) => keyOf(m) === state.selected)) {
@@ -323,12 +354,35 @@
     $('accounts').replaceChildren(...snap.accounts.map((a) => {
       const count = unreadCount(snap, a.id);
       const error = snap.errors && snap.errors[a.id];
-      return h('li', null,
-        h('button', {
-          class: 'nav-row', type: 'button', 'data-account': a.id, 'data-f': 'acc:' + a.id,
-          'aria-pressed': String(state.accountId === a.id), title: a.email
-        }, providerIcon(a), h('span', { class: 'nav-label' }, a.email),
-        count ? h('span', { class: 'nav-count unread' }, String(count)) : null),
+      const expanded = state.expandedAccounts.has(a.id);
+      const activeAccount = state.accountId === a.id;
+      const folderNodes = ACCOUNT_FOLDERS.map((f) => {
+        const subCount = f.id === 'inbox' ? count : f.id === 'spam' ? folderCount(snap, a.id, 'spam') : 0;
+        const selected = activeAccount && state.view === f.id;
+        return h('button', {
+          class: 'nav-row acc-folder', type: 'button',
+          'data-folder-account': a.id, 'data-account-folder': f.id,
+          'data-f': 'acc-folder:' + a.id + ':' + f.id,
+          'aria-current': selected ? 'true' : null
+        }, icon(f.icon), h('span', { class: 'nav-label' }, f.label),
+        subCount ? h('span', { class: 'nav-count' + (f.id === 'inbox' ? ' unread' : '') }, String(subCount)) : null);
+      });
+      return h('li', { class: 'acc-item' + (expanded ? ' is-expanded' : '') },
+        h('div', { class: 'acc-row' },
+          h('button', {
+            class: 'acc-toggle', type: 'button', 'data-acc-toggle': a.id, 'data-f': 'acc-toggle:' + a.id,
+            'aria-expanded': String(expanded), 'aria-controls': 'acc-folders-' + a.id,
+            'aria-label': (expanded ? '收起 ' : '展开 ') + a.email + ' 的文件夹'
+          }, icon('chevron-right')),
+          h('button', {
+            class: 'nav-row acc-main', type: 'button', 'data-account': a.id, 'data-f': 'acc:' + a.id,
+            'aria-pressed': String(activeAccount), title: a.email
+          }, providerIcon(a), h('span', { class: 'nav-label' }, a.email),
+          count ? h('span', { class: 'nav-count unread' }, String(count)) : null)),
+        h('div', {
+          class: 'acc-folders', id: 'acc-folders-' + a.id, role: 'group',
+          'aria-label': a.email + ' 文件夹', hidden: !expanded
+        }, ...folderNodes),
         error ? h('div', { class: 'acc-error' }, icon('circle-alert'), h('span', null, String(error)),
           h('button', { class: 'link-btn', type: 'button', 'data-retry': a.id, 'data-f': 'retry:' + a.id }, '重试')) : null);
     }));
@@ -346,6 +400,9 @@
     const key = keyOf(m);
     const selected = key === state.selected;
     const category = categoryOf(m);
+    const primaryAddr = m.folder === 'sent' && m.to
+      ? '收件人：' + m.to
+      : (m.fromName || m.fromEmail || '（未知发件人）');
     const main = h('button', {
       class: 'row-main', type: 'button', 'data-f': 'row:' + key, tabindex: tabStop ? 0 : -1,
       'aria-current': selected ? 'true' : null
@@ -353,7 +410,7 @@
     avatar(m),
     h('span', { class: 'row-text' },
       h('span', { class: 'from' },
-        h('span', { class: 'from-name' }, m.fromName || m.fromEmail || '（未知发件人）'),
+        h('span', { class: 'from-name' }, primaryAddr),
         category ? h('span', { class: 'cat-badge cat-' + category.id }, category.label) : null),
       h('span', { class: 'subject' }, m.subject || '（无主题）'),
       h('span', { class: 'snippet' }, body.text(m, true).slice(0, 240).replace(/\s+/g, ' ').trim())),
@@ -378,6 +435,12 @@
       title = '还没有连接邮箱';
       sub = '添加一个邮箱后，邮件会出现在这里。';
       action = ['添加邮箱', () => openAccounts('add')];
+    } else if ((state.view === 'sent' || state.view === 'spam') && folderBusy(snap, state.view)) {
+      const view = viewInfo(state.view);
+      ico = view.icon;
+      title = '正在同步' + view.label + '…';
+      sub = '正在从邮箱服务读取最新邮件。';
+      spin = true;
     } else if (snap.busy && !snap.messages.length) {
       title = '正在同步邮件…';
       sub = '首次同步可能需要几秒钟。';
@@ -431,14 +494,33 @@
       chip.setAttribute('aria-label', '清除账号筛选 ' + account.email);
     }
 
-    const errors = snap.errors || {};
-    const failed = Object.keys(errors).find(id => !state.accountId || id === state.accountId);
-    const cached = failed && snap.messages.some((m) => m.accountId === failed);
-    const globalError = state.localError || (failed && (accountById.get(failed)?.email || '同步') + ' · ' + errors[failed] +
+    const folder = activeRemoteFolder();
+    let failed = '';
+    let failedError = '';
+    let failedFolder = 'inbox';
+    if (folder !== 'inbox' && snap.folderErrors) {
+      const match = Object.keys(snap.folderErrors).find(k => {
+        const [accId, name] = k.split('\n');
+        return name === folder && (!state.accountId || accId === state.accountId);
+      });
+      if (match) {
+        failed = match.split('\n')[0];
+        failedError = snap.folderErrors[match];
+        failedFolder = folder;
+      }
+    }
+    if (!failed) {
+      const errors = snap.errors || {};
+      failed = Object.keys(errors).find(id => !state.accountId || id === state.accountId) || '';
+      if (failed) failedError = errors[failed];
+    }
+    const cached = failed && snap.messages.some((m) => m.accountId === failed && (failedFolder === 'inbox' || m.folder === failedFolder));
+    const globalError = state.localError || (failed && (accountById.get(failed)?.email || '同步') + ' · ' + failedError +
       (cached ? '（仍可阅读上次同步的邮件）' : ''));
     $('banner').hidden = !globalError;
     $('bannerText').textContent = globalError || '';
     $('bannerRetry').dataset.accountId = failed || '';
+    $('bannerRetry').dataset.folder = failedFolder;
     $('storage').hidden = !snap.storageWarning;
     $('storageText').textContent = snap.storageWarning || '';
 
@@ -447,12 +529,13 @@
     const content = document.createDocumentFragment();
     for (const m of shown) content.append(cachedRow(m));
     if (!shown.length) content.append(emptyState(snap));
-    if ((['inbox', 'unread', 'starred'].includes(state.view) || categoryView(state.view)) &&
-        snap.moreAccounts.some(id => !state.accountId || state.accountId === id)) {
+    const moreIds = (snap.moreFolders && snap.moreFolders[folder]) || (folder === 'inbox' ? snap.moreAccounts : []);
+    if ((['inbox', 'unread', 'starred', 'sent', 'spam'].includes(state.view) || categoryView(state.view)) &&
+        moreIds.some(id => !state.accountId || state.accountId === id)) {
       const button = h('button', {
         type: 'button', class: 'link-btn', id: 'loadMore', 'data-f': 'load-more', disabled: snap.busy
       }, snap.loadingMore ? '正在加载…' : '加载更早的邮件');
-      button.addEventListener('click', () => run(F.loadMore(state.accountId)));
+      button.addEventListener('click', () => run(F.loadMore(state.accountId, folder)));
       content.append(h('li', { class: 'more-row' }, button));
     }
     rows.replaceChildren(content);
@@ -513,9 +596,9 @@
     unread.title = unread.getAttribute('aria-label');
     setIcon(unread, m.unread ? 'mail' : 'mail-open');
 
-    // 已发送邮件不能归档，隐藏这个按钮而不是留一个没有行为的控件。
+    // 已发送与垃圾邮件不能移入本地归档，隐藏这个按钮而不是留一个没有行为的控件。
     const archive = $('tArchive');
-    archive.hidden = m.folder === 'sent';
+    archive.hidden = m.folder === 'sent' || m.folder === 'spam';
     archive.setAttribute('aria-label', m.folder === 'archive' ? '移回收件箱' : '归档');
     archive.title = archive.getAttribute('aria-label');
     setIcon(archive, m.folder === 'archive' ? 'inbox' : 'archive');
@@ -547,6 +630,10 @@
             showFrom ? h('span', { class: 'addr' }, '<' + m.fromEmail + '>') : null),
           to),
         h('time', { class: 'meta-date', datetime: m.date || '' }, fmtFull(m.date))),
+      m.folder === 'spam'
+        ? h('p', { class: 'spam-banner', role: 'note' }, icon('shield-alert'),
+            h('span', null, '此邮件位于服务商的垃圾邮件中。为保护隐私，外部图片不会自动加载，打开链接前请核对地址。'))
+        : null,
       bodyEl(m));
 
     if (switched) $('reader').scrollTop = 0;
@@ -588,15 +675,20 @@
     render();
   }
 
-  function retry(accountId) {
+  function retry(accountId, folder) {
     state.localError = '';
-    try { run(accountId ? F.retry(accountId) : F.refresh()); } catch (err) { fail(err); }
+    const targetFolder = folder || activeRemoteFolder();
+    try {
+      if (accountId) run(F.retry(accountId, targetFolder));
+      else if (targetFolder === 'sent' || targetFolder === 'spam') run(F.refresh(state.accountId, targetFolder));
+      else run(F.refresh());
+    } catch (err) { fail(err); }
     render();
   }
 
   function toggleArchive() {
     const m = current();
-    if (!m) return;
+    if (!m || m.folder === 'sent' || m.folder === 'spam') return;
     const toInbox = m.folder === 'archive';
     if (!toInbox && (state.view === 'inbox' || state.view === 'sent' || categoryView(state.view))) {
       // 邮件会离开当前视图，预先把选择移到相邻的邮件。
@@ -755,6 +847,9 @@
     state.view = view;
     if (state.sideOpen) setSide(false);
     reselect();
+    if ((view === 'sent' || view === 'spam') && typeof F.ensureFolder === 'function') {
+      run(F.ensureFolder(state.accountId, view));
+    }
   }
 
   $('folders').addEventListener('click', (e) => {
@@ -780,25 +875,52 @@
   $('accounts').addEventListener('click', (e) => {
     const retryBtn = e.target.closest('[data-retry]');
     if (retryBtn) {
-      retry(retryBtn.dataset.retry);
+      retry(retryBtn.dataset.retry, 'inbox');
+      return;
+    }
+    const toggleBtn = e.target.closest('[data-acc-toggle]');
+    if (toggleBtn) {
+      const id = toggleBtn.getAttribute('data-acc-toggle');
+      if (state.expandedAccounts.has(id)) state.expandedAccounts.delete(id);
+      else state.expandedAccounts.add(id);
+      render();
+      return;
+    }
+    const folderBtn = e.target.closest('[data-account-folder]');
+    if (folderBtn) {
+      const id = folderBtn.getAttribute('data-folder-account');
+      const folder = folderBtn.getAttribute('data-account-folder');
+      state.accountId = id;
+      state.expandedAccounts.add(id);
+      selectView(folder);
       return;
     }
     const btn = e.target.closest('[data-account]');
     if (!btn) return;
     const id = btn.getAttribute('data-account');
-    state.accountId = state.accountId === id ? null : id;
+    if (state.accountId === id) {
+      state.accountId = null;
+      if (state.view === 'spam') state.view = 'inbox';
+    } else {
+      state.accountId = id;
+      state.expandedAccounts.add(id);
+    }
     if (state.sideOpen) setSide(false);
     reselect();
+    if ((state.view === 'sent' || state.view === 'spam') && typeof F.ensureFolder === 'function') {
+      run(F.ensureFolder(state.accountId, state.view));
+    }
   });
 
   $('rows').addEventListener('scroll', (event) => {
     const rows = event.currentTarget;
     const down = rows.scrollTop > lastScroll;
     lastScroll = rows.scrollTop;
-    if (!down || state.q || (state.view !== 'inbox' && !categoryView(state.view)) || !$('banner').hidden) return;
+    const folder = activeRemoteFolder();
+    if (!down || state.q || (!['inbox', 'sent', 'spam'].includes(state.view) && !categoryView(state.view)) || !$('banner').hidden) return;
     if (rows.scrollHeight - rows.scrollTop - rows.clientHeight < 150) {
       const button = $('loadMore');
-      if (button && !button.disabled) run(F.loadMore(state.accountId));
+      if (button && !button.disabled) run(F.loadMore(state.accountId, folder));
     }
   }, { passive: true });
 
@@ -846,9 +968,10 @@
     retry();
   });
 
-  $('bannerRetry').addEventListener('click', e => retry(e.currentTarget.dataset.accountId));
+  $('bannerRetry').addEventListener('click', e => retry(e.currentTarget.dataset.accountId, e.currentTarget.dataset.folder));
   $('chip').addEventListener('click', () => {
     state.accountId = null;
+    if (state.view === 'spam') state.view = 'inbox';
     reselect();
   });
   $('composeBtn').addEventListener('click', compose);

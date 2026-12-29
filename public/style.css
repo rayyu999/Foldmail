@@ -243,6 +243,74 @@ ul { list-style: none; }
 
 .add-row { color: var(--text-2); }
 
+.acc-item { display: flex; flex-direction: column; }
+
+.acc-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.acc-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 30px;
+  padding: 0;
+  flex: none;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-3);
+  cursor: pointer;
+}
+
+.acc-toggle:hover { background: var(--hover); color: var(--text); }
+.acc-toggle svg { width: 14px; height: 14px; transition: transform 0.16s ease; }
+.acc-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
+
+.acc-main { flex: 1; min-width: 0; width: auto; padding-left: 5px; }
+
+.acc-item.is-expanded .acc-main[aria-pressed="true"] {
+  background: rgba(33, 103, 223, 0.08);
+  color: #174fae;
+  font-weight: 600;
+}
+
+.acc-folders {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 2px 0 4px 18px;
+  padding-left: 8px;
+  border-left: 1px solid var(--line);
+}
+
+.acc-folder {
+  height: 33px;
+  padding: 0 8px;
+  font-size: 13px;
+  color: var(--text-2);
+}
+
+.acc-folder svg { width: 15px; height: 15px; }
+
+.spam-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 14px;
+  padding: 9px 12px;
+  border-radius: 9px;
+  background: #fff4dc;
+  color: #7a5200;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.spam-banner svg { width: 16px; height: 16px; flex: none; margin-top: 2px; }
+
 .acc-error {
   display: flex;
   align-items: flex-start;
@@ -1032,7 +1100,7 @@ ul { list-style: none; }
 
 @media (prefers-reduced-motion: reduce) {
   .side { transition: none; }
-  .group-toggle svg { transition: none; }
+  .group-toggle svg, .acc-toggle svg { transition: none; }
   .icon-btn.is-busy svg, .empty svg.spin { animation: none; }
 }
 
@@ -1074,7 +1142,8 @@ ul { list-style: none; }
 /* Android provides the system bar, display cutout and soft-keyboard insets. */
 .is-android { --font: Roboto, "Noto Sans CJK SC", sans-serif; }
 .is-android body { overscroll-behavior: none; -webkit-tap-highlight-color: transparent; }
-.is-android :is(.icon-btn, .back-btn, .tool-btn, .nav-row, .group-toggle, .btn, .fm-head .fm-round) { min-height: 44px; }
+.is-android :is(.icon-btn, .back-btn, .tool-btn, .nav-row, .group-toggle, .acc-toggle, .btn, .fm-head .fm-round) { min-height: 44px; }
+.is-android .acc-toggle { min-width: 36px; }
 .is-android :is(.icon-btn, .tool-btn, .fm-head .fm-round) { min-width: 44px; }
 .is-android .welcome { padding: 28px 20px; }
 .is-android .welcome-mark { width: 52px; height: 52px; margin-bottom: 10px; }

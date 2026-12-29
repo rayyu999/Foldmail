@@ -50,6 +50,12 @@
       "两张周日的票都约好了，下午一点入场。我们在展馆北门碰面。", "lin.jpg", "a"),
     { ...letter(work, 1901, "我", work.email, "整理后的采访提纲",
       "一宁，你好。\n\n提纲已经更新到共享文档，我把第三个问题拆成了两个，方便我们跟进具体操作。\n\n林屿"), folder: "sent", to: "yining@studio.example" },
+    { ...letter(personal, 2410, "我", personal.email, "周末书店地址已记下",
+      "可欣，周六下午两点在旧码头那家碰面，不见不散。"), folder: "sent", to: "kexin@post.example" },
+    { ...letter(personal, 415, "幸运抽奖中心", "promo@lottery.example", "恭喜获得限量礼券，点击立即领取",
+      "此示例邮件用于演示各账号独立的垃圾邮件视图。垃圾邮件不会出现在收件箱中，也不会自动加载外部图片。"), folder: "spam", unread: true },
+    { ...letter(family, 1280, "账户提醒", "notice@unknown-mail.example", "您的积分即将过期，请尽快兑换",
+      "此示例邮件用于演示 QQ 邮箱下的垃圾邮件视图。打开外部链接前请务必核对地址。"), folder: "spam", unread: false },
   ];
   const updates = [
     ["周明远", "mingyuan@post.example", "集合点换到东门的咖啡店", "刚看了一下天气预报，早上可能有小雨。我们先在东门咖啡店碰面，等雨停了再走。", "zhou.jpg"],

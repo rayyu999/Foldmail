@@ -42,6 +42,21 @@ def durable_credentials(profile, google_token):
 
 
 @dataclass
+class FolderStore:
+    remote: dict = field(default_factory=dict)
+    changes: dict = field(default_factory=dict)
+    progress: app.InboxProgress = field(default_factory=app.InboxProgress)
+
+
+def _sent_recipient(value):
+    pairs = providers._parse_addresses(value or "")
+    for _, addr in pairs:
+        if addr:
+            return addr.casefold()
+    return str(value or "").strip().casefold()
+
+
+@dataclass
 class Mailbox:
     profile: dict
     remembered: bool
@@ -50,15 +65,41 @@ class Mailbox:
     changes: dict = field(default_factory=dict)
     sent: list = field(default_factory=list)
     progress: app.InboxProgress = field(default_factory=app.InboxProgress)
+    folders: dict = field(default_factory=dict)
     network: threading.Lock = field(default_factory=threading.Lock)
     reader_sources: dict = field(default_factory=dict)
     reader_sizes: dict = field(default_factory=dict)
     recent_ids: list = field(default_factory=list)
     newest: str = ""
 
+    def folder_store(self, folder):
+        app.require(folder in ("sent", "spam"))
+        store = self.folders.get(folder)
+        if store is None:
+            store = self.folders[folder] = FolderStore()
+        return store
+
+    def has_remote(self, mid):
+        return mid in self.remote or any(mid in store.remote for store in self.folders.values())
+
+    def find_remote(self, mid):
+        if mid in self.remote:
+            return "inbox", mid, self.remote[mid]
+        for folder, store in self.folders.items():
+            if mid in store.remote:
+                _, raw_id = app.parse_folder_message_id(mid)
+                return folder, raw_id, store.remote[mid]
+        return None
+
+    def find_message(self, mid):
+        found = self.find_remote(mid)
+        if found is not None:
+            return found[2]
+        return next((m for m in self.sent if m["id"] == mid), None)
+
     def cache_reader(self, mid, source):
         # Separate from public messages. This data is covered by the existing vault encryption.
-        if mid not in self.remote or not isinstance(source, dict) or not isinstance(source.get("html"), str):
+        if not self.has_remote(mid) or not isinstance(source, dict) or not isinstance(source.get("html"), str):
             return
         size = len(json.dumps(source, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "replace"))
         self.reader_sources.pop(mid, None)
@@ -78,8 +119,30 @@ class Mailbox:
     def public(self):
         return dict(app.public_account(self.profile), remembered=self.remembered, lastSync=self.last_sync)
 
-    def snapshot(self, keys=None):
+    def snapshot(self, keys=None, folder="inbox", all_folders=False):
+        if all_folders:
+            messages = [dict(self.remote[key], **self.changes.get(key, {})) for key in self.remote]
+            for name in ("sent", "spam"):
+                store = self.folders.get(name)
+                if store:
+                    messages.extend(dict(store.remote[key], **store.changes.get(key, {})) for key in store.remote)
+            messages.extend(self.sent)
+            folder_has_more = {
+                "inbox": bool(self.progress.cursor),
+                "sent": bool(self.folders["sent"].progress.cursor) if "sent" in self.folders else False,
+                "spam": bool(self.folders["spam"].progress.cursor) if "spam" in self.folders else False,
+            }
+            return {"messages": messages, "lastSync": self.last_sync,
+                    "hasMore": bool(self.progress.cursor), "folderHasMore": folder_has_more, "partial": False}
         partial = keys is not None
+        if folder != "inbox":
+            store = self.folder_store(folder)
+            messages = [dict(store.remote[key], **store.changes.get(key, {}))
+                        for key in (keys if partial else store.remote) if key in store.remote]
+            if folder == "sent" and not partial:
+                messages.extend(self.sent)
+            return {"folder": folder, "messages": messages,
+                    "hasMore": bool(store.progress.cursor), "partial": partial}
         messages = [dict(self.remote[key], **self.changes.get(key, {}))
                     for key in (keys if partial else self.remote) if key in self.remote]
         if not partial:
@@ -93,9 +156,15 @@ class Mailbox:
         for name in ("google_auth", "password", "refresh_token"):
             if name in self.profile:
                 identity[name] = self.profile[name]
+        folders = {
+            name: {"remote": store.remote, "changes": store.changes, "progress": store.progress.record()}
+            for name, store in self.folders.items()
+            if name in ("sent", "spam") and (store.remote or store.progress.cursor)
+        }
         return {"version": 1, "id": self.id, "profile": identity, "lastSync": self.last_sync,
                 "recentIds": self.recent_ids, "newest": self.newest,
                 **({"readerSources": self.reader_sources} if self.reader_sources else {}),
+                **({"folders": folders} if folders else {}),
                 "remote": self.remote, "changes": self.changes, "sent": self.sent, "progress": self.progress.record()}
 
     @classmethod
@@ -114,15 +183,33 @@ class Mailbox:
                 raise ValueError
             if "bodyBlocks" in message and not app.valid_blocks(message["bodyBlocks"]):
                 del message["bodyBlocks"]
+        folders = {}
+        raw_folders = record.get("folders")
+        if isinstance(raw_folders, dict):
+            for name, entry in raw_folders.items():
+                if name not in ("sent", "spam") or not isinstance(entry, dict):
+                    continue
+                remote = entry.get("remote")
+                changes = entry.get("changes")
+                if not isinstance(remote, dict) or not isinstance(changes, dict):
+                    raise ValueError
+                for mid, message in remote.items():
+                    if (not isinstance(mid, str) or not isinstance(message, dict)
+                            or message.get("accountId") != key or message.get("id") != mid
+                            or message.get("folder") != name):
+                        raise ValueError
+                    if "bodyBlocks" in message and not app.valid_blocks(message["bodyBlocks"]):
+                        del message["bodyBlocks"]
+                folders[name] = FolderStore(remote, changes, app.InboxProgress.restore(entry.get("progress")))
         progress = app.InboxProgress.restore(record.get("progress"))
         if not progress.source and record["remote"]:
             # Infer the identity scheme of a pre-pagination cache.
             if "password" in profile:
-                key = next(iter(record["remote"]))
-                progress.source = "imap:" + (key.partition(":")[0] if ":" in key else "")
+                first_id = next(iter(record["remote"]))
+                progress.source = "imap:" + (first_id.partition(":")[0] if ":" in first_id else "")
             else:
                 progress.source = profile["provider"]
-        box = cls(profile, True, record["lastSync"], record["remote"], record["changes"], record["sent"], progress)
+        box = cls(profile, True, record["lastSync"], record["remote"], record["changes"], record["sent"], progress, folders)
         recent = record.get("recentIds")
         if isinstance(recent, list):
             box.recent_ids = [mid for mid in recent[:4 * app.PAGE_SIZE] if isinstance(mid, str)]
@@ -172,7 +259,67 @@ class Mailbox:
         self.recent_ids = list(dict.fromkeys([*latest, *self.recent_ids]))[:4 * app.PAGE_SIZE]
         return arrivals
 
-    def merge(self, incoming, more, sources=None, arrivals=None):
+    def _dedupe_local_sent(self):
+        store = self.folders.get("sent")
+        if not store or not store.remote or not self.sent:
+            return []
+        remote_entries = []
+        for mid, item in store.remote.items():
+            dt = providers._parse_iso_datetime(item.get("date", ""))
+            remote_entries.append((mid, item.get("subject", "").strip(), _sent_recipient(item.get("to")),
+                                   dt.timestamp() if dt else None))
+        kept = []
+        removed = []
+        for local in self.sent:
+            l_subj = local.get("subject", "").strip()
+            l_to = _sent_recipient(local.get("to"))
+            l_dt = providers._parse_iso_datetime(local.get("date", ""))
+            l_ts = l_dt.timestamp() if l_dt else None
+            match = None
+            for mid, r_subj, r_to, r_ts in remote_entries:
+                if r_subj == l_subj and r_to and r_to == l_to and (
+                        l_ts is None or r_ts is None or abs(r_ts - l_ts) <= 600):
+                    match = mid
+                    break
+            if match is not None:
+                if local.get("starred"):
+                    store.changes.setdefault(match, {})["starred"] = True
+                removed.append(local["id"])
+            else:
+                kept.append(local)
+        self.sent = kept
+        return removed
+
+    def merge(self, incoming, more, sources=None, arrivals=None, folder="inbox"):
+        app.require(folder in app.REMOTE_FOLDERS)
+        if folder != "inbox":
+            store = self.folder_store(folder)
+            latest = {}
+            raw_to_id = {}
+            for msg in incoming:
+                raw_id = str(msg.get("id") or "")
+                item = app.public_message(msg, self.id, folder=folder)
+                app.require(item["id"], "邮件缺少标识，已保留本机缓存。")
+                latest[item["id"]] = item
+                if raw_id:
+                    raw_to_id[raw_id] = item["id"]
+            warning = getattr(incoming, "warning", "")
+            partial = bool(warning) or store.progress.accept(incoming, more)
+            if not partial:
+                store.remote = {}
+            store.remote.update(latest)
+            removed = self._dedupe_local_sent() if folder == "sent" else []
+            self.trim()
+            if sources:
+                for raw_id, mid in reversed(list(raw_to_id.items())):
+                    if raw_id in sources:
+                        self.cache_reader(mid, sources[raw_id])
+            result = self.snapshot(latest if partial else None, folder=folder)
+            if warning:
+                result.update(warning=warning, incomplete=True)
+            if removed:
+                result["removed"] = removed
+            return result
         latest = {}
         for msg in incoming:
             item = app.public_message(msg, self.id)
@@ -210,7 +357,11 @@ class Mailbox:
         removed = sorted(archived, key=lambda k: self.remote[k]["date"], reverse=True)[LOCAL_LIMIT:]
         for key in removed:
             del self.remote[key]
-        for mid in self.reader_sources.keys() - self.remote.keys():
+        known = set(self.remote)
+        for store in self.folders.values():
+            store.changes = {key: flags for key, flags in store.changes.items() if key in store.remote}
+            known.update(store.remote)
+        for mid in self.reader_sources.keys() - known:
             del self.reader_sources[mid]
             self.reader_sizes.pop(mid, None)
         self.changes = {key: flags for key, flags in self.changes.items() if key in self.remote}
@@ -226,6 +377,11 @@ class Mailbox:
             self.changes.setdefault(key, {}).update(fields)
             self.trim()
             return
+        for store in self.folders.values():
+            if key in store.remote:
+                app.require("folder" not in fields)
+                store.changes.setdefault(key, {}).update(fields)
+                return
         for sent in self.sent:
             if sent["id"] == key:
                 app.require("folder" not in fields)
@@ -343,12 +499,14 @@ class Mailboxes:
                 del self.accounts[key]
                 return {}
             if method == "cached":
-                return box.snapshot()
+                return box.snapshot(all_folders=True)
             if method == "patch":
                 box.patch(data)
                 self.persist(box)
                 return {}
         app.require(method in ("inbox", "send"))
+        folder = data.get("folder", "inbox") if method == "inbox" else "inbox"
+        app.require(folder in app.REMOTE_FOLDERS)
         with box.network:
             with self.lock:
                 app.require(self.accounts.get(key) is box and not self.closed.is_set(), REMOVED, 404)
@@ -359,12 +517,23 @@ class Mailboxes:
                 if method == "inbox" and self.rich_mail:
                     profile["_reader_sources"] = sources
                 more = data.get("more", False)
-                cached = list(box.remote.values()) if method == "inbox" else None
+                if method == "inbox":
+                    if folder == "inbox":
+                        progress = box.progress
+                        cached = list(box.remote.values())
+                    else:
+                        store = box.folder_store(folder)
+                        progress = store.progress
+                        cached = [dict(item, id=app.parse_folder_message_id(mid)[1])
+                                  for mid, item in store.remote.items()]
+                else:
+                    progress = None
+                    cached = None
             try:
                 if method == "inbox":
                     if allowed is not None:
                         app.require(allowed())
-                    incoming = box.progress.fetch(profile, more, cached)
+                    incoming = progress.fetch(profile, more, cached, folder=folder)
                 else:
                     to, subject, body = app.envelope(data)
                     providers.send_mail(profile, to, subject, body)
@@ -387,7 +556,7 @@ class Mailboxes:
                 box.profile = profile
                 if method == "inbox":
                     ids = []
-                    result = box.merge(incoming, more, sources, ids)
+                    result = box.merge(incoming, more, sources, ids if folder == "inbox" else None, folder=folder)
                 else:
                     message = {"id": "sent-" + secrets.token_urlsafe(16), "accountId": key, "folder": "sent",
                                "date": now(), "fromName": "我", "fromEmail": profile["email"], "to": to,
@@ -403,6 +572,6 @@ class Mailboxes:
                         status = result.get("warning", "收信成功。")
                         result["warning"] = f"{status}本机记录保存失败。请检查磁盘空间和{STORAGE_ACCESS}。"
                 else:
-                    if method == "inbox" and arrivals is not None and ids:
+                    if method == "inbox" and folder == "inbox" and arrivals is not None and ids:
                         arrivals.append((box, ids))
                 return result

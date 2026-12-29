@@ -60,7 +60,7 @@
   }
 
   function classify(m) {
-    if (!m || typeof m !== 'object' || m.folder === 'sent') return null;
+    if (!m || typeof m !== 'object' || m.folder === 'sent' || m.folder === 'spam') return null;
     if (cache.has(m)) return cache.get(m);
     const fromName = value(m.fromName);
     const text = [fromName, value(m.fromEmail), value(m.subject), value(m.body)].join('\n').toLowerCase();

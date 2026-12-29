@@ -27,6 +27,23 @@ MIME = {".html": "text/html", ".css": "text/css", ".js": "text/javascript",
         ".webp": "image/webp", ".ico": "image/x-icon", ".txt": "text/plain"}
 ADDRESS = re.compile(r"[a-zA-Z0-9_+.%'-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+")
 PUBLIC_FIELDS = ("id", "fromName", "fromEmail", "to", "subject", "body", "date")
+REMOTE_FOLDERS = providers.REMOTE_FOLDERS
+REMOTE_PREFIX = {"sent": "remote-sent:", "spam": "remote-spam:"}
+
+
+def folder_message_id(folder, raw_id):
+    if not raw_id:
+        return ""
+    prefix = REMOTE_PREFIX.get(folder, "")
+    return prefix + raw_id if prefix else raw_id
+
+
+def parse_folder_message_id(mid):
+    if isinstance(mid, str):
+        for folder, prefix in REMOTE_PREFIX.items():
+            if mid.startswith(prefix) and len(mid) > len(prefix):
+                return folder, mid[len(prefix):]
+    return "inbox", mid
 
 
 class RequestError(Exception):
@@ -59,9 +76,11 @@ def public_account(account):
     return {key: account[key] for key in ("id", "provider", "email")}
 
 
-def public_message(message, account_id):
+def public_message(message, account_id, folder="inbox"):
+    require(folder in REMOTE_FOLDERS)
     item = {key: str(message.get(key) or "") for key in PUBLIC_FIELDS}
-    item.update(accountId=account_id, folder="inbox", unread=bool(message.get("unread")),
+    item["id"] = folder_message_id(folder, item["id"])
+    item.update(accountId=account_id, folder=folder, unread=bool(message.get("unread")),
                 starred=bool(message.get("starred")))
     if valid_blocks(message.get("bodyBlocks")):
         item["bodyBlocks"] = message["bodyBlocks"]
@@ -78,12 +97,15 @@ class InboxProgress:
     advanced: bool = False
     source: str = ""
 
-    def fetch(self, profile, more, cached=None):
-        require(type(more) is bool)
-        require(not more or self.cursor, "没有更多邮件，请刷新收件箱。")
+    def fetch(self, profile, more, cached=None, folder="inbox"):
+        require(type(more) is bool and folder in REMOTE_FOLDERS)
+        require(not more or self.cursor, "没有更多邮件，请刷新列表。")
         try:
-            return providers.fetch_inbox(profile, limit=PAGE_SIZE, cached=cached,
-                                         cursor=self.cursor if more else None)
+            if folder == "inbox":
+                return providers.fetch_inbox(profile, limit=PAGE_SIZE, cached=cached,
+                                             cursor=self.cursor if more else None)
+            return providers.fetch_folder(profile, folder, limit=PAGE_SIZE, cached=cached,
+                                          cursor=self.cursor if more else None)
         except providers.ProviderError:
             # Allow a retry at this position, or refresh to replace an expired token.
             if more:
@@ -180,20 +202,24 @@ def mail_action(path, data, session):
             require(key in session.accounts, "账号已断开。", 404)
         if path == "/api/inbox":
             more = data.get("more", False)
+            folder = data.get("folder", "inbox")
+            require(folder in REMOTE_FOLDERS)
             # A page reload loses the browser's in-memory list. Each tab must
             # therefore advance its own history, even when sharing a login cookie.
             view = text(data, "viewId", 128) if "viewId" in data else "default"
-            progress = account.views.get(view) or InboxProgress()
-            mail = progress.fetch(account.data, more)
-            messages = [public_message(m, key) for m in mail]
+            view_key = view if folder == "inbox" else (view, folder)
+            progress = account.views.get(view_key) or InboxProgress()
+            mail = progress.fetch(account.data, more, folder=folder)
+            messages = [public_message(m, key, folder=folder) for m in mail]
             with session.lock:
                 require(session.accounts.get(key) is account, "账号已断开。", 404)
             partial = progress.accept(mail, more)
-            account.views.pop(view, None)
-            account.views[view] = progress
-            if len(account.views) > 16:
+            account.views.pop(view_key, None)
+            account.views[view_key] = progress
+            if len(account.views) > 48:
                 del account.views[next(iter(account.views))]
-            return {"messages": messages, "partial": partial, "hasMore": bool(progress.cursor)}
+            return {"messages": messages, "partial": partial, "hasMore": bool(progress.cursor),
+                    **({"folder": folder} if folder != "inbox" else {})}
         providers.send_mail(account.data, *envelope(data))
         return {}
 

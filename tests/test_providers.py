@@ -2300,5 +2300,158 @@ class ProviderTestCase(unittest.TestCase):
         self.assertIsNotNone(smtp.events[names.index("starttls")][1])
 
 
+class FolderFetchTests(unittest.TestCase):
+    def test_decode_imap_utf7_chinese_folders(self):
+        self.assertEqual(providers._decode_imap_utf7("&XfJT0ZAB-"), "已发送")
+        self.assertEqual(providers._decode_imap_utf7("&V4NXPpCuTvY-"), "垃圾邮件")
+        self.assertEqual(providers._decode_imap_utf7("A&-B"), "A&B")
+
+    def test_imap_fetch_folder_resolves_special_use_utf7_and_reader_source(self):
+        raw_spam = _raw_mail(subject="垃圾广告", body="请勿轻信", html="<p>广告 <img src='https://evil.example/a.png'></p>")
+        raw_sent = _raw_mail(subject="发出的信", to_header="bob@example.com", body="已发正文")
+
+        class FolderIMAP:
+            def __init__(self, listing, mailboxes):
+                self.listing = listing
+                self.mailboxes = mailboxes
+                self.selected = None
+                self.selected_calls = []
+
+            def list(self):
+                return "OK", self.listing
+
+            def select(self, mailbox, readonly=True):
+                self.selected = mailbox
+                self.selected_calls.append(mailbox)
+                if mailbox not in self.mailboxes:
+                    return "NO", [b"missing"]
+                return "OK", [str(len(self.mailboxes[mailbox]["messages"])).encode("ascii")]
+
+            def response(self, code):
+                if code == "UIDVALIDITY" and self.selected in self.mailboxes:
+                    return "UIDVALIDITY", [self.mailboxes[self.selected]["uidvalidity"].encode("ascii")]
+                return code, [None]
+
+            def uid(self, cmd, *args):
+                box = self.mailboxes[self.selected]
+                if cmd == "SEARCH":
+                    return "OK", [b" ".join(box["messages"].keys())]
+                if cmd == "FETCH":
+                    uid = args[0]
+                    raw = box["messages"][uid]
+                    if "BODY.PEEK" in args[1]:
+                        return "OK", [(b"1 (UID " + uid + b" FLAGS (\\Seen))", raw)]
+                    return "OK", [b"1 (UID " + uid + b" FLAGS (\\Seen))"]
+                return "NO", []
+
+            def logout(self):
+                return "BYE", []
+
+        account = {"id": "acc-163", "provider": "163", "email": "u@163.com", "password": "secret"}
+
+        # 1) Special-use \Sent + \Junk, skipping \Noselect entry
+        imap_special = FolderIMAP(
+            [
+                b'(\\Noselect \\Junk) "/" "IgnoreJunk"',
+                b'(\\HasNoChildren \\Sent) "/" "[Gmail]/Sent Mail"',
+                b'(\\HasNoChildren \\Junk) "/" Junk',
+            ],
+            {
+                '"[Gmail]/Sent Mail"': {"uidvalidity": "701", "messages": {b"11": raw_sent}},
+                "Junk": {"uidvalidity": "702", "messages": {b"22": raw_spam}},
+            },
+        )
+        with mock.patch.object(providers, "_imap_login", return_value=imap_special):
+            sent_page = providers.fetch_folder(account, "sent", limit=10)
+        self.assertEqual(len(sent_page), 1)
+        self.assertEqual(sent_page[0]["folder"], "sent")
+        self.assertEqual(sent_page[0]["id"], "701:11")
+        self.assertEqual(imap_special.selected_calls, ['"[Gmail]/Sent Mail"'])
+
+        with mock.patch.object(providers, "_imap_login", return_value=imap_special):
+            spam_page = providers.fetch_folder(account, "spam", limit=10)
+        self.assertEqual(len(spam_page), 1)
+        self.assertEqual(spam_page[0]["folder"], "spam")
+        self.assertEqual(spam_page[0]["id"], "702:22")
+
+        with mock.patch.object(providers, "_imap_login", return_value=imap_special):
+            source = providers.fetch_reader_source(account, "702:22", folder="spam")
+        self.assertIn("evil.example/a.png", source["html"])
+
+        # 2) Chinese modified UTF-7 fallback without RFC 6154 flags
+        imap_utf7 = FolderIMAP(
+            [
+                b'(\\HasNoChildren) "/" "&XfJT0ZAB-"',
+                b'(\\HasNoChildren) "/" "&V4NXPpCuTvY-"',
+            ],
+            {
+                '"&XfJT0ZAB-"': {"uidvalidity": "801", "messages": {b"5": raw_sent}},
+                '"&V4NXPpCuTvY-"': {"uidvalidity": "802", "messages": {b"6": raw_spam}},
+            },
+        )
+        with mock.patch.object(providers, "_imap_login", return_value=imap_utf7):
+            utf7_spam = providers.fetch_folder(account, "spam", limit=10)
+        self.assertEqual(utf7_spam[0]["id"], "802:6")
+        self.assertEqual(utf7_spam[0]["folder"], "spam")
+
+        # 3) Missing spam folder returns empty page instead of raising
+        imap_missing = FolderIMAP([b'(\\HasNoChildren) "/" INBOX'], {})
+        with mock.patch.object(providers, "_imap_login", return_value=imap_missing):
+            empty = providers.fetch_folder(account, "spam", limit=10)
+        self.assertEqual(list(empty), [])
+        self.assertIsNone(empty.cursor)
+
+    def test_gmail_and_outlook_fetch_sent_and_spam(self):
+        gmail = {"id": "g1", "provider": "gmail", "email": "me@gmail.com", "access_token": "tok", "expires_at": time.time() + 3600}
+        seen_urls = []
+
+        def fake_gmail_api(account, method, url, **kwargs):
+            seen_urls.append(url)
+            if "/messages?" in url:
+                return {"messages": [{"id": "m1"}]}
+            return _gmail_message("m1", subject="垃圾测试", labels=("SPAM", "UNREAD"))
+
+        with mock.patch.object(providers, "_api", side_effect=fake_gmail_api):
+            spam = providers.fetch_folder(gmail, "spam", limit=10)
+        self.assertEqual(spam[0]["folder"], "spam")
+        query = parse_qs(urlsplit(seen_urls[0]).query)
+        self.assertEqual(query["labelIds"], ["SPAM"])
+        self.assertEqual(query["includeSpamTrash"], ["true"])
+
+        seen_urls.clear()
+        with mock.patch.object(providers, "_api", side_effect=fake_gmail_api):
+            sent = providers.fetch_folder(gmail, "sent", limit=10)
+        self.assertEqual(sent[0]["folder"], "sent")
+        query = parse_qs(urlsplit(seen_urls[0]).query)
+        self.assertEqual(query["labelIds"], ["SENT"])
+        self.assertNotIn("includeSpamTrash", query)
+
+        outlook = {"id": "o1", "provider": "outlook", "email": "me@outlook.com", "access_token": "tok", "expires_at": time.time() + 3600}
+        seen_urls.clear()
+
+        def fake_graph_api(account, method, url, **kwargs):
+            seen_urls.append(url)
+            return {
+                "value": [{
+                    "id": "g-msg-1",
+                    "subject": "Outlook 文件夹测试",
+                    "from": {"emailAddress": {"name": "发件人", "address": "a@example.com"}},
+                    "toRecipients": [{"emailAddress": {"address": "b@example.com"}}],
+                    "receivedDateTime": "2026-12-28T09:00:00Z",
+                    "body": {"contentType": "text", "content": "正文"},
+                    "isRead": True,
+                    "flag": {"flagStatus": "notFlagged"},
+                }]
+            }
+
+        with mock.patch.object(providers, "_api", side_effect=fake_graph_api):
+            o_sent = providers.fetch_folder(outlook, "sent", limit=10)
+            o_spam = providers.fetch_folder(outlook, "spam", limit=10)
+        self.assertEqual(o_sent[0]["folder"], "sent")
+        self.assertEqual(o_spam[0]["folder"], "spam")
+        self.assertEqual(urlsplit(seen_urls[0]).path, "/v1.0/me/mailFolders/sentitems/messages")
+        self.assertEqual(urlsplit(seen_urls[1]).path, "/v1.0/me/mailFolders/junkemail/messages")
+
+
 if __name__ == "__main__":
     unittest.main()

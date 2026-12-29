@@ -1,13 +1,15 @@
 (() => {
   "use strict";
+  const REMOTE_FOLDERS = ["inbox", "sent", "spam"];
   const examples = window.FoldmailSample;
-  const sample = { accounts: examples.accounts, messages: examples.messages, errors: {} };
-  const live = { accounts: [], messages: [], errors: {} };
+  const sample = { accounts: examples.accounts, messages: examples.messages, errors: {}, folderErrors: {} };
+  const live = { accounts: [], messages: [], errors: {}, folderErrors: {} };
   const listeners = new Set();
   const loading = new Map();
   const cacheReads = new WeakMap();
   const continuations = new Set();
   const failedPages = new Set();
+  const syncedFolders = new Set();
   let viewId;
   const changes = new Map();
   const pendingWrites = new Map();
@@ -23,11 +25,33 @@
   let lastToast;
   let sequence = 0;
 
+  function folderKey(accountId, folder = "inbox") {
+    return accountId + "\n" + folder;
+  }
+
+  function normalizeFolder(folder) {
+    return REMOTE_FOLDERS.includes(folder) ? folder : "inbox";
+  }
+
+  function moreFor(folder) {
+    if (current !== live) return [];
+    const suffix = "\n" + folder;
+    const ids = [];
+    for (const key of continuations) {
+      if (key.endsWith(suffix)) ids.push(key.slice(0, -suffix.length));
+    }
+    return ids;
+  }
+
   function snapshot() {
+    const moreFolders = { inbox: moreFor("inbox"), sent: moreFor("sent"), spam: moreFor("spam") };
     return {
       demo: current === sample, accounts: [...current.accounts], errors: { ...current.errors },
+      folderErrors: { ...current.folderErrors },
       starting, storageWarning,
-      moreAccounts: current === live ? [...continuations] : [],
+      moreAccounts: moreFolders.inbox,
+      moreFolders,
+      loadingFolders: current === live ? [...loading.keys()] : [],
       loadingMore: current === live && [...loading.values()].some(req => req.more),
       welcome: desktop && !starting && current === live && !live.accounts.length,
       busy: starting || (current === live && loading.size > 0),
@@ -102,7 +126,7 @@
       if (desktop) {
         await Promise.all(live.accounts.map(async account => {
           try {
-            merge(account, await api("cached", { accountId: account.id }));
+            merge(account, await api("cached", { accountId: account.id }), false, "all");
           } catch (error) {
             live.errors[account.id] = error.message;
           }
@@ -130,35 +154,71 @@
     if (current === live && autoReceive) await refresh();
   }
 
-  function merge(account, { messages, hasMore, partial, removed = [] }, more = false) {
+  function setMore(accountId, folder, hasMore) {
+    const key = folderKey(accountId, folder);
+    if (hasMore) continuations.add(key);
+    else continuations.delete(key);
+  }
+
+  function merge(account, { messages, hasMore, folderHasMore, partial, removed = [] }, more = false, folder = "inbox") {
     if (!live.accounts.includes(account)) return;
     const id = account.id;
-    if (hasMore) continuations.add(id);
-    else continuations.delete(id);
+    if (folder === "all") {
+      if (folderHasMore && typeof folderHasMore === "object") {
+        for (const name of REMOTE_FOLDERS) setMore(id, name, !!folderHasMore[name]);
+      } else {
+        setMore(id, "inbox", !!hasMore);
+      }
+    } else {
+      setMore(id, folder, !!hasMore);
+    }
     const byId = new Map();
     const other = [];
     const flags = changes.get(id);
     for (const m of live.messages) {
-      if (m.accountId !== id) other.push(m);
-      else if (partial || more || m.folder === "sent" || (!desktop && m.folder === "archive")) byId.set(m.id, m);
+      if (m.accountId !== id) {
+        other.push(m);
+        continue;
+      }
+      if (folder === "all") {
+        if (partial || more) byId.set(m.id, m);
+      } else if (folder === "inbox") {
+        if (m.folder === "spam" || (m.folder === "sent" && String(m.id).startsWith("remote-sent:"))) other.push(m);
+        else if (partial || more || m.folder === "sent" || (!desktop && m.folder === "archive")) byId.set(m.id, m);
+      } else if (folder === "sent") {
+        if (m.folder !== "sent") other.push(m);
+        else if (partial || more || !String(m.id).startsWith("remote-sent:")) byId.set(m.id, m);
+      } else if (folder === "spam") {
+        if (m.folder !== "spam") other.push(m);
+        else if (partial || more) byId.set(m.id, m);
+      }
     }
     for (const m of messages) byId.set(m.id, { ...m, accountId: id, ...flags?.get(m.id) });
     for (const key of removed) byId.delete(key);
-    const sent = [];
+    const localSent = [];
     for (const m of byId.values()) {
-      if (m.folder === "sent") sent.push(m);
+      if (m.folder === "sent" && !String(m.id).startsWith("remote-sent:")) localSent.push(m);
       else other.push(m);
     }
-    sent.sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
-    live.messages = other.concat(sent.slice(0, 100));
+    localSent.sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
+    live.messages = other.concat(localSent.slice(0, 100));
     if (flags && desktop && !pendingWrites.has(id)) {
-      for (const key of flags.keys()) if (!byId.has(key)) flags.delete(key);
+      const present = new Set(live.messages.filter(m => m.accountId === id).map(m => m.id));
+      for (const key of flags.keys()) if (!present.has(key)) flags.delete(key);
     }
+  }
+
+  function activeRequest(accountId) {
+    for (const name of REMOTE_FOLDERS) {
+      const pending = loading.get(folderKey(accountId, name));
+      if (pending) return pending;
+    }
+    return null;
   }
 
   async function reloadCache(account) {
     const id = account.id;
-    const pending = loading.get(id);
+    const pending = activeRequest(id);
     if (pending) {
       pending.reload = true;
       return;
@@ -168,7 +228,7 @@
     try {
       const result = await api("cached", { accountId: id });
       if (cacheReads.get(account) !== request || !live.accounts.includes(account)) return;
-      merge(account, result);
+      merge(account, result, false, "all");
       if (result.lastSync) account.lastSync = result.lastSync;
     } catch {
       // A disconnected mailbox or a closing native host must not clear the list.
@@ -182,47 +242,66 @@
     });
   }
 
-  async function syncOne(account, more = false) {
+  async function syncOne(account, more = false, folder = "inbox") {
+    folder = normalizeFolder(folder);
     const id = account.id;
+    const key = folderKey(id, folder);
     cacheReads.delete(account);
-    const request = { more };
-    loading.set(id, request);
-    delete live.errors[id];
-    failedPages.delete(id);
+    const request = { accountId: id, folder, more };
+    loading.set(key, request);
+    if (folder === "inbox") delete live.errors[id];
+    else delete live.folderErrors[key];
+    failedPages.delete(key);
     notify();
     try {
       const data = { accountId: id };
+      if (folder !== "inbox") data.folder = folder;
       if (viewId) data.viewId = viewId;
       if (more) data.more = true;
       const result = await api("inbox", data);
-      if (loading.get(id) !== request) return;
-      merge(account, result, more);
-      if (result.lastSync) account.lastSync = result.lastSync;
-      if (result.warning) live.errors[id] = result.warning;
-      if (more && result.incomplete) failedPages.add(id);
+      if (loading.get(key) !== request) return;
+      merge(account, result, more, folder);
+      if (folder === "inbox" && result.lastSync) account.lastSync = result.lastSync;
+      if (!more && !result.incomplete) syncedFolders.add(key);
+      if (result.warning) {
+        if (folder === "inbox") live.errors[id] = result.warning;
+        else live.folderErrors[key] = result.warning;
+      }
+      if (more && result.incomplete) failedPages.add(key);
     } catch (error) {
-      if (loading.get(id) === request) {
-        live.errors[id] = error.message;
-        if (more) failedPages.add(id);
+      if (loading.get(key) === request) {
+        if (folder === "inbox") live.errors[id] = error.message;
+        else live.folderErrors[key] = error.message;
+        if (more) failedPages.add(key);
       }
     } finally {
-      if (loading.get(id) === request) {
-        loading.delete(id);
+      if (loading.get(key) === request) {
+        loading.delete(key);
         if (request.reload) await reloadCache(account);
         notify();
       }
     }
   }
 
-  async function loadMore(accountId) {
+  async function loadMore(accountId, folder = "inbox") {
+    folder = normalizeFolder(folder);
     if (current !== live || starting) return;
     const ready = live.accounts.filter(a => (!accountId || accountId === a.id) &&
-      continuations.has(a.id) && !loading.has(a.id));
-    await Promise.all(ready.map(a => syncOne(a, true)));
+      continuations.has(folderKey(a.id, folder)) && !loading.has(folderKey(a.id, folder)));
+    await Promise.all(ready.map(a => syncOne(a, true, folder)));
   }
 
-  function retry(accountId) {
-    return failedPages.has(accountId) ? loadMore(accountId) : refresh(accountId);
+  async function ensureFolder(accountId, folder) {
+    folder = normalizeFolder(folder);
+    if (folder === "inbox" || current !== live || starting) return;
+    const targets = live.accounts.filter(a => (!accountId || accountId === a.id) &&
+      !syncedFolders.has(folderKey(a.id, folder)) && !loading.has(folderKey(a.id, folder)));
+    await Promise.all(targets.map(a => syncOne(a, false, folder)));
+  }
+
+  function retry(accountId, folder = "inbox") {
+    folder = normalizeFolder(folder);
+    return failedPages.has(folderKey(accountId, folder)) ? loadMore(accountId, folder) : refresh(accountId, folder);
   }
 
   function setAutoReceive(enabled) {
@@ -245,8 +324,13 @@
     }, 5 * 60 * 1000);
   }
 
-  async function refresh(accountId) {
+  async function refresh(accountId, folder = "inbox") {
+    folder = normalizeFolder(folder);
     if (current === sample) {
+      if (folder !== "inbox") {
+        toast("示例邮箱已是最新");
+        return;
+      }
       const next = examples.next(sample.accounts);
       if (next) {
         sample.messages.unshift(next);
@@ -254,7 +338,9 @@
       }
       toast(next ? "收到 1 封示例邮件" : "示例邮箱已是最新");
     } else {
-      await Promise.all(live.accounts.filter(a => (!accountId || a.id === accountId) && !loading.has(a.id)).map(a => syncOne(a)));
+      await Promise.all(live.accounts
+        .filter(a => (!accountId || a.id === accountId) && !loading.has(folderKey(a.id, folder)))
+        .map(a => syncOne(a, false, folder)));
     }
   }
 
@@ -266,7 +352,7 @@
     for (const key of ["unread", "starred"]) {
       if (typeof fields[key] === "boolean" && old[key] !== fields[key]) delta[key] = fields[key];
     }
-    if (old.folder !== "sent" && ["inbox", "archive"].includes(fields.folder) && fields.folder !== old.folder) {
+    if (!["sent", "spam"].includes(old.folder) && ["inbox", "archive"].includes(fields.folder) && fields.folder !== old.folder) {
       delta.folder = fields.folder;
     }
     if (!Object.keys(delta).length) return;
@@ -321,9 +407,14 @@
     const dest = live.accounts.some(a => a.id === id) ? live : sample;
     if (dest === live) {
       await api("disconnect", { accountId: id });
-      loading.delete(id);
-      continuations.delete(id);
-      failedPages.delete(id);
+      for (const name of REMOTE_FOLDERS) {
+        const key = folderKey(id, name);
+        loading.delete(key);
+        continuations.delete(key);
+        failedPages.delete(key);
+        syncedFolders.delete(key);
+        delete live.folderErrors[key];
+      }
       changes.delete(id);
       pendingWrites.delete(id);
     }
@@ -379,7 +470,7 @@
   }
 
   window.Foldmail = {
-    snapshot, init, subscribe, refresh, loadMore, retry, patch, send, toast, disconnect, connect, authorize, showDemo, addSample,
+    snapshot, init, subscribe, refresh, loadMore, ensureFolder, retry, patch, send, toast, disconnect, connect, authorize, showDemo, addSample,
     setAutoReceive, reloadConfiguration, addTransferred,
     settings: () => ({ hosted, desktop, available, oauth, autoReceive, real: [...live.accounts], sample: [...sample.accounts] }),
   };

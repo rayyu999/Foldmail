@@ -193,7 +193,7 @@ class DesktopService:
             with self.session.lock:
                 box = self.session.accounts.get(account_id)
                 app.require(box, "该账号已断开。")
-                message = box.remote.get(message_id) or next((m for m in box.sent if m["id"] == message_id), None)
+                message = box.find_message(message_id)
                 app.require(self.reader.allows_link(data) or (message and contains_link(message, url)),
                             "此链接不能从应用打开。")
             self.open_url(url)
@@ -219,7 +219,11 @@ class DesktopService:
             return self._connect(app.password_profile(data), data)
         app.require(method in ("disconnect", "inbox", "send", "patch", "cached"))
         if method == "inbox":
-            return self.receiving.inbox(data)
+            if data.get("folder", "inbox") == "inbox":
+                return self.receiving.inbox(data)
+            result = self.session.request("inbox", data)
+            self._drop_stale_reader()
+            return result
         result = self.session.request(method, data)
         if method == "disconnect":
             self._drop_stale_reader()
