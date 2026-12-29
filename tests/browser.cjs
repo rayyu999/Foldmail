@@ -650,11 +650,12 @@ function bridge(preset) {
       await app.evaluate(() => window.dispatchEvent(new Event('foldmailInboxChanged')));
       assert.equal(await app.locator('#mail .mail-body').count(), 0);
       await app.locator('#rows .row-main').first().click();
-      // Per-account on-demand Sent and Spam sync via native bridge.
-      await app.locator('[data-acc-toggle="first"]').click();
+      // Per-account on-demand Sent and Spam sync via native bridge (`first` stayed expanded after selection).
+      assert.ok(await app.locator('#acc-folders-first').isVisible());
+      assert.ok(await app.locator('#acc-folders-second').isHidden());
       await app.locator('#acc-folders-first [data-account-folder="spam"]').click();
       await app.locator('#rows').getByText('服务端垃圾邮件').waitFor({ state: 'visible' });
-      assert.ok(await app.locator('#mail .spam-banner').isVisible());
+      await app.locator('#mail .spam-banner').waitFor({ state: 'visible' });
       assert.ok((await calls()).some(c => c.method === 'inbox' && c.data?.accountId === 'first' && c.data?.folder === 'spam'));
       await app.locator('#acc-folders-first [data-account-folder="sent"]').click();
       await app.locator('#rows').getByText('服务端已发送邮件').waitFor({ state: 'visible' });
