@@ -4,9 +4,9 @@ Foldmail 支持 Android、Windows 和 macOS。你可以在一个收件箱中收�
 
 **[0.3.5 正式版](https://github.com/rayyu999/Foldmail/releases/tag/v0.3.5)** · [Android APK](https://github.com/rayyu999/Foldmail/releases/download/v0.3.5/Foldmail-0.3.5-Android.apk) · [Mac DMG](https://github.com/rayyu999/Foldmail/releases/download/v0.3.5/Foldmail-0.3.5-macOS-arm64.dmg) · [Windows 安装包](https://github.com/rayyu999/Foldmail/releases/download/v0.3.5/Foldmail-0.3.5-Windows-x64-Setup.exe) · [SHA-256 校验值](https://github.com/rayyu999/Foldmail/releases/download/v0.3.5/SHA256SUMS.txt)
 
-**[0.3.6-beta.7 预发布版](https://github.com/rayyu999/Foldmail/releases/tag/v0.3.6-beta.7)** · [Android APK](https://github.com/rayyu999/Foldmail/releases/download/v0.3.6-beta.7/Foldmail-0.3.6-beta.7-Android.apk) · [Mac DMG](https://github.com/rayyu999/Foldmail/releases/download/v0.3.6-beta.7/Foldmail-0.3.6-beta.7-macOS-arm64.dmg) · [Windows 安装包](https://github.com/rayyu999/Foldmail/releases/download/v0.3.6-beta.7/Foldmail-0.3.6-beta.7-Windows-x64-Setup.exe) · [SHA-256 校验值](https://github.com/rayyu999/Foldmail/releases/download/v0.3.6-beta.7/SHA256SUMS.txt)
+**[0.3.6-beta.8 预发布版](https://github.com/rayyu999/Foldmail/releases/tag/v0.3.6-beta.8)** · [Android APK](https://github.com/rayyu999/Foldmail/releases/download/v0.3.6-beta.8/Foldmail-0.3.6-beta.8-Android.apk) · [Mac DMG](https://github.com/rayyu999/Foldmail/releases/download/v0.3.6-beta.8/Foldmail-0.3.6-beta.8-macOS-arm64.dmg) · [Windows 安装包](https://github.com/rayyu999/Foldmail/releases/download/v0.3.6-beta.8/Foldmail-0.3.6-beta.8-Windows-x64-Setup.exe) · [SHA-256 校验值](https://github.com/rayyu999/Foldmail/releases/download/v0.3.6-beta.8/SHA256SUMS.txt)
 
-0.3.6-beta.7 预发布版将侧栏「自动分类」改为默认收起、支持点击展开与收起，并在收起状态下保留当前分类徽章。此前的预发布版还包含收件箱自动分类、三端后台收信与新邮件通知、Windows「立即安装」直接启动与失败保留窗口、邮件转发、Windows 安装时可关闭正在运行的 Foldmail、首次启动自动恢复窗口进程、中文安装向导、一次性迁移邮箱、邮件表格排版和 Windows 更新下载修复，不替换 0.3.5 正式版。
+0.3.6-beta.8 预发布版支持按账号独立展开查看各邮箱的「收件箱」「已发送」和「垃圾邮件」，支持从 Gmail、Outlook 与 IMAP 服务商按需拉取已发送和垃圾邮件并独立翻页，垃圾邮件默认禁止自动加载外部图片。此前的预发布版还包含可折叠侧栏自动分类、三端后台收信与新邮件通知、Windows「立即安装」直接启动与失败保留窗口、邮件转发、Windows 安装时可关闭正在运行的 Foldmail、首次启动自动恢复窗口进程、中文安装向导、一次性迁移邮箱、邮件表格排版和 Windows 更新下载修复，不替换 0.3.5 正式版。
 
 ## Android 安装
 
@@ -121,7 +121,7 @@ Windows 版支持 Windows 10 22H2 和 Windows 11 的 x64 电脑。应用使用 .
 
 Windows 0.3.4 和 0.3.5 下载时只显示「正在下载」。如果长时间没有结果，请保存草稿并退出 Foldmail。使用浏览器从 [GitHub 发布页](https://github.com/rayyu999/Foldmail/releases)下载对应版本的 Windows x64 安装包。核对同一版本的 SHA-256 后，运行安装包覆盖安装。无需卸载。
 
-[0.3.6-beta.7 预发布版](https://github.com/rayyu999/Foldmail/releases/tag/v0.3.6-beta.7)的 Windows 安装包在 Foldmail 正在运行时提供关闭选项：选择“是”会先正常关闭 Foldmail 再继续安装；若正在写信，Foldmail 仍会先询问是否放弃草稿。安装包的下载列表会显示下载量、总量和百分比。关闭设置后下载继续。重新打开设置可查看进度、取消下载或打开发布页。连续 30 秒没有进展或总用时达到 10 分钟时，应用提示超时。若提示保存超时，请先检查系统下载目录。下载完成并校验后可直接点击「立即安装」，覆盖升级会保留账号、邮件和设置。首次启动若窗口进程意外退出，应用会自动重试恢复，无需再次手动打开。安装向导使用中文界面并显示安装概要。预发布版同时提供 Android、Mac 和 Windows 安装包，不替换 0.3.5 正式版。
+[0.3.6-beta.8 预发布版](https://github.com/rayyu999/Foldmail/releases/tag/v0.3.6-beta.8)的 Windows 安装包在 Foldmail 正在运行时提供关闭选项：选择“是”会先正常关闭 Foldmail 再继续安装；若正在写信，Foldmail 仍会先询问是否放弃草稿。安装包的下载列表会显示下载量、总量和百分比。关闭设置后下载继续。重新打开设置可查看进度、取消下载或打开发布页。连续 30 秒没有进展或总用时达到 10 分钟时，应用提示超时。若提示保存超时，请先检查系统下载目录。下载完成并校验后可直接点击「立即安装」，覆盖升级会保留账号、邮件和设置。首次启动若窗口进程意外退出，应用会自动重试恢复，无需再次手动打开。安装向导使用中文界面并显示安装概要。预发布版同时提供 Android、Mac 和 Windows 安装包，不替换 0.3.5 正式版。
 
 ## 试用示例收件箱
 
