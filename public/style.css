@@ -1193,7 +1193,8 @@ ul { list-style: none; }
   .app:not(.view-read) .reader { display: none; }
 
   .back-btn { display: inline-flex; }
-  .toolbar { padding: 0 8px; }
+  .toolbar { padding: 0 8px; overflow-x: auto; scrollbar-width: none; }
+  .toolbar::-webkit-scrollbar { display: none; }
   .tool-btn { padding: 0 8px; }
   .tool-btn span { display: none; }
   .reader-inner { padding: 0 18px 48px; }
@@ -1276,7 +1277,9 @@ ul { list-style: none; }
 .is-android .search { height: 42px; border-radius: 14px; padding-inline: 13px; }
 .is-android .row-star { width: 42px; height: 42px; }
 .is-android .row-star svg { width: 18px; height: 18px; }
-.is-android .toolbar { height: 54px; }
+.is-android .toolbar { height: 54px; gap: 0; padding: 0 4px; }
+.is-android .toolbar .back-btn { padding: 0 6px 0 2px; margin-right: 0; gap: 2px; }
+.is-android .toolbar :is(.icon-btn, .tool-btn) { min-width: 40px; padding: 0; justify-content: center; }
 .is-android .fm-dialog .fm-entry { flex-wrap: wrap; }
 .is-android .fm-dialog .fm-identity { min-width: 145px; }
 .is-android .fm-dialog .fm-input { font-size: 16px; }
