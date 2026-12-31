@@ -1,8 +1,8 @@
 """Release identities. Android can ship independently of the desktop apps."""
 import sys
 
-VERSION = "0.3.6-beta.8"
-ANDROID_VERSION = "0.3.6-beta.8"
+VERSION = "0.3.6-beta.9"
+ANDROID_VERSION = "0.3.6-beta.9"
 if sys.platform == "android" or hasattr(sys, "getandroidapilevel"):
     VERSION = ANDROID_VERSION
 REPOSITORY = "rayyu999/Foldmail"
