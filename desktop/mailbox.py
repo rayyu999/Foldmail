@@ -183,6 +183,8 @@ class Mailbox:
                 raise ValueError
             if "bodyBlocks" in message and not app.valid_blocks(message["bodyBlocks"]):
                 del message["bodyBlocks"]
+            if "attachments" in message and not app.valid_attachments(message["attachments"]):
+                del message["attachments"]
         folders = {}
         raw_folders = record.get("folders")
         if isinstance(raw_folders, dict):
@@ -200,6 +202,8 @@ class Mailbox:
                         raise ValueError
                     if "bodyBlocks" in message and not app.valid_blocks(message["bodyBlocks"]):
                         del message["bodyBlocks"]
+                    if "attachments" in message and not app.valid_attachments(message["attachments"]):
+                        del message["attachments"]
                 folders[name] = FolderStore(remote, changes, app.InboxProgress.restore(entry.get("progress")))
         progress = app.InboxProgress.restore(record.get("progress"))
         if not progress.source and record["remote"]:
@@ -504,9 +508,14 @@ class Mailboxes:
                 box.patch(data)
                 self.persist(box)
                 return {}
-        app.require(method in ("inbox", "send"))
+        app.require(method in ("inbox", "send", "moveMessage"))
         folder = data.get("folder", "inbox") if method == "inbox" else "inbox"
         app.require(folder in app.REMOTE_FOLDERS)
+        move_mid = move_action = move_source = move_raw_id = None
+        if method == "moveMessage":
+            move_mid = app.text(data, "id", 2048)
+            move_action = app.text(data, "action", 32)
+            app.require(move_action in providers.MESSAGE_ACTIONS)
         with box.network:
             with self.lock:
                 app.require(self.accounts.get(key) is box and not self.closed.is_set(), REMOVED, 404)
@@ -526,6 +535,18 @@ class Mailboxes:
                         progress = store.progress
                         cached = [dict(item, id=app.parse_folder_message_id(mid)[1])
                                   for mid, item in store.remote.items()]
+                elif method == "moveMessage":
+                    found = box.find_remote(move_mid)
+                    app.require(found is not None, "这封邮件已不在本机缓存中，请刷新后重试。")
+                    move_source, move_raw_id, _ = found
+                    if move_action == "not_spam":
+                        app.require(move_source == "spam", "只能对垃圾邮件执行此操作。")
+                    elif move_action == "mark_spam":
+                        app.require(move_source == "inbox", "只能将收件箱邮件移至垃圾邮件。")
+                    else:
+                        app.require(move_source in ("inbox", "spam"), "暂不支持删除此文件夹中的邮件。")
+                    progress = None
+                    cached = None
                 else:
                     progress = None
                     cached = None
@@ -534,6 +555,8 @@ class Mailboxes:
                     if allowed is not None:
                         app.require(allowed())
                     incoming = progress.fetch(profile, more, cached, folder=folder)
+                elif method == "moveMessage":
+                    new_raw_id = providers.move_message(profile, move_raw_id, move_source, move_action)
                 else:
                     to, subject, body = app.envelope(data)
                     providers.send_mail(profile, to, subject, body)
@@ -557,6 +580,38 @@ class Mailboxes:
                 if method == "inbox":
                     ids = []
                     result = box.merge(incoming, more, sources, ids if folder == "inbox" else None, folder=folder)
+                elif method == "moveMessage":
+                    target_folder = {"not_spam": "inbox", "mark_spam": "spam", "trash": None}[move_action]
+                    if move_source == "inbox":
+                        old_msg = box.remote.pop(move_mid, None)
+                        old_flags = box.changes.pop(move_mid, {})
+                    else:
+                        src_store = box.folder_store(move_source)
+                        old_msg = src_store.remote.pop(move_mid, None)
+                        old_flags = src_store.changes.pop(move_mid, {})
+                    reader_source = box.reader_sources.pop(move_mid, None)
+                    box.reader_sizes.pop(move_mid, None)
+                    moved_msg = None
+                    if target_folder and new_raw_id and old_msg is not None:
+                        new_mid = app.folder_message_id(target_folder, new_raw_id)
+                        moved_msg = dict(old_msg, **old_flags, id=new_mid, folder=target_folder)
+                        if target_folder == "inbox":
+                            box.remote[new_mid] = moved_msg
+                            box.changes.pop(new_mid, None)
+                        else:
+                            dst_store = box.folder_store(target_folder)
+                            dst_store.remote[new_mid] = moved_msg
+                            dst_store.changes.pop(new_mid, None)
+                        if reader_source is not None:
+                            box.cache_reader(new_mid, reader_source)
+                    result = {
+                        "removed": move_mid,
+                        "action": move_action,
+                        "sourceFolder": move_source,
+                        "targetFolder": target_folder,
+                        "message": moved_msg,
+                        "refreshTarget": bool(target_folder and moved_msg is None),
+                    }
                 else:
                     message = {"id": "sent-" + secrets.token_urlsafe(16), "accountId": key, "folder": "sent",
                                "date": now(), "fromName": "我", "fromEmail": profile["email"], "to": to,
@@ -568,6 +623,8 @@ class Mailboxes:
                 except app.RequestError:
                     if method == "send":
                         result["warning"] = "邮件已发送，本机记录保存失败，请勿重复发送。"
+                    elif method == "moveMessage":
+                        result["warning"] = f"已在服务端处理该邮件，但本机缓存保存失败。请检查磁盘空间和{STORAGE_ACCESS}。"
                     else:
                         status = result.get("warning", "收信成功。")
                         result["warning"] = f"{status}本机记录保存失败。请检查磁盘空间和{STORAGE_ACCESS}。"

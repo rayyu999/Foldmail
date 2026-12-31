@@ -298,18 +298,41 @@ ul { list-style: none; }
 
 .spam-banner {
   display: flex;
-  align-items: flex-start;
-  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
   margin-top: 14px;
-  padding: 9px 12px;
-  border-radius: 9px;
+  padding: 10px 12px;
+  border-radius: 10px;
   background: #fff4dc;
   color: #7a5200;
   font-size: 12.5px;
   line-height: 1.5;
 }
 
+.spam-banner-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
 .spam-banner svg { width: 16px; height: 16px; flex: none; margin-top: 2px; }
+
+.spam-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex: none;
+}
+
+.spam-btn {
+  height: 30px;
+  padding: 0 11px;
+  font-size: 12.5px;
+}
 
 .acc-error {
   display: flex;
@@ -390,7 +413,16 @@ ul { list-style: none; }
 
 .btn.primary:hover { background: #0a63e6; }
 .btn.primary:active { background: var(--accent-down); }
+.btn.danger {
+  border-color: rgba(198, 40, 40, 0.25);
+  background: #fff;
+  color: var(--danger);
+}
+.btn.danger:hover { background: var(--danger-soft); border-color: rgba(198, 40, 40, 0.4); }
+.btn.danger:active { background: #f8dada; }
 .btn[disabled] { opacity: 0.55; cursor: default; }
+.icon-btn[disabled], .tool-btn[disabled] { opacity: 0.45; cursor: default; }
+#tTrash:hover:not([disabled]) { background: var(--danger-soft); color: var(--danger); }
 
 /* ───────── 邮件列表 ───────── */
 
@@ -568,6 +600,13 @@ ul { list-style: none; }
 
 .from { display: flex; align-items: center; gap: 6px; padding-right: 52px; font-size: 14px; font-weight: 500; line-height: 1.35; }
 .from-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row-attach {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  color: var(--text-3);
+}
+.row-attach svg { width: 13px; height: 13px; }
 .subject { font-size: 14px; font-weight: 400; line-height: 1.4; }
 .snippet { color: var(--text-3); font-size: 12.5px; line-height: 1.45; }
 
@@ -639,7 +678,8 @@ ul { list-style: none; }
 .row-star.is-starred { color: var(--star); }
 
 .rows-wrap:focus-within .row.is-selected .snippet,
-.rows-wrap:focus-within .row.is-selected .date { color: rgba(255, 255, 255, 0.82); }
+.rows-wrap:focus-within .row.is-selected .date,
+.rows-wrap:focus-within .row.is-selected .row-attach { color: rgba(255, 255, 255, 0.82); }
 .rows-wrap:focus-within .row.is-selected .cat-badge { background: rgba(255, 255, 255, 0.22); color: #fff; }
 
 .rows-wrap:focus-within .row.is-selected .row-star { color: rgba(255, 255, 255, 0.78); }
@@ -863,6 +903,87 @@ ul { list-style: none; }
   background: #e8eef2;
   object-fit: cover;
 }
+
+.mail-attachments {
+  margin-top: 22px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.att-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.att-head svg { width: 15px; height: 15px; color: var(--text-3); }
+
+.att-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 8px;
+}
+
+.att-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--side);
+}
+
+.att-icon {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  color: var(--accent);
+}
+
+.att-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.att-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.35;
+}
+
+.att-meta {
+  color: var(--text-3);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+}
+
+.confirm-dialog {
+  width: min(360px, calc(100vw - 36px));
+  padding: 20px 22px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--paper);
+  color: var(--text);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.08), 0 20px 54px rgba(0, 0, 0, 0.24);
+}
+
+.confirm-dialog::backdrop { background: rgba(12, 24, 44, 0.34); }
+.confirm-dialog h2 { font-size: 16.5px; font-weight: 650; margin-bottom: 8px; }
+.confirm-dialog p { color: var(--text-2); font-size: 13.5px; line-height: 1.6; }
+.confirm-actions { display: flex; gap: 8px; margin-top: 18px; justify-content: flex-end; }
 
 .mail-foot {
   display: flex;

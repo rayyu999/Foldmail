@@ -377,7 +377,7 @@ class ProviderTestCase(unittest.TestCase):
         scope = query["scope"][0].split()
         self.assertIn("openid", scope)
         self.assertIn("email", scope)
-        self.assertIn("https://www.googleapis.com/auth/gmail.readonly", scope)
+        self.assertIn("https://www.googleapis.com/auth/gmail.modify", scope)
         self.assertIn("https://www.googleapis.com/auth/gmail.send", scope)
         expected = (
             base64.urlsafe_b64encode(hashlib.sha256(VERIFIER.encode("ascii")).digest())
@@ -406,7 +406,7 @@ class ProviderTestCase(unittest.TestCase):
         self.assertIn("offline_access", scope)
         self.assertIn("openid", scope)
         self.assertIn("email", scope)
-        self.assertIn("https://graph.microsoft.com/Mail.Read", scope)
+        self.assertIn("https://graph.microsoft.com/Mail.ReadWrite", scope)
         self.assertIn("https://graph.microsoft.com/Mail.Send", scope)
         self.assertNotIn("msec", url)
         expected = (
@@ -517,7 +517,7 @@ class ProviderTestCase(unittest.TestCase):
             self.assertEqual(
                 set(query["scope"][0].split()),
                 {
-                    "https://www.googleapis.com/auth/gmail.readonly",
+                    "https://www.googleapis.com/auth/gmail.modify",
                     "https://www.googleapis.com/auth/gmail.send",
                 },
             )
@@ -2451,6 +2451,215 @@ class FolderFetchTests(unittest.TestCase):
         self.assertEqual(o_spam[0]["folder"], "spam")
         self.assertEqual(urlsplit(seen_urls[0]).path, "/v1.0/me/mailFolders/sentitems/messages")
         self.assertEqual(urlsplit(seen_urls[1]).path, "/v1.0/me/mailFolders/junkemail/messages")
+
+    def test_attachment_metadata_extraction_for_imap_gmail_and_outlook(self):
+        # 1) IMAP multipart: real attachment kept, inline CID image excluded, body excludes attachment payload
+        raw_msg = EmailMessage()
+        raw_msg["From"] = "Alice <alice@example.org>"
+        raw_msg["To"] = "me@example.org"
+        raw_msg["Subject"] = "含附件邮件"
+        raw_msg["Date"] = "Mon, 28 Dec 2026 10:00:00 +0000"
+        raw_msg.set_content("请查看附件。")
+        raw_msg.add_alternative('<p>请查看附件。<img src="cid:logo1"></p>', subtype="html")
+        raw_msg.add_attachment(b"PNGDATA", maintype="image", subtype="png", cid="<logo1>", filename="logo.png", disposition="inline")
+        raw_msg.add_attachment(b"PDF-SECRET-PAYLOAD-1234", maintype="application", subtype="pdf", filename="评审清单.pdf")
+        raw_bytes = raw_msg.as_bytes()
+
+        sources = {}
+        parsed = providers._parse_raw_message(raw_bytes, "9:1", "acc-1", set(), sources=sources)
+        self.assertEqual(parsed["attachments"], [{"name": "评审清单.pdf", "type": "application/pdf", "size": 23}])
+        self.assertNotIn("PDF-SECRET-PAYLOAD", parsed["body"])
+        self.assertEqual(sources["9:1"]["attachmentsMeta"], parsed["attachments"])
+
+        truncated = providers._parse_raw_message(raw_bytes, "9:2", "acc-1", set(), truncated=True)
+        self.assertEqual(truncated["attachments"], [{"name": "评审清单.pdf", "type": "application/pdf", "size": 0}])
+
+        # 2) Gmail payload: non-inline attachment metadata extracted, inline CID skipped
+        gmail_payload = {
+            "id": "gm-att",
+            "labelIds": ["INBOX"],
+            "payload": {
+                "mimeType": "multipart/mixed",
+                "headers": [
+                    {"name": "From", "value": "Bob <bob@example.org>"},
+                    {"name": "To", "value": "me@gmail.com"},
+                    {"name": "Subject", "value": "Gmail 附件"},
+                    {"name": "Date", "value": "Mon, 28 Dec 2026 10:00:00 +0000"},
+                ],
+                "parts": [
+                    {"mimeType": "text/plain", "body": {"data": _b64u("正文内容".encode("utf-8"))}},
+                    {
+                        "mimeType": "image/png",
+                        "filename": "cid-logo.png",
+                        "headers": [
+                            {"name": "Content-ID", "value": "<cid-1>"},
+                            {"name": "Content-Disposition", "value": "inline; filename=\"cid-logo.png\""},
+                        ],
+                        "body": {"attachmentId": "a-inline", "size": 100},
+                    },
+                    {
+                        "mimeType": "application/pdf",
+                        "filename": "report.pdf",
+                        "headers": [{"name": "Content-Disposition", "value": "attachment; filename=\"report.pdf\""}],
+                        "body": {"attachmentId": "a-pdf", "size": 12345},
+                    },
+                ],
+            },
+        }
+        g_sources = {}
+        g_parsed, _ = providers._parse_gmail_message(gmail_payload, "g1", "gm-att", sources=g_sources)
+        self.assertEqual(g_parsed["attachments"], [{"name": "report.pdf", "type": "application/pdf", "size": 12345}])
+        self.assertEqual(g_sources["gm-att"]["attachmentsMeta"], g_parsed["attachments"])
+
+        # 3) Outlook Graph: fetches attachment metadata only when hasAttachments is True and skips inline
+        outlook = {"id": "o1", "provider": "outlook", "email": "me@outlook.com", "access_token": "tok", "expires_at": time.time() + 3600}
+        seen = []
+
+        def fake_graph(account, method, url, **kwargs):
+            seen.append(url)
+            if "/attachments?" in url:
+                return {
+                    "value": [
+                        {"id": "1", "name": "inline.png", "contentType": "image/png", "size": 50, "isInline": True},
+                        {"id": "2", "name": "slides.pptx", "contentType": "application/vnd.openxmlformats-officedocument.presentationml.presentation", "size": 40960, "isInline": False},
+                    ]
+                }
+            return {
+                "value": [
+                    {
+                        "id": "g-with-att",
+                        "subject": "有附件",
+                        "from": {"emailAddress": {"name": "发件人", "address": "a@example.com"}},
+                        "toRecipients": [{"emailAddress": {"address": "me@outlook.com"}}],
+                        "receivedDateTime": "2026-12-28T09:00:00Z",
+                        "body": {"contentType": "text", "content": "正文"},
+                        "isRead": True,
+                        "flag": {"flagStatus": "notFlagged"},
+                        "hasAttachments": True,
+                    },
+                    {
+                        "id": "g-no-att",
+                        "subject": "无附件",
+                        "from": {"emailAddress": {"name": "发件人", "address": "a@example.com"}},
+                        "toRecipients": [{"emailAddress": {"address": "me@outlook.com"}}],
+                        "receivedDateTime": "2026-12-28T08:00:00Z",
+                        "body": {"contentType": "text", "content": "正文"},
+                        "isRead": True,
+                        "flag": {"flagStatus": "notFlagged"},
+                        "hasAttachments": False,
+                    },
+                ]
+            }
+
+        with mock.patch.object(providers, "_api", side_effect=fake_graph):
+            page = providers.fetch_inbox(outlook, limit=10)
+        self.assertEqual(len(seen), 2)
+        self.assertIn("/messages/g-with-att/attachments?", seen[1])
+        self.assertEqual(page[0]["attachments"], [{
+            "name": "slides.pptx",
+            "type": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            "size": 40960,
+        }])
+        self.assertNotIn("attachments", page[1])
+
+    def test_move_message_for_gmail_outlook_and_imap(self):
+        # 1) Gmail
+        gmail = {"id": "g1", "provider": "gmail", "email": "me@gmail.com", "access_token": "tok", "expires_at": time.time() + 3600}
+        calls = []
+
+        def fake_gmail(account, method, url, payload=None, **kwargs):
+            calls.append((method, url, payload))
+            return {"id": "m1"}
+
+        with mock.patch.object(providers, "_api", side_effect=fake_gmail):
+            self.assertEqual(providers.move_message(gmail, "m1", "spam", "not_spam"), "m1")
+            self.assertEqual(providers.move_message(gmail, "m1", "inbox", "mark_spam"), "m1")
+            self.assertIsNone(providers.move_message(gmail, "m1", "spam", "trash"))
+        self.assertEqual(calls[0], ("POST", providers.GMAIL_API_BASE + "/messages/m1/modify", {"addLabelIds": ["INBOX"], "removeLabelIds": ["SPAM"]}))
+        self.assertEqual(calls[1], ("POST", providers.GMAIL_API_BASE + "/messages/m1/modify", {"addLabelIds": ["SPAM"], "removeLabelIds": ["INBOX"]}))
+        self.assertEqual(calls[2], ("POST", providers.GMAIL_API_BASE + "/messages/m1/trash", {}))
+
+        with mock.patch.object(providers, "_api", side_effect=providers._Forbidden("403")):
+            with self.assertRaisesRegex(providers.ProviderError, "重新授权"):
+                providers.move_message(gmail, "m1", "spam", "not_spam")
+
+        # 2) Outlook
+        outlook = {"id": "o1", "provider": "outlook", "email": "me@outlook.com", "access_token": "tok", "expires_at": time.time() + 3600}
+        calls.clear()
+
+        def fake_outlook(account, method, url, payload=None, **kwargs):
+            calls.append((method, url, payload))
+            return {"id": "o1-moved"}
+
+        with mock.patch.object(providers, "_api", side_effect=fake_outlook):
+            self.assertEqual(providers.move_message(outlook, "o1", "spam", "not_spam"), "o1-moved")
+            self.assertEqual(providers.move_message(outlook, "o1", "inbox", "mark_spam"), "o1-moved")
+            self.assertIsNone(providers.move_message(outlook, "o1", "inbox", "trash"))
+        self.assertEqual(calls[0][2], {"destinationId": "inbox"})
+        self.assertEqual(calls[1][2], {"destinationId": "junkemail"})
+        self.assertEqual(calls[2][2], {"destinationId": "deleteditems"})
+
+        with mock.patch.object(providers, "_api", side_effect=providers._Forbidden("403")):
+            with self.assertRaisesRegex(providers.ProviderError, "重新授权"):
+                providers.move_message(outlook, "o1", "inbox", "trash")
+
+        # 3) IMAP: UID MOVE when supported, fallback COPY+STORE+UID EXPUNGE when unsupported
+        class MoveIMAP:
+            def __init__(self, caps, listing):
+                self.capabilities = caps
+                self.listing = listing
+                self.ops = []
+                self.selected = None
+
+            def list(self):
+                return "OK", self.listing
+
+            def select(self, mailbox, readonly=True):
+                self.selected = mailbox
+                self.ops.append(("SELECT", mailbox, readonly))
+                return "OK", [b"1"]
+
+            def response(self, code):
+                if code == "UIDVALIDITY":
+                    return "UIDVALIDITY", [b"702"]
+                return code, [None]
+
+            def uid(self, cmd, *args):
+                self.ops.append(("UID", cmd, *args))
+                return "OK", [b"done"]
+
+            def expunge(self):
+                self.ops.append(("EXPUNGE",))
+                return "OK", [b"1"]
+
+            def logout(self):
+                return "BYE", []
+
+        imap_acc = {"id": "i1", "provider": "163", "email": "u@163.com", "password": "secret"}
+        listing = [
+            b'(\\HasNoChildren) "/" INBOX',
+            b'(\\HasNoChildren \\Junk) "/" Junk',
+            b'(\\HasNoChildren \\Trash) "/" Trash',
+        ]
+        imap_move = MoveIMAP(("IMAP4REV1", "MOVE"), listing)
+        with mock.patch.object(providers, "_imap_login", return_value=imap_move):
+            self.assertIsNone(providers.move_message(imap_acc, "702:22", "spam", "not_spam"))
+        self.assertEqual(imap_move.ops, [("SELECT", "Junk", False), ("UID", "MOVE", "22", "INBOX")])
+
+        imap_copy = MoveIMAP(("IMAP4REV1", "UIDPLUS"), listing)
+        with mock.patch.object(providers, "_imap_login", return_value=imap_copy):
+            self.assertIsNone(providers.move_message(imap_acc, "702:22", "inbox", "trash"))
+        self.assertEqual(imap_copy.ops, [
+            ("SELECT", "INBOX", False),
+            ("UID", "COPY", "22", "Trash"),
+            ("UID", "STORE", "22", "+FLAGS.SILENT", r"(\Deleted)"),
+            ("UID", "EXPUNGE", "22"),
+        ])
+
+        imap_no_trash = MoveIMAP(("IMAP4REV1", "MOVE"), [b'(\\HasNoChildren) "/" INBOX'])
+        with mock.patch.object(providers, "_imap_login", return_value=imap_no_trash):
+            with self.assertRaisesRegex(providers.ProviderError, "废纸篓"):
+                providers.move_message(imap_acc, "702:22", "inbox", "trash")
 
 
 if __name__ == "__main__":

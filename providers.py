@@ -28,13 +28,14 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 from urllib.request import Request, urlopen
 
-from mail_content import MAX_BODY_CHARS, extract_html, valid_blocks
+from mail_content import MAX_BODY_CHARS, extract_html, valid_attachments, valid_blocks
 
 OAUTH_PROVIDERS = ("gmail", "outlook")
 OAUTH_CONFIG_LOCK = threading.Lock()
 PASSWORD_PROVIDERS = ("qq", "163", "icloud")
 ALL_PROVIDERS = OAUTH_PROVIDERS + PASSWORD_PROVIDERS
 REMOTE_FOLDERS = ("inbox", "sent", "spam")
+MESSAGE_ACTIONS = ("not_spam", "mark_spam", "trash")
 
 GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -46,13 +47,13 @@ FOLDMAIL_GOOGLE_CLIENT_ID = (
 )
 
 GMAIL_SCOPES = (
-    "https://www.googleapis.com/auth/gmail.readonly "
+    "https://www.googleapis.com/auth/gmail.modify "
     "https://www.googleapis.com/auth/gmail.send"
 )
 GOOGLE_SCOPES = "openid email " + GMAIL_SCOPES
 MICROSOFT_SCOPES = (
     "offline_access openid email "
-    "https://graph.microsoft.com/Mail.Read "
+    "https://graph.microsoft.com/Mail.ReadWrite "
     "https://graph.microsoft.com/Mail.Send"
 )
 
@@ -129,6 +130,10 @@ class _TooLarge(Exception):
 
 
 class _OversizedMessage(ProviderError):
+    pass
+
+
+class _Forbidden(ProviderError):
     pass
 
 
@@ -287,8 +292,23 @@ def _pick_body(plain_parts, html_parts):
     return extract_html("\n<br>\n".join(html_parts))
 
 
+def _attachment_entry(name, ctype="", size=0):
+    cleaned = _clean_header(_decode_rfc2047(name)) if isinstance(name, str) else ""
+    cleaned = cleaned.strip()[:255]
+    if not cleaned:
+        return None
+    mime = _clean_header(ctype).lower()[:128] if isinstance(ctype, str) else ""
+    try:
+        byte_size = int(size) if size is not None and not isinstance(size, bool) else 0
+    except (TypeError, ValueError):
+        byte_size = 0
+    if byte_size < 0 or byte_size > 2 * 1024 * 1024 * 1024:
+        byte_size = 0
+    return {"name": cleaned, "type": mime or "application/octet-stream", "size": byte_size}
+
+
 def _message_record(account_id, msg_id, from_name, from_email, to, subject,
-                    body, dt, unread, starred, blocks=None, folder="inbox"):
+                    body, dt, unread, starred, blocks=None, folder="inbox", attachments=None):
     return {
         "id": str(msg_id),
         "accountId": str(account_id),
@@ -298,6 +318,7 @@ def _message_record(account_id, msg_id, from_name, from_email, to, subject,
         "subject": subject,
         "body": body,
         **({"bodyBlocks": blocks} if blocks else {}),
+        **({"attachments": attachments} if attachments else {}),
         "date": _iso_utc(dt),
         "unread": bool(unread),
         "starred": bool(starred),
@@ -318,9 +339,11 @@ def _account_id(account):
 
 
 def _valid_cached_record(item, account_id, folder="inbox"):
-    if not isinstance(item, dict) or item.keys() - {"bodyBlocks"} != _PUBLIC_FIELD_SET:
+    if not isinstance(item, dict) or item.keys() - {"bodyBlocks", "attachments"} != _PUBLIC_FIELD_SET:
         return False
     if "bodyBlocks" in item and not valid_blocks(item["bodyBlocks"]):
+        return False
+    if "attachments" in item and not valid_attachments(item["attachments"]):
         return False
     for key in (
         "id", "accountId", "fromName", "fromEmail", "to", "date", "body",
@@ -358,6 +381,8 @@ def _reuse_cached_record(item, unread, starred):
     record = {key: item[key] for key in _PUBLIC_FIELDS}
     if "bodyBlocks" in item:
         record["bodyBlocks"] = item["bodyBlocks"]
+    if "attachments" in item:
+        record["attachments"] = item["attachments"]
     record["unread"] = bool(unread)
     record["starred"] = bool(starred)
     return record
@@ -417,6 +442,8 @@ def _http_json(url, *, data=None, headers=None, method=None, max_bytes=MAX_HTTP_
             pass
         if code == 401:
             raise _Unauthorized() from None
+        if code == 403:
+            raise _Forbidden(_http_status_message(code)) from None
         raise ProviderError(_http_status_message(code)) from None
     except ssl.SSLError:
         raise ProviderError("安全连接失败，请稍后重试") from None
@@ -991,7 +1018,7 @@ def _content_id(value):
     return value.strip().strip("<>").casefold() if isinstance(value, str) else ""
 
 
-def _parse_raw_message(raw, msg_id, account_id, flags, sources=None, folder="inbox"):
+def _parse_raw_message(raw, msg_id, account_id, flags, sources=None, folder="inbox", truncated=False):
     msg = None
     for pol in (policy.default, policy.compat32):
         try:
@@ -1011,6 +1038,7 @@ def _parse_raw_message(raw, msg_id, account_id, flags, sources=None, folder="inb
     plain_parts = []
     html_parts = []
     inline = {}
+    attachments = []
     try:
         parts = list(msg.walk())
     except Exception:
@@ -1027,11 +1055,21 @@ def _parse_raw_message(raw, msg_id, account_id, flags, sources=None, folder="inb
                 filename = part.get_filename()
             except Exception:
                 filename = None
+            cid = _content_id(_header_text(part, "Content-ID"))
             if sources is not None and part.get_content_maintype() == "image" and len(inline) < 64:
-                cid = _content_id(_header_text(part, "Content-ID"))
                 if cid:
                     inline[cid] = base64.b64encode(_part_bytes(part)).decode("ascii")
+            is_inline_cid = part.get_content_maintype() == "image" and bool(cid) and disp != "attachment"
             if disp == "attachment" or filename:
+                if not is_inline_cid and len(attachments) < 64:
+                    try:
+                        ctype = (part.get_content_type() or "application/octet-stream").lower()
+                    except Exception:
+                        ctype = "application/octet-stream"
+                    size = 0 if truncated else len(_part_bytes(part))
+                    entry = _attachment_entry(filename or "未命名附件", ctype, size)
+                    if entry:
+                        attachments.append(entry)
                 continue
             try:
                 ctype = (part.get_content_type() or "").lower()
@@ -1045,12 +1083,15 @@ def _parse_raw_message(raw, msg_id, account_id, flags, sources=None, folder="inb
             continue
     body, blocks = _pick_body(plain_parts, html_parts)
     if sources is not None:
-        sources[msg_id] = {"html": "\n<br>\n".join(html_parts), "inline": inline}
+        source_entry = {"html": "\n<br>\n".join(html_parts), "inline": inline}
+        if attachments:
+            source_entry["attachmentsMeta"] = attachments
+        sources[msg_id] = source_entry
     unread = b"\\seen" not in flags
     starred = b"\\flagged" in flags
     return _message_record(
         account_id, msg_id, from_name, from_email, to_text, subject, body,
-        dt, unread, starred, blocks, folder=folder,
+        dt, unread, starred, blocks, folder=folder, attachments=attachments,
     )
 
 
@@ -1058,10 +1099,11 @@ _IMAP_FLAGS_RE = re.compile(rb"FLAGS \(([^)]*)\)", re.I)
 _UIDVALIDITY_RE = re.compile(r"UIDVALIDITY\s+(\d+)", re.I)
 _IMAP_LIST_RE = re.compile(r'^\(([^)]*)\)\s+(?:"((?:\\.|[^"\\])*)"|NIL)\s+(.*)$', re.I)
 _IMAP_SIMPLE_ATOM_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
-_IMAP_SPECIAL_USE = {"sent": "\\sent", "spam": "\\junk"}
+_IMAP_SPECIAL_USE = {"sent": "\\sent", "spam": "\\junk", "trash": "\\trash"}
 _IMAP_FOLDER_NAMES = {
     "sent": ("sent", "sent messages", "sent items", "sent mail", "[gmail]/sent mail", "已发送", "已发邮件"),
     "spam": ("junk", "spam", "junk e-mail", "junk email", "bulk mail", "[gmail]/spam", "垃圾邮件", "垃圾箱"),
+    "trash": ("trash", "deleted", "deleted items", "deleted messages", "bin", "[gmail]/trash", "[gmail]/bin", "已删除", "已删除邮件", "废纸篓", "回收站"),
 }
 
 
@@ -1303,8 +1345,9 @@ def _fetch_imap(account, limit, provider, cached=None, cursor=None, folder="inbo
             else:
                 raw, flags = _imap_fetch_one(imap, uid, with_body=True)
                 sources = account.get("_reader_sources")
-                record = _parse_raw_message(raw, msg_id, account_id, flags, sources, folder=folder)
-                if sources is not None and len(raw) >= MAX_FETCH_BYTES and msg_id in sources:
+                truncated = len(raw) >= MAX_FETCH_BYTES
+                record = _parse_raw_message(raw, msg_id, account_id, flags, sources, folder=folder, truncated=truncated)
+                if sources is not None and truncated and msg_id in sources:
                     sources[msg_id]["partial"] = True
             dt = _parse_iso_datetime(record["date"]) or datetime.now(timezone.utc)
             try:
@@ -1373,31 +1416,39 @@ def _part_charset_from_headers(part):
     return None
 
 
-def _gmail_walk(part, plain_parts, html_parts, source=None):
+def _gmail_walk(part, plain_parts, html_parts, source=None, attachments=None):
     if not isinstance(part, dict):
         return
     mime = str(part.get("mimeType") or "").lower()
     body = part.get("body") if isinstance(part.get("body"), dict) else {}
     attachment = body.get("attachmentId")
+    headers = _gmail_headers(part)
+    cid = _content_id(headers.get("content-id"))
+    disp = headers.get("content-disposition", "").lower()
     if source is not None and mime.startswith("image/"):
-        cid = _content_id(_gmail_headers(part).get("content-id"))
         if cid and len(source["inline"]) + len(source["attachments"]) < 64:
             if isinstance(attachment, str) and attachment:
                 source["attachments"][cid] = attachment
             elif isinstance(body.get("data"), str):
                 source["inline"][cid] = body["data"]
-    if part.get("filename"):
+    filename = part.get("filename")
+    is_inline_cid = mime.startswith("image/") and bool(cid) and not disp.startswith("attachment")
+    if filename or disp.startswith("attachment"):
+        if attachments is not None and not is_inline_cid and len(attachments) < 64:
+            entry = _attachment_entry(filename or "未命名附件", mime, body.get("size"))
+            if entry:
+                attachments.append(entry)
         return
     if attachment:
         if (source is not None and mime == "text/html" and isinstance(attachment, str)
-                and not _gmail_headers(part).get("content-disposition", "").lower().startswith("attachment")):
+                and not disp.startswith("attachment")):
             source["htmlAttachment"] = attachment
             source["charset"] = _part_charset_from_headers(part)
         return
     children = part.get("parts")
     if isinstance(children, list) and children:
         for child in children:
-            _gmail_walk(child, plain_parts, html_parts, source)
+            _gmail_walk(child, plain_parts, html_parts, source, attachments)
         return
     if mime not in ("text/plain", "text/html"):
         return
@@ -1429,8 +1480,9 @@ def _parse_gmail_message(data, account_id, fallback_id, sources=None, folder="in
         dt = _gmail_received(data) or datetime.now(timezone.utc)
     plain_parts = []
     html_parts = []
+    attachments = []
     source = {"inline": {}, "attachments": {}} if sources is not None else None
-    _gmail_walk(payload, plain_parts, html_parts, source)
+    _gmail_walk(payload, plain_parts, html_parts, source, attachments)
     body, blocks = _pick_body(plain_parts, html_parts)
     labels = data.get("labelIds") if isinstance(data.get("labelIds"), list) else []
     unread = "UNREAD" in labels
@@ -1438,10 +1490,12 @@ def _parse_gmail_message(data, account_id, fallback_id, sources=None, folder="in
     msg_id = data.get("id") if isinstance(data.get("id"), str) and data.get("id") else fallback_id
     record = _message_record(
         account_id, msg_id, from_name, from_email, to_text, subject, body,
-        dt, unread, starred, blocks, folder=folder,
+        dt, unread, starred, blocks, folder=folder, attachments=attachments,
     )
     if source is not None:
         source["html"] = "\n<br>\n".join(html_parts)
+        if attachments:
+            source["attachmentsMeta"] = attachments
         sources[msg_id] = source
     return record, dt
 
@@ -1627,6 +1681,30 @@ def _graph_recipient_display(recipient):
     return _format_address_list([(name, addr)])
 
 
+def _parse_graph_attachments(items):
+    attachments = []
+    if not isinstance(items, list):
+        return attachments
+    for att in items:
+        if not isinstance(att, dict) or att.get("isInline") is True:
+            continue
+        entry = _attachment_entry(att.get("name"), att.get("contentType"), att.get("size"))
+        if entry:
+            attachments.append(entry)
+            if len(attachments) >= 64:
+                break
+    return attachments
+
+
+def _graph_attachment_list(account, mid):
+    url = GRAPH_BASE + "/me/messages/" + quote(mid, safe="") + "/attachments?$select=id,name,contentType,size,isInline"
+    try:
+        items = _api(account, "GET", url).get("value", [])
+    except Exception:
+        return []
+    return _parse_graph_attachments(items)
+
+
 def _parse_graph_message(item, account_id, sources=None, folder="inbox"):
     msg_id = item.get("id")
     if not isinstance(msg_id, str) or not msg_id:
@@ -1664,9 +1742,10 @@ def _parse_graph_message(item, account_id, sources=None, folder="inbox"):
     unread = not bool(item.get("isRead", False))
     flag = item.get("flag") if isinstance(item.get("flag"), dict) else {}
     starred = str(flag.get("flagStatus", "")).strip().lower() == "flagged"
+    attachments = _parse_graph_attachments(item.get("attachments"))
     record = _message_record(
         account_id, msg_id, from_name, from_email, to_text, subject, body,
-        dt, unread, starred, blocks, folder=folder,
+        dt, unread, starred, blocks, folder=folder, attachments=attachments,
     )
     return record, dt
 
@@ -1684,7 +1763,7 @@ _GRAPH_FOLDERS = {
     "sent": GRAPH_BASE + "/me/mailFolders/sentitems/messages",
     "spam": GRAPH_BASE + "/me/mailFolders/junkemail/messages",
 }
-_GRAPH_FIELDS = "id,subject,from,toRecipients,receivedDateTime,sentDateTime,body,bodyPreview,isRead,flag"
+_GRAPH_FIELDS = "id,subject,from,toRecipients,receivedDateTime,sentDateTime,body,bodyPreview,isRead,flag,hasAttachments"
 
 
 def _graph_query(limit, boundary=None, folder="inbox"):
@@ -1739,6 +1818,10 @@ def _fetch_graph(account, limit, cursor=None, folder="inbox"):
         record, dt = _parse_graph_message(item, account_id, account.get("_reader_sources"), folder=folder)
         if record is None:
             raise ProviderError("邮件服务返回了无法解析的数据")
+        if item.get("hasAttachments") is True and "attachments" not in record:
+            attachments = _graph_attachment_list(account, record["id"])
+            if attachments:
+                record["attachments"] = attachments
         entries.append((dt, record))
     entries.sort(key=lambda item: item[0], reverse=True)
     if next_cursor and value:
@@ -1842,6 +1925,105 @@ def fetch_reader_source(account, mid, folder="inbox"):
         if data.get("id") == mid:
             _parse_graph_message(data, account["id"], sources, folder=folder)
     return sources.get(mid)
+
+
+_REAUTH_MODIFY = "当前授权缺少修改邮件权限，请在「账号 → 管理」中重新授权该邮箱后再试。"
+
+
+def move_message(account, mid, source_folder, action):
+    """Move a message on the mail server (not_spam, mark_spam, or trash). Returns new remote ID when known."""
+    provider = _account_provider(account)
+    source_folder = _validate_folder(source_folder)
+    if action not in MESSAGE_ACTIONS or not isinstance(mid, str) or not mid:
+        raise ProviderError("不支持的邮件操作")
+    if action == "not_spam" and source_folder != "spam":
+        raise ProviderError("只能对垃圾邮件执行此操作")
+    if action == "mark_spam" and source_folder != "inbox":
+        raise ProviderError("只能将收件箱邮件移至垃圾邮件")
+    if action == "trash" and source_folder not in ("inbox", "spam"):
+        raise ProviderError("暂不支持删除此文件夹中的邮件")
+
+    if "password" in account:
+        match = re.fullmatch(r"([0-9]{1,10}):([0-9]{1,10})", mid)
+        if not match:
+            raise ProviderError("邮件标识无效，请刷新列表后重试")
+        target_folder = {"not_spam": "inbox", "mark_spam": "spam", "trash": "trash"}[action]
+        imap = _imap_login(provider, *_password_credentials(account))
+        try:
+            src_box = _imap_resolve_folder(imap, source_folder)
+            if not src_box or imap.select(src_box, readonly=False)[0] != "OK":
+                raise ProviderError("无法打开源文件夹，请稍后重试")
+            if _imap_uidvalidity(imap, src_box) != match[1]:
+                raise ProviderError("邮箱列表已变化，请刷新后重试")
+            dst_box = _imap_resolve_folder(imap, target_folder)
+            if not dst_box:
+                if target_folder == "trash":
+                    raise ProviderError("该邮箱未找到废纸篓文件夹，请在网页版邮箱中操作")
+                raise ProviderError("该邮箱未找到目标文件夹，请在网页版邮箱中操作")
+            uid = match[2]
+            caps = {c.decode("ascii", "ignore").upper() if isinstance(c, bytes) else str(c).upper()
+                    for c in (getattr(imap, "capabilities", None) or ())}
+            moved = False
+            if "MOVE" in caps:
+                try:
+                    typ, _ = imap.uid("MOVE", uid, dst_box)
+                    moved = typ == "OK"
+                except imaplib.IMAP4.error:
+                    moved = False
+            if not moved:
+                typ, _ = imap.uid("COPY", uid, dst_box)
+                if typ != "OK":
+                    raise ProviderError("移动邮件失败，请稍后重试")
+                typ, _ = imap.uid("STORE", uid, "+FLAGS.SILENT", "(\\Deleted)")
+                if typ != "OK":
+                    typ, _ = imap.uid("STORE", uid, "+FLAGS", "(\\Deleted)")
+                if typ != "OK":
+                    raise ProviderError("邮件已复制，但未能从原文件夹移除，请刷新检查")
+                expunged = False
+                if "UIDPLUS" in caps:
+                    try:
+                        typ, _ = imap.uid("EXPUNGE", uid)
+                        expunged = typ == "OK"
+                    except imaplib.IMAP4.error:
+                        expunged = False
+                if not expunged:
+                    imap.expunge()
+            return None
+        except ProviderError:
+            raise
+        except (imaplib.IMAP4.error, ssl.SSLError, OSError):
+            raise ProviderError("移动邮件失败，请稍后重试") from None
+        finally:
+            _imap_close(imap)
+
+    if provider == "gmail":
+        try:
+            if action == "trash":
+                url = GMAIL_API_BASE + "/messages/" + quote(mid, safe="") + "/trash"
+                _api(account, "POST", url, payload={})
+                return None
+            url = GMAIL_API_BASE + "/messages/" + quote(mid, safe="") + "/modify"
+            body = ({"addLabelIds": ["INBOX"], "removeLabelIds": ["SPAM"]}
+                    if action == "not_spam"
+                    else {"addLabelIds": ["SPAM"], "removeLabelIds": ["INBOX"]})
+            _api(account, "POST", url, payload=body)
+            return mid
+        except _Forbidden:
+            raise ProviderError(_REAUTH_MODIFY) from None
+
+    if provider == "outlook":
+        dest = {"not_spam": "inbox", "mark_spam": "junkemail", "trash": "deleteditems"}[action]
+        url = GRAPH_BASE + "/me/messages/" + quote(mid, safe="") + "/move"
+        try:
+            data = _api(account, "POST", url, payload={"destinationId": dest})
+        except _Forbidden:
+            raise ProviderError(_REAUTH_MODIFY) from None
+        if action == "trash":
+            return None
+        new_id = data.get("id") if isinstance(data, dict) else None
+        return new_id if isinstance(new_id, str) and new_id else None
+
+    raise ProviderError("不支持的邮箱服务")
 
 
 def _validate_recipient(to):

@@ -41,7 +41,8 @@ import java.util.function.Supplier;
 
 /** Native Google authorization. Tokens stay in memory and are returned only to the Python bridge. */
 final class GoogleAuth {
-    static final String SCOPE_READ = "https://www.googleapis.com/auth/gmail.readonly";
+    // Requests gmail.modify so users can also move spam/inbox mail and move messages to Trash.
+    static final String SCOPE_READ = "https://www.googleapis.com/auth/gmail.modify";
     static final String SCOPE_SEND = "https://www.googleapis.com/auth/gmail.send";
     static final List<String> SCOPES = Collections.unmodifiableList(Arrays.asList(SCOPE_READ, SCOPE_SEND));
     static final long TIMEOUT_MS = 180_000;

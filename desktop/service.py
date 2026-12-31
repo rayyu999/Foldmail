@@ -217,7 +217,7 @@ class DesktopService:
                     return self._connect(profile, data)
         if method == "connect":
             return self._connect(app.password_profile(data), data)
-        app.require(method in ("disconnect", "inbox", "send", "patch", "cached"))
+        app.require(method in ("disconnect", "inbox", "send", "patch", "cached", "moveMessage"))
         if method == "inbox":
             if data.get("folder", "inbox") == "inbox":
                 return self.receiving.inbox(data)
@@ -225,7 +225,7 @@ class DesktopService:
             self._drop_stale_reader()
             return result
         result = self.session.request(method, data)
-        if method == "disconnect":
+        if method in ("disconnect", "moveMessage"):
             self._drop_stale_reader()
         return result
 

@@ -232,7 +232,7 @@
       }, "secondary");
       cancel.hidden = true;
       body.append(row(id, provider.title, "官方授权登录"),
-        note("Foldmail 需要读取和发送邮件的权限。授权后会先显示最新邮件，向下滚动可加载更早的邮件。"),
+        note("Foldmail 需要读取、整理和发送邮件的权限。授权后会先显示最新邮件，向下滚动可加载更早的邮件。"),
         note(android && googleLogin ? (reconnect ? "将在系统中确认这个 Google 账号的授权。"
           : "请在系统中选择 Google 账号。授权后会自动回到收件箱。")
           : android ? "将在系统浏览器中登录。授权成功后，请切回 Foldmail 查看收件箱。"

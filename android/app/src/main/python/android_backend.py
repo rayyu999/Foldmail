@@ -10,7 +10,7 @@ from desktop.service import DesktopService
 from desktop.transfer import Transfer
 
 RECORD = re.compile(r"[A-Za-z0-9_-]{22}")
-METHODS = {"session", "cached", "connect", "inbox", "send", "patch", "disconnect",
+METHODS = {"session", "cached", "connect", "inbox", "send", "patch", "moveMessage", "disconnect",
            "mailContent", "mailImage", "closeMailContent", "imageSettings", "setImageSettings",
            "autoReceive", "receiveSettings", "setReceiveSettings",
            "external", "openMailLink", "oauth", "updateSettings",

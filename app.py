@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
 import providers
-from mail_content import valid_blocks
+from mail_content import valid_attachments, valid_blocks
 
 ROOT = Path(__file__).resolve().parent
 PUBLIC = ROOT / "public"
@@ -84,6 +84,8 @@ def public_message(message, account_id, folder="inbox"):
                 starred=bool(message.get("starred")))
     if valid_blocks(message.get("bodyBlocks")):
         item["bodyBlocks"] = message["bodyBlocks"]
+    if valid_attachments(message.get("attachments")):
+        item["attachments"] = message["attachments"]
     return item
 
 
@@ -188,7 +190,7 @@ def mail_action(path, data, session):
     if path == "/api/connect":
         return {"account": session.add(password_profile(data))}
 
-    require(path in ("/api/inbox", "/api/disconnect", "/api/send"), status=404)
+    require(path in ("/api/inbox", "/api/disconnect", "/api/send", "/api/moveMessage"), status=404)
     key = text(data, "accountId", 128)
     with session.lock:
         account = session.accounts.get(key)
@@ -200,6 +202,22 @@ def mail_action(path, data, session):
     with account.lock:
         with session.lock:
             require(key in session.accounts, "账号已断开。", 404)
+        if path == "/api/moveMessage":
+            mid = text(data, "id", 2048)
+            action = text(data, "action", 32)
+            require(action in providers.MESSAGE_ACTIONS)
+            source_folder, raw_id = parse_folder_message_id(mid)
+            require(
+                (action == "not_spam" and source_folder == "spam")
+                or (action == "mark_spam" and source_folder == "inbox")
+                or (action == "trash" and source_folder in ("inbox", "spam"))
+            )
+            new_raw_id = providers.move_message(account.data, raw_id, source_folder, action)
+            target_folder = {"not_spam": "inbox", "mark_spam": "spam", "trash": None}[action]
+            return {"removed": mid, "action": action, "sourceFolder": source_folder,
+                    "targetFolder": target_folder,
+                    "newId": folder_message_id(target_folder, new_raw_id) if target_folder and new_raw_id else None,
+                    "refreshTarget": bool(target_folder and not new_raw_id)}
         if path == "/api/inbox":
             more = data.get("more", False)
             folder = data.get("folder", "inbox")

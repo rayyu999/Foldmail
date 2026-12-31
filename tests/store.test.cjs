@@ -341,3 +341,54 @@ test("per-account sent and spam folders load on demand, paginate, isolate errors
   box.patch(a.id, "remote-spam:1", { folder: "archive" });
   assert.equal(box.snapshot().messages.find(m => m.id === "remote-spam:1").folder, "spam");
 });
+
+test("moveMessage updates live cache, refreshes target on IMAP move, and rejects invalid transitions", async () => {
+  const calls = [];
+  let inboxSyncs = 0;
+  const spam1 = { ...mail, id: "remote-spam:s1", folder: "spam", subject: "误判邮件" };
+  const spam2 = { ...mail, id: "remote-spam:s2", folder: "spam", subject: "IMAP 误判" };
+  const box = desktopClient(async (method, data) => {
+    calls.push({ method, data });
+    if (method === "session") return { accounts: [{ ...a }], autoReceive: false };
+    if (method === "cached") return { messages: [mail, spam1, spam2], folderHasMore: { inbox: false, sent: false, spam: false } };
+    if (method === "moveMessage" && data.id === "remote-spam:s1") {
+      return {
+        removed: "remote-spam:s1",
+        action: "not_spam",
+        sourceFolder: "spam",
+        targetFolder: "inbox",
+        message: { ...spam1, id: "m-moved", folder: "inbox" },
+        refreshTarget: false,
+      };
+    }
+    if (method === "moveMessage" && data.id === "remote-spam:s2") {
+      return {
+        removed: "remote-spam:s2",
+        action: "not_spam",
+        sourceFolder: "spam",
+        targetFolder: "inbox",
+        message: null,
+        refreshTarget: true,
+      };
+    }
+    if (method === "moveMessage" && data.action === "trash") {
+      return { removed: data.id, action: "trash", sourceFolder: "inbox", targetFolder: null, message: null, refreshTarget: false };
+    }
+    if (method === "inbox") {
+      inboxSyncs += 1;
+      return { messages: [mail, { ...spam1, id: "m-moved", folder: "inbox" }, { ...spam2, id: "imap-in-2", folder: "inbox" }], hasMore: false, partial: false };
+    }
+    assert.fail(method);
+  });
+  await box.init();
+  await assert.rejects(() => box.moveMessage(a.id, mail.id, "not_spam"), /垃圾邮件/);
+  await box.moveMessage(a.id, "remote-spam:s1", "not_spam");
+  assert.equal(box.snapshot().messages.find(m => m.id === "remote-spam:s1"), undefined);
+  assert.equal(box.snapshot().messages.find(m => m.id === "m-moved").folder, "inbox");
+  await box.moveMessage(a.id, "remote-spam:s2", "not_spam");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(inboxSyncs, 1);
+  assert.equal(box.snapshot().messages.find(m => m.id === "imap-in-2").folder, "inbox");
+  await box.moveMessage(a.id, mail.id, "trash");
+  assert.equal(box.snapshot().messages.find(m => m.id === mail.id), undefined);
+});

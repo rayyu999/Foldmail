@@ -26,8 +26,14 @@
         "island.svg"),
       art: "assets/coast.svg",
     },
-    letter(work, 29, "陈一宁", "yining@studio.example", "下周的产品评审，时间确认一下",
-      "林屿，下午好！\n\n周二上午十点大家都有空，会议室也订好了，就在三楼靠窗的那间。这次我们先看新用户第一次打开产品的流程，再讨论搜索结果怎么排。\n\n你方便把上次访谈的三条结论带过来吗？我会把它们放在开头。\n\n一宁", "chen.jpg", "us"),
+    {
+      ...letter(work, 29, "陈一宁", "yining@studio.example", "下周的产品评审，时间确认一下",
+        "林屿，下午好！\n\n周二上午十点大家都有空，会议室也订好了，就在三楼靠窗的那间。这次我们先看新用户第一次打开产品的流程，再讨论搜索结果怎么排。\n\n你方便把上次访谈的三条结论带过来吗？我会把它们放在开头。\n\n一宁", "chen.jpg", "us"),
+      attachments: [
+        { name: "产品评审清单.pdf", type: "application/pdf", size: 254120 },
+        { name: "搜索排序方案.xlsx", type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", size: 65536 },
+      ],
+    },
     letter(personal, 63, "GitHub", "notifications@github.example", "Weekly activity · fold-studio",
       "Here’s what happened in fold-studio this week.\n\n8 pull requests merged, 3 new contributors, and 12 issues closed. The most active project was Field Notes, with updates to search and keyboard navigation.\n\nYou are receiving this email because you subscribed to weekly summaries.", "github.svg", "u"),
     letter(family, 104, "周明远", "mingyuan@post.example", "周六骑行的路线定了",
@@ -53,7 +59,8 @@
     { ...letter(personal, 2410, "我", personal.email, "周末书店地址已记下",
       "可欣，周六下午两点在旧码头那家碰面，不见不散。"), folder: "sent", to: "kexin@post.example" },
     { ...letter(personal, 415, "幸运抽奖中心", "promo@lottery.example", "恭喜获得限量礼券，点击立即领取",
-      "此示例邮件用于演示各账号独立的垃圾邮件视图。垃圾邮件不会出现在收件箱中，也不会自动加载外部图片。"), folder: "spam", unread: true },
+      "此示例邮件用于演示各账号独立的垃圾邮件视图。垃圾邮件不会出现在收件箱中，也不会自动加载外部图片。"), folder: "spam", unread: true,
+      attachments: [{ name: "活动细则.pdf", type: "application/pdf", size: 41200 }] },
     { ...letter(family, 1280, "账户提醒", "notice@unknown-mail.example", "您的积分即将过期，请尽快兑换",
       "此示例邮件用于演示 QQ 邮箱下的垃圾邮件视图。打开外部链接前请务必核对地址。"), folder: "spam", unread: false },
   ];

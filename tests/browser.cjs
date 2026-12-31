@@ -126,6 +126,29 @@ function bridge(preset) {
       return { messages: [mail(account)], lastSync: account.lastSync };
     },
     disconnect: ({ accountId }) => { find(accountId); state.session.accounts = state.session.accounts.filter(a => a.id !== accountId); return {}; },
+    moveMessage: ({ accountId, id, action }) => {
+      find(accountId);
+      const targetFolder = action === 'not_spam' ? 'inbox' : action === 'mark_spam' ? 'spam' : null;
+      return {
+        removed: id,
+        action,
+        targetFolder,
+        message: targetFolder ? {
+          id: (targetFolder === 'spam' ? 'remote-spam:' : 'moved-') + (++state.serial),
+          accountId,
+          fromName: '桥接移动',
+          fromEmail: 'moved@example.org',
+          to: 'me@example.org',
+          date: new Date().toISOString(),
+          subject: '已移动邮件',
+          body: '移动后的邮件正文',
+          folder: targetFolder,
+          unread: false,
+          starred: false,
+        } : null,
+        refreshTarget: false,
+      };
+    },
     patch: () => ({}),
     badge: () => ({}),
     send: () => ({ message: {} }),
@@ -219,7 +242,14 @@ function bridge(preset) {
     assert.ok(Math.abs(art.width / art.height - 2.35) < 0.04);
     await page.locator('#search').fill('产品评审');
     assert.equal(await rows.count(), 1);
+    assert.equal(await page.locator('#rows .row-attach').count(), 1);
     await rows.first().click();
+    assert.equal(await page.locator('#mail .mail-attachments .att-item').count(), 2);
+    assert.match(await page.locator('#mail .mail-attachments').innerText(), /产品评审清单\.pdf/);
+    assert.match(await page.locator('#mail .mail-attachments').innerText(), /搜索排序方案\.xlsx/);
+    assert.ok(await page.locator('#tSpam').isVisible());
+    assert.ok(await page.locator('#tTrash').isVisible());
+    assert.ok(await page.locator('#tNotSpam').isHidden());
     await page.locator('#tForward').click();
     assert.equal(await page.locator('#composeTitle').innerText(), '转发');
     assert.equal(await page.locator('#cFrom').inputValue(), 'd2');
@@ -285,8 +315,34 @@ function bridge(preset) {
     assert.equal(await rows.count(), 1);
     assert.match(await page.locator('#rows').innerText(), /幸运抽奖中心/);
     assert.ok(await page.locator('#mail .spam-banner').isVisible());
+    assert.equal(await page.locator('#mail .mail-attachments .att-item').count(), 1);
+    assert.match(await page.locator('#mail .mail-attachments').innerText(), /活动细则\.pdf/);
     assert.ok(await page.locator('#tArchive').isHidden());
+    assert.ok(await page.locator('#tNotSpam').isVisible());
+    assert.ok(await page.locator('#tTrash').isVisible());
+    assert.ok(await page.locator('#tSpam').isHidden());
     assert.equal(await page.locator('#rows .cat-badge').count(), 0);
+    // Cancel trash confirmation keeps the spam mail.
+    await page.locator('#tTrash').click();
+    await page.locator('#trashConfirm').waitFor({ state: 'visible' });
+    await page.locator('#trashCancel').click();
+    await page.locator('#trashConfirm').waitFor({ state: 'hidden' });
+    assert.equal(await rows.count(), 1);
+    // Mark as not spam moves it back to inbox; mark as spam moves it back; trash removes it after confirmation.
+    await page.locator('#mail [data-mail-action="not_spam"]').click();
+    assert.equal(await rows.count(), 0);
+    await page.locator('#acc-folders-d1 [data-account-folder="inbox"]').click();
+    assert.match(await page.locator('#rows').innerText(), /幸运抽奖中心/);
+    await rows.filter({ hasText: '幸运抽奖中心' }).click();
+    await page.locator('#tSpam').click();
+    assert.doesNotMatch(await page.locator('#rows').innerText(), /幸运抽奖中心/);
+    await page.locator('#acc-folders-d1 [data-account-folder="spam"]').click();
+    assert.equal(await rows.count(), 1);
+    await page.locator('#mail [data-mail-action="trash"]').click();
+    await page.locator('#trashConfirm').waitFor({ state: 'visible' });
+    await page.locator('#trashOk').click();
+    await page.locator('#trashConfirm').waitFor({ state: 'hidden' });
+    assert.equal(await rows.count(), 0);
     await page.locator('#acc-folders-d1 [data-account-folder="sent"]').click();
     assert.equal(await page.locator('#viewTitle').innerText(), '已发送');
     assert.match(await page.locator('#rows').innerText(), /收件人：kexin@post\.example/);
@@ -1939,6 +1995,12 @@ function bridge(preset) {
       assert.equal((await calls()).filter(c => c.data.more).length, 2);
       assert.equal(await app.locator('#loadMore').count(), 0);
       assert.equal(await app.locator('.mail-subject').innerText(), '旧缓存');
+      // Desktop bridge moveMessage from spam -> inbox.
+      await app.locator('[data-acc-toggle="real"]').click();
+      await app.locator('#acc-folders-real [data-account-folder="spam"]').click();
+      await app.locator('#mail [data-mail-action="not_spam"]').click();
+      const moveCall = (await calls()).find(c => c.method === 'moveMessage');
+      assert.deepEqual(moveCall.data, { accountId: 'real', id: 'remote-spam-real', action: 'not_spam' });
       assert.deepEqual(pageErrors, []);
       assert.deepEqual(outside, []);
       await app.close();

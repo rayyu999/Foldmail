@@ -53,6 +53,11 @@ Windows 版支持 Windows 10 22H2 和 Windows 11 的 x64 电脑。应用使用 .
 
 仅加载公开 HTTPS 地址的外部位图。每封最多处理 64 张图片。每张最多 3 MiB 和 1600 万像素。应用阻止邮件脚本、表单和嵌入网页。应用不加载远程字体、SVG 或 CSS 背景图。复杂版面可能与原邮件有差异。固定宽度的邮件超出阅读区时会整体等比缩小到阅读区宽度，不会在右侧被裁切。打开链接前，请核对域名和完整地址。
 
+### 附件与垃圾邮件整理
+
+- **附件列表**：含附件的邮件在列表中显示回形针标记，阅读区正文下方会展示附件文件名、类型与大小（暂不下载或执行附件）。
+- **服务端同步整理**：在垃圾邮件中可点击「不是垃圾邮件」将邮件移回收件箱，或点击「移至废纸篓」删除（需二次确认）；在收件箱中也可将邮件移至垃圾邮件或废纸篓。上述操作会直接同步到 Gmail、Outlook 和 IMAP 邮箱服务商。此前已授权的 Gmail / Outlook 账号如首次执行移动或删除操作提示权限不足，请在「账号 → 管理」中重新授权一次即可。
+
 ## 转发邮件
 
 从 0.3.6-beta.5 预发布版开始提供。打开邮件后点击「转发」，检查发件账号并填写收件人即可。转发会以纯文本填入原邮件的发件人、日期、收件人和主题，以及原邮件的文字正文；原邮件的图片、附件和图文排版不会带入。发送前仍需确认发件人和收件人。
@@ -173,7 +178,7 @@ Android 0.3.4-beta.5 起，使用 Google 登录的 Gmail 账号在收信中断�
 
 ### 维护者检查清单
 
-1. 在 [Google Cloud](https://console.cloud.google.com/apis/library/gmail.googleapis.com) 的同一项目中启用 Gmail API。在 [Google Auth Platform](https://console.cloud.google.com/auth/overview) 确认 `gmail.readonly` 和 `gmail.send`，并设置受众。外部应用处于测试状态时，请添加测试用户。此时桌面端的刷新令牌通常在 7 天后失效。公开分发前，请按 Google 的要求完成涉及受限权限的审核。
+1. 在 [Google Cloud](https://console.cloud.google.com/apis/library/gmail.googleapis.com) 的同一项目中启用 Gmail API。在 [Google Auth Platform](https://console.cloud.google.com/auth/overview) 确认 `gmail.modify` 和 `gmail.send`，并设置受众。外部应用处于测试状态时，请添加测试用户。此时桌面端的刷新令牌通常在 7 天后失效。公开分发前，请按 Google 的要求完成涉及受限权限的审核。
 2. 桌面端使用“桌面应用”客户端。公开 ID 在 `providers.py` 中。授权回调使用 `http://127.0.0.1:<随机端口>`。内置登录不读 Web 客户端密钥。
 3. Android 由 Google Play 服务按包名和签名证书选择客户端。确认包名为 `com.foldmail.android`。当前测试发行证书的 SHA-1 为 `12:2F:C3:A8:4E:DA:AE:2C:13:53:E8:CB:6A:74:CA:58:D3:CF:38:23`。更换证书、使用 Play 应用签名或改用调试包时，请为相应的包名和证书登记客户端。不要把 Android 客户端 ID 当成 Web 服务端 ID。
 
@@ -198,9 +203,9 @@ Android 0.3.4-beta.5 起，使用 Google 登录的 Gmail 账号在收信中断�
 - 选择记住账号后，Windows 通过 DPAPI 加密记录。Mac 使用 AES-256-GCM 加密记录，每个账号在 `~/Library/Application Support/Foldmail/Mailboxes/` 中有独立的加密文件，密钥由 macOS 钥匙串保管。两种系统都只在内存中保留短期访问令牌。开发者 OAuth 配置保存在独立的本机纯文本文件中。
 - 系统询问是否允许 Foldmail 访问钥匙串时，请核对应用身份。无法解锁时，应用会保留原记录。不要删除钥匙串中的密钥，删除后将无法解密已有的本机记录。
 - 断开账号会移除应用中的连接和该账号的本机记录。临时账号在退出时清除。要撤销服务商授予的权限，请在该服务商的安全设置中撤销授权或删除应用专用密码。
-- 每个账号先读取最新一页，每页最多 30 封。向下滚动收件箱或点击“加载更早的邮件”可继续翻页。刷新时更新最新一页。展开侧栏中某个账号可单独查看该账号的「收件箱」「已发送」和「垃圾邮件」：其中「已发送」和「垃圾邮件」会在点击进入时按需从邮箱服务商拉取，并支持继续翻页和刷新；垃圾邮件默认禁止自动加载外部图片，也不会触发新邮件通知或自动分类。搜索、未读、星标和自动分类只检查已加载的数据。已读和星标跟随本机缓存。每个账号的本机归档和待同步的本地已发送记录分别最多保留 100 封。整理操作不会更改服务商中的邮件状态。
+- 每个账号先读取最新一页，每页最多 30 封。向下滚动收件箱或点击“加载更早的邮件”可继续翻页。刷新时更新最新一页。展开侧栏中某个账号可单独查看该账号的「收件箱」「已发送」和「垃圾邮件」：其中「已发送」和「垃圾邮件」会在点击进入时按需从邮箱服务商拉取，并支持继续翻页和刷新；垃圾邮件默认禁止自动加载外部图片，也不会触发新邮件通知或自动分类。搜索、未读、星标和自动分类只检查已加载的数据。已读、星标和本地归档保存在本机缓存；「不是垃圾邮件」「移至垃圾邮件」和「移至废纸篓」会直接同步到邮箱服务商。每个账号的本机归档和待同步的本地已发送记录分别最多保留 100 封。
 - **真实发送会投递邮件。** 发送前请核对发件人、收件人和主题。服务商可能保留已发送邮件。若发送时网络中断，请先到原邮箱确认结果，再决定是否重试。
-- 每次可向一个收件人发送纯文本邮件。暂不支持附件和推送。浏览器调试版保留标题、段落、列表、引用和网页链接，不加载远程图片或发件人提供的样式。三端应用的图片设置见上文。打开链接前，请核对域名和完整地址。超大邮件可能只显示部分正文。IMAP 收信时每封最多读取前 256 KiB。Android、Mac 和 Windows 打开截断的邮件时可按编号补取前 5 MiB。Gmail API 跳过大于 2 MiB 的单封响应，Microsoft Graph 单次响应上限为 8 MiB。超出时会自动减少每页封数。如果单封仍超出上限，只读取摘要。
+- 每次可向一个收件人发送纯文本邮件。阅读邮件时支持展示附件列表（文件名、类型和大小），暂不支持下载/发送附件和推送。浏览器调试版保留标题、段落、列表、引用和网页链接，不加载远程图片或发件人提供的样式。三端应用的图片设置见上文。打开链接前，请核对域名和完整地址。超大邮件可能只显示部分正文。IMAP 收信时每封最多读取前 256 KiB。Android、Mac 和 Windows 打开截断的邮件时可按编号补取前 5 MiB。Gmail API 跳过大于 2 MiB 的单封响应，Microsoft Graph 单次响应上限为 8 MiB。超出时会自动减少每页封数。如果单封仍超出上限，只读取摘要。
 - 示例收件箱使用虚构邮件。头像使用保存在本地的 Unsplash 示例照片（[1](https://images.unsplash.com/photo-1534528741775-53994a69daeb)、[2](https://images.unsplash.com/photo-1500648767791-00dcc994a43e)、[3](https://images.unsplash.com/photo-1531123897727-8f129e1688ce)、[4](https://images.unsplash.com/photo-1506794778202-cad84cf45f1d)）。界面图标来自 [Lucide](public/assets/lucide-LICENSE.txt)。
 - 桌面二维码使用 [ZXing JavaScript 0.23.0](public/assets/zxing-license.txt)。Android 扫码使用 [CameraX 1.4.2 和 ZXing Core 3.5.3](android/app/src/main/assets/transfer-licenses.txt)。两端均在本机识别图片。
 
@@ -208,7 +213,7 @@ Android 0.3.4-beta.5 起，使用 Google 登录的 Gmail 账号在收信中断�
 
 - **Android 构建** [Android 工作流](.github/workflows/android.yml) 使用 JDK 17、Gradle 8.13、Android SDK 36 和 Python 3.12。在 `android/` 目录运行 `gradle :app:assembleRelease` 可生成未签名的 APK。工作流在 Android 15 模拟器上验证登录回调、收信、离线恢复和启动。分发前需用 Android SDK 的 `apksigner` 签名。妥善保管签名密钥，后续升级需要使用同一密钥。调试包使用独立应用 ID，测试数据不会进入正式构建。
 
-- **自定义 Microsoft 登录** 默认使用 Foldmail 的公共客户端。若要使用自己的注册应用，请在“移动和桌面应用程序”平台登记 `http://localhost:8765/oauth/callback`，添加 Microsoft Graph 委托权限 `Mail.Read` 和 `Mail.Send`。将自有应用 ID 填入 `MICROSOFT_CLIENT_ID` 并重启应用。仅旧版 Web 客户端需要 `MICROSOFT_CLIENT_SECRET`。清空自定义 ID 后将恢复内置客户端。内置客户端始终忽略客户端密钥。
+- **自定义 Microsoft 登录** 默认使用 Foldmail 的公共客户端。若要使用自己的注册应用，请在“移动和桌面应用程序”平台登记 `http://localhost:8765/oauth/callback`，添加 Microsoft Graph 委托权限 `Mail.ReadWrite` 和 `Mail.Send`。将自有应用 ID 填入 `MICROSOFT_CLIENT_ID` 并重启应用。仅旧版 Web 客户端需要 `MICROSOFT_CLIENT_SECRET`。清空自定义 ID 后将恢复内置客户端。内置客户端始终忽略客户端密钥。
 - **Windows 封装** [Windows 工作流](.github/workflows/windows.yml) 使用 Windows x64、Python 3.14、.NET Framework 4.8 和 Inno Setup 6。运行 `python desktop/package_windows.py` 会从官方站点下载并校验嵌入式 Python 和 WebView2 SDK，再生成安装包。请使用干净的输出目录。CI 会安装程序，在隔离副本中用模拟邮件验证窗口和离线恢复，再卸载程序。
 - **桌面封装** 在 Apple 芯片的 Mac 上用 Python 3.12 运行 `python3 desktop/package_macos.py`。脚本会核对[预编译组件的摘要](desktop/runtime.json)，组装并签名 `dist/Foldmail.app`。它不会更改已安装的副本。
 - **浏览器调试** 直接打开 [public/index.html](public/index.html) 可体验示例。连接真实邮箱时，使用 Python 3.11 或更高版本运行 `python3 app.py --open`。也可以双击 [Foldmail.command](Foldmail.command)。浏览器版使用项目根目录中的 `.env`，格式见 [.env.example](.env.example)。浏览器会话闲置 8 小时后失效。按 `Ctrl+C` 停止服务，释放 Outlook 和自定义 Web 客户端回调所需的 8765 端口。

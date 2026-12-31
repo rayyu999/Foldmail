@@ -367,3 +367,66 @@ class MailboxTest(unittest.TestCase):
             "accountId": key, "id": "remote-spam:s1", "view": opened["view"], "ref": 0, "manual": False
         })
         self.assertEqual(auto_img, {"dataUrl": ""})
+
+    def test_move_message_and_attachments_persist_across_restart(self):
+        key = self.connect()
+        inbox_att = [{"name": "合同.pdf", "type": "application/pdf", "size": 20480}]
+        spam_att = [{"name": "宣传单.png", "type": "image/png", "size": 4096}]
+        with patch.object(providers, "fetch_inbox", return_value=providers.InboxPage([
+            {"id": "i1", "fromName": "Alice", "fromEmail": "a@example.org", "to": "a@qq.com",
+             "subject": "带附件来信", "body": "正文", "date": "2026-12-28T10:00:00Z",
+             "unread": True, "starred": False, "folder": "inbox", "attachments": inbox_att},
+        ], None)):
+            self.request("inbox", {"accountId": key})
+
+        def fetch_spam(profile, folder, **kwargs):
+            if "_reader_sources" in profile:
+                profile["_reader_sources"]["s1"] = {"html": "<p>误判邮件</p>", "inline": {}}
+            return providers.InboxPage([
+                {"id": "s1", "fromName": "误判发件人", "fromEmail": "good@example.org", "to": "a@qq.com",
+                 "subject": "不是垃圾", "body": "正文", "date": "2026-12-28T09:00:00Z",
+                 "unread": True, "starred": False, "folder": "spam", "attachments": spam_att},
+            ], None)
+
+        with patch.object(providers, "fetch_folder", side_effect=fetch_spam):
+            self.request("inbox", {"accountId": key, "folder": "spam"})
+
+        # Invalid transitions are rejected before touching provider.
+        with self.assertRaises(app.RequestError):
+            self.request("moveMessage", {"accountId": key, "id": "i1", "action": "not_spam"})
+        with self.assertRaises(app.RequestError):
+            self.request("moveMessage", {"accountId": key, "id": "remote-spam:s1", "action": "mark_spam"})
+
+        # Move spam -> inbox with provider returning a new ID (Outlook/Gmail style).
+        with patch.object(providers, "move_message", return_value="moved-1") as move:
+            res = self.request("moveMessage", {"accountId": key, "id": "remote-spam:s1", "action": "not_spam"})
+        move.assert_called_once_with(self.service.session.accounts[key].profile, "s1", "spam", "not_spam")
+        self.assertEqual(res["removed"], "remote-spam:s1")
+        self.assertEqual(res["targetFolder"], "inbox")
+        self.assertFalse(res["refreshTarget"])
+        self.assertEqual(res["message"]["id"], "moved-1")
+        self.assertEqual(res["message"]["folder"], "inbox")
+        self.assertEqual(res["message"]["attachments"], spam_att)
+
+        # Restart and verify attachments + moved message + preserved reader_source survive.
+        self.start()
+        cached = {m["id"]: m for m in self.request("cached", {"accountId": key})["messages"]}
+        self.assertEqual(set(cached), {"i1", "moved-1"})
+        self.assertEqual(cached["i1"]["attachments"], inbox_att)
+        self.assertEqual(cached["moved-1"]["attachments"], spam_att)
+        opened = self.request("mailContent", {"accountId": key, "id": "moved-1"})
+        self.assertTrue(opened["rich"])
+
+        # IMAP-style mark_spam returning None sets refreshTarget=True.
+        with patch.object(providers, "move_message", return_value=None):
+            res_spam = self.request("moveMessage", {"accountId": key, "id": "moved-1", "action": "mark_spam"})
+        self.assertEqual(res_spam["targetFolder"], "spam")
+        self.assertIsNone(res_spam["message"])
+        self.assertTrue(res_spam["refreshTarget"])
+
+        # Trash removes message with no target refresh.
+        with patch.object(providers, "move_message", return_value=None):
+            res_trash = self.request("moveMessage", {"accountId": key, "id": "i1", "action": "trash"})
+        self.assertIsNone(res_trash["targetFolder"])
+        self.assertFalse(res_trash["refreshTarget"])
+        self.assertEqual(self.request("cached", {"accountId": key})["messages"], [])

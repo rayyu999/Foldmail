@@ -7,7 +7,21 @@ MAX_BODY_CHARS = 100_000
 MAX_LINK_CHARS = 8192
 MAX_LINK_TOTAL = 256_000
 MAX_RUNS = 4096
+MAX_ATTACHMENTS = 64
+MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024 * 1024
 KINDS = {"p", "quote", "heading", "item", "pre"}
+
+
+def valid_attachments(items):
+    if not isinstance(items, list) or not 0 < len(items) <= MAX_ATTACHMENTS:
+        return False
+    for item in items:
+        if (not isinstance(item, dict) or item.keys() != {"name", "type", "size"}
+                or not isinstance(item["name"], str) or not 0 < len(item["name"]) <= 255
+                or not isinstance(item["type"], str) or len(item["type"]) > 128
+                or type(item["size"]) is not int or not 0 <= item["size"] <= MAX_ATTACHMENT_BYTES):
+            return False
+    return True
 
 
 def web_link(value):

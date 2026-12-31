@@ -66,6 +66,11 @@ class Reader:
                         source = updated
                         with self.session.lock:
                             if self.valid(view):
+                                meta = updated.get("attachmentsMeta")
+                                if app.valid_attachments(meta):
+                                    found_now = box.find_remote(mid)
+                                    if found_now is not None:
+                                        found_now[2]["attachments"] = meta
                                 box.cache_reader(mid, source)
                                 self.session.persist(box)
             except Exception:

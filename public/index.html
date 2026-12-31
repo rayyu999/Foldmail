@@ -108,6 +108,9 @@
         <button class="icon-btn" id="tStar" type="button" aria-label="星标" aria-pressed="false" title="星标"><i data-lucide="star"></i></button>
         <button class="icon-btn" id="tUnread" type="button" aria-label="标为未读" title="标为未读"><i data-lucide="mail-open"></i></button>
         <button class="icon-btn" id="tArchive" type="button" aria-label="归档" title="归档"><i data-lucide="archive"></i></button>
+        <button class="tool-btn" id="tNotSpam" type="button" aria-label="不是垃圾邮件" title="不是垃圾邮件" hidden><i data-lucide="inbox"></i><span>不是垃圾邮件</span></button>
+        <button class="icon-btn" id="tSpam" type="button" aria-label="移至垃圾邮件" title="移至垃圾邮件" hidden><i data-lucide="shield-alert"></i></button>
+        <button class="icon-btn" id="tTrash" type="button" aria-label="移至废纸篓" title="移至废纸篓" hidden><i data-lucide="trash-2"></i></button>
         <span class="grow"></span>
         <button class="tool-btn" id="tReply" type="button" aria-label="回复" title="回复"><i data-lucide="reply"></i><span>回复</span></button>
         <button class="tool-btn" id="tForward" type="button" aria-label="转发" title="转发"><i data-lucide="forward"></i><span>转发</span></button>
@@ -126,6 +129,15 @@
       </div>
     </main>
   </div>
+
+  <dialog class="confirm-dialog" id="trashConfirm" aria-labelledby="trashTitle">
+    <h2 id="trashTitle">移至废纸篓？</h2>
+    <p id="trashDesc">将这封邮件移至邮箱服务商的废纸篓？此操作会同步到你的邮箱账号。</p>
+    <div class="confirm-actions">
+      <button class="btn" id="trashCancel" type="button">取消</button>
+      <button class="btn danger" id="trashOk" type="button">移至废纸篓</button>
+    </div>
+  </dialog>
 
   <dialog class="sheet" id="linkDialog" aria-labelledby="linkTitle">
     <form method="dialog">

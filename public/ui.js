@@ -9,6 +9,7 @@
   const $ = (id) => document.getElementById(id);
   const app = $('app');
   const dlg = $('compose');
+  const trashDlg = $('trashConfirm');
   // Windows 没有原生菜单栏，Ctrl+N/F/R/逗号由页面处理；样式也挂在这个类上。
   const android = window.foldmailPlatform === 'android';
   if (android) document.documentElement.classList.add('is-android');
@@ -61,7 +62,8 @@
     mobile: false,
     localError: '',
     confirming: false, // 真实发送前的确认步骤
-    sending: false
+    sending: false,
+    moving: false
   };
 
   let byKey = new Map();
@@ -71,6 +73,7 @@
   let iconsDirty = false;
   let undoTarget = null;
   let undoTimer = 0;
+  let pendingTrash = null;
   let viewMode = '';      // boot、welcome 或 app
 
   // ───────── 工具 ─────────
@@ -131,6 +134,50 @@
     const d = iso ? new Date(iso) : null;
     if (!d || Number.isNaN(d.getTime())) return '';
     return d.getFullYear() + '年' + (d.getMonth() + 1) + '月' + d.getDate() + '日 ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+  }
+
+  function fmtBytes(size) {
+    const n = Number(size);
+    if (!Number.isFinite(n) || n <= 0) return '';
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(n < 10 * 1024 ? 1 : 0) + ' KB';
+    if (n < 1024 * 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + ' MB';
+    return (n / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
+  }
+
+  function attachmentExt(name) {
+    const base = String(name || '').trim();
+    const dot = base.lastIndexOf('.');
+    if (dot <= 0 || dot >= base.length - 1) return '';
+    const ext = base.slice(dot + 1).toLowerCase();
+    return /^[a-z0-9]{1,8}$/.test(ext) ? ext : '';
+  }
+
+  function attachmentIcon(att) {
+    const type = String(att && att.type || '').toLowerCase();
+    const ext = attachmentExt(att && att.name);
+    if (type.startsWith('image/') || ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg', 'heic'].includes(ext)) return 'image';
+    if (type.includes('spreadsheet') || type.includes('excel') || type === 'text/csv' || ['xls', 'xlsx', 'csv', 'ods', 'numbers'].includes(ext)) {
+      return 'file-spreadsheet';
+    }
+    if (type.includes('zip') || type.includes('tar') || type.includes('gzip') || type.includes('rar') || type.includes('7z') ||
+        ['zip', 'tar', 'gz', 'tgz', 'rar', '7z'].includes(ext)) {
+      return 'file-archive';
+    }
+    if (type === 'application/pdf' || type.startsWith('text/') || type.includes('word') || type.includes('document') ||
+        ['pdf', 'doc', 'docx', 'txt', 'md', 'rtf', 'pages'].includes(ext)) {
+      return 'file-text';
+    }
+    return 'file';
+  }
+
+  function attachmentMeta(att) {
+    const ext = attachmentExt(att && att.name).toUpperCase();
+    const size = fmtBytes(att && att.size);
+    if (ext && size) return ext + ' · ' + size;
+    if (size) return size;
+    if (ext) return ext;
+    return '附件';
   }
 
   function tint(text) {
@@ -251,6 +298,7 @@
       $('welcome').hidden = mode !== 'welcome';
       $('boot').hidden = mode !== 'boot';
       if (dlg.open) dlg.close();
+      if (trashDlg && trashDlg.open) trashDlg.close();
       if (mode === 'welcome') $('welcomeTitle').focus({ preventScroll: true });
     }
     if (mode === 'welcome') {
@@ -263,6 +311,7 @@
     if (state.demo !== snap.demo) {
       // 示例与真实模式互斥，切换后旧选择、旧筛选和旧搜索都不再适用。
       if (dlg.open) dlg.close();
+      if (trashDlg && trashDlg.open) trashDlg.close();
       if (state.demo !== null) state.waitForSelection = false;
       state.demo = snap.demo;
       state.view = 'inbox';
@@ -400,6 +449,7 @@
     const key = keyOf(m);
     const selected = key === state.selected;
     const category = categoryOf(m);
+    const hasAttach = Array.isArray(m.attachments) && m.attachments.length > 0;
     const primaryAddr = m.folder === 'sent' && m.to
       ? '收件人：' + m.to
       : (m.fromName || m.fromEmail || '（未知发件人）');
@@ -411,7 +461,8 @@
     h('span', { class: 'row-text' },
       h('span', { class: 'from' },
         h('span', { class: 'from-name' }, primaryAddr),
-        category ? h('span', { class: 'cat-badge cat-' + category.id }, category.label) : null),
+        category ? h('span', { class: 'cat-badge cat-' + category.id }, category.label) : null,
+        hasAttach ? h('span', { class: 'row-attach', 'aria-label': '含附件', title: '含 ' + m.attachments.length + ' 个附件' }, icon('paperclip')) : null),
       h('span', { class: 'subject' }, m.subject || '（无主题）'),
       h('span', { class: 'snippet' }, body.text(m, true).slice(0, 240).replace(/\s+/g, ' ').trim())),
     h('span', { class: 'date' }, fmtList(m.date)));
@@ -569,9 +620,27 @@
     return el;
   }
 
+  function attachmentsEl(m) {
+    const list = Array.isArray(m.attachments) ? m.attachments : [];
+    if (!list.length) return null;
+    return h('section', { class: 'mail-attachments', 'aria-label': '附件' },
+      h('div', { class: 'att-head' },
+        icon('paperclip'),
+        h('span', null, '附件（' + list.length + '）')),
+      h('ul', { class: 'att-list' }, ...list.map((att) => {
+        const name = String(att && att.name || '未命名附件');
+        const meta = attachmentMeta(att);
+        return h('li', { class: 'att-item', title: name },
+          icon(attachmentIcon(att), 'att-icon'),
+          h('span', { class: 'att-info' },
+            h('span', { class: 'att-name' }, name),
+            meta ? h('span', { class: 'att-meta' }, meta) : null));
+      })));
+  }
+
   function renderReader(snap) {
     const m = current();
-    const sig = m ? [state.selected, state.opened, m.unread, m.starred, m.folder, snap.demo, m.date, m.subject, m.fromName, m.fromEmail, m.to, m.body, JSON.stringify(m.bodyBlocks)].join('\u0001') : '';
+    const sig = m ? [state.selected, state.opened, state.moving, m.unread, m.starred, m.folder, snap.demo, m.date, m.subject, m.fromName, m.fromEmail, m.to, m.body, JSON.stringify(m.bodyBlocks), JSON.stringify(m.attachments)].join('\u0001') : '';
     if (sig === readerKey) return;
     const switched = !readerKey || !m || !readerKey.startsWith(state.selected + '\u0001');
     readerKey = sig;
@@ -603,6 +672,18 @@
     archive.title = archive.getAttribute('aria-label');
     setIcon(archive, m.folder === 'archive' ? 'inbox' : 'archive');
 
+    const notSpam = $('tNotSpam');
+    notSpam.hidden = m.folder !== 'spam';
+    notSpam.disabled = !!state.moving;
+
+    const spam = $('tSpam');
+    spam.hidden = m.folder !== 'inbox';
+    spam.disabled = !!state.moving;
+
+    const trash = $('tTrash');
+    trash.hidden = m.folder !== 'inbox' && m.folder !== 'spam';
+    trash.disabled = !!state.moving;
+
     const account = accountById.get(m.accountId);
     const category = categoryOf(m);
     const sent = m.folder === 'sent';
@@ -631,10 +712,22 @@
           to),
         h('time', { class: 'meta-date', datetime: m.date || '' }, fmtFull(m.date))),
       m.folder === 'spam'
-        ? h('p', { class: 'spam-banner', role: 'note' }, icon('shield-alert'),
-            h('span', null, '此邮件位于服务商的垃圾邮件中。为保护隐私，外部图片不会自动加载，打开链接前请核对地址。'))
+        ? h('div', { class: 'spam-banner', role: 'note' },
+            h('div', { class: 'spam-banner-body' },
+              icon('shield-alert'),
+              h('span', null, '此邮件位于服务商的垃圾邮件中。为保护隐私，外部图片不会自动加载，打开链接前请核对地址。')),
+            h('div', { class: 'spam-actions' },
+              h('button', {
+                class: 'btn spam-btn', type: 'button', 'data-mail-action': 'not_spam',
+                disabled: !!state.moving
+              }, '不是垃圾邮件'),
+              h('button', {
+                class: 'btn spam-btn danger', type: 'button', 'data-mail-action': 'trash',
+                disabled: !!state.moving
+              }, '移至废纸篓')))
         : null,
-      bodyEl(m));
+      bodyEl(m),
+      attachmentsEl(m));
 
     if (switched) $('reader').scrollTop = 0;
   }
@@ -707,6 +800,51 @@
     $('undo').hidden = false;
     clearTimeout(undoTimer);
     undoTimer = setTimeout(() => { $('undo').hidden = true; undoTarget = null; }, 6000);
+  }
+
+  function askTrash(m) {
+    if (!m || state.moving || !trashDlg) return;
+    pendingTrash = { accountId: m.accountId, id: m.id };
+    $('trashDesc').textContent = state.demo
+      ? '将这封示例邮件从当前列表中移除？'
+      : '将这封邮件移至邮箱服务商的废纸篓？此操作会同步到你的邮箱账号。';
+    if (!trashDlg.open) trashDlg.showModal();
+    $('trashCancel').focus();
+  }
+
+  async function moveMail(action, explicit) {
+    const m = explicit || current();
+    if (!m || state.moving || typeof F.moveMessage !== 'function') return;
+    if (action === 'trash' && !explicit) {
+      askTrash(m);
+      return;
+    }
+    const key = keyOf(m);
+    const i = shown.findIndex((x) => keyOf(x) === key);
+    const next = i >= 0 ? (shown[i + 1] || shown[i - 1]) : null;
+    state.moving = true;
+    state.localError = '';
+    render();
+    try {
+      const result = await F.moveMessage(m.accountId, m.id, action);
+      if (state.selected === key) {
+        state.selected = next ? keyOf(next) : null;
+        state.opened = null;
+        if (state.mobile) {
+          state.page = 'list';
+          applyView();
+        }
+      }
+      const msg = action === 'not_spam' ? '已移回收件箱'
+        : action === 'mark_spam' ? '已移至垃圾邮件'
+        : '已移至废纸篓';
+      toast(result && result.warning ? result.warning : msg);
+    } catch (err) {
+      fail(err);
+    } finally {
+      state.moving = false;
+      render();
+    }
   }
 
   function openAccounts(which) {
@@ -998,6 +1136,27 @@
   $('tStar').addEventListener('click', () => { const m = current(); if (m) patch(m, { starred: !m.starred }); });
   $('tUnread').addEventListener('click', () => { const m = current(); if (m) patch(m, { unread: !m.unread }); });
   $('tArchive').addEventListener('click', toggleArchive);
+  $('tNotSpam').addEventListener('click', () => { void moveMail('not_spam'); });
+  $('tSpam').addEventListener('click', () => { void moveMail('mark_spam'); });
+  $('tTrash').addEventListener('click', () => { void moveMail('trash'); });
+  $('mail').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-mail-action]');
+    if (!btn || btn.disabled) return;
+    void moveMail(btn.getAttribute('data-mail-action'));
+  });
+  if (trashDlg) {
+    $('trashCancel').addEventListener('click', () => {
+      pendingTrash = null;
+      if (trashDlg.open) trashDlg.close();
+    });
+    trashDlg.addEventListener('close', () => { pendingTrash = null; });
+    $('trashOk').addEventListener('click', () => {
+      const target = pendingTrash ? byKey.get(keyOf(pendingTrash)) : null;
+      pendingTrash = null;
+      if (trashDlg.open) trashDlg.close();
+      if (target) void moveMail('trash', target);
+    });
+  }
   $('tReply').addEventListener('click', reply);
   $('replyBtn').addEventListener('click', reply);
   $('tForward').addEventListener('click', forward);

@@ -380,6 +380,55 @@
     notify();
   }
 
+  const MOVE_ACTIONS = ["not_spam", "mark_spam", "trash"];
+
+  async function moveMessage(accountId, id, action) {
+    if (!MOVE_ACTIONS.includes(action)) throw new Error("不支持的邮件操作。");
+    const dest = current;
+    const account = dest.accounts.find(a => a.id === accountId);
+    if (!account) throw new Error("账号已断开，请刷新后再试。");
+    const index = dest.messages.findIndex(m => m.accountId === accountId && m.id === id);
+    if (index < 0) throw new Error("这封邮件已不在当前列表中。");
+    const old = dest.messages[index];
+    const targetFolder = action === "not_spam" ? "inbox" : action === "mark_spam" ? "spam" : null;
+    if (action === "not_spam" && old.folder !== "spam") throw new Error("仅垃圾邮件可以标记为不是垃圾邮件。");
+    if (action === "mark_spam" && old.folder !== "inbox") throw new Error("仅收件箱邮件可以移至垃圾邮件。");
+    if (action === "trash" && !["inbox", "spam"].includes(old.folder)) throw new Error("当前邮件不支持移至废纸篓。");
+
+    if (dest === sample) {
+      if (targetFolder) {
+        dest.messages[index] = { ...old, folder: targetFolder };
+      } else {
+        dest.messages.splice(index, 1);
+      }
+      notify();
+      return { removed: id, action, targetFolder };
+    }
+
+    const result = await api("moveMessage", { accountId, id, action });
+    if (!live.accounts.includes(account)) return result;
+    const removedId = result.removed || id;
+    const before = live.messages.find(m => m.accountId === accountId && m.id === removedId) || old;
+    live.messages = live.messages.filter(m => !(m.accountId === accountId && m.id === removedId));
+    changes.get(accountId)?.delete(removedId);
+    const moved = result.message || (targetFolder && result.newId
+      ? { ...before, id: result.newId, folder: targetFolder }
+      : null);
+    if (moved) {
+      live.messages = live.messages.filter(m => !(m.accountId === accountId && m.id === moved.id));
+      live.messages.unshift({ ...moved, accountId });
+    }
+    if (result.refreshTarget && result.targetFolder) {
+      syncedFolders.delete(folderKey(accountId, result.targetFolder));
+      if (result.targetFolder === "inbox" && !loading.has(folderKey(accountId, "inbox"))) {
+        void syncOne(account, false, "inbox");
+      }
+    }
+    if (result.warning) live.errors[accountId] = result.warning;
+    notify();
+    return result;
+  }
+
   async function send({ accountId, to, subject, body }) {
     const dest = current;
     const account = dest.accounts.find(a => a.id === accountId);
@@ -470,7 +519,7 @@
   }
 
   window.Foldmail = {
-    snapshot, init, subscribe, refresh, loadMore, ensureFolder, retry, patch, send, toast, disconnect, connect, authorize, showDemo, addSample,
+    snapshot, init, subscribe, refresh, loadMore, ensureFolder, retry, patch, moveMessage, send, toast, disconnect, connect, authorize, showDemo, addSample,
     setAutoReceive, reloadConfiguration, addTransferred,
     settings: () => ({ hosted, desktop, available, oauth, autoReceive, real: [...live.accounts], sample: [...sample.accounts] }),
   };
